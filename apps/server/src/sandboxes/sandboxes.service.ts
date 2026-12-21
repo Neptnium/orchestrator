@@ -53,6 +53,10 @@ import {
   lockActiveAgentAccount,
   resolveSessionAgentAccount,
 } from '../agent-accounts/agent-account-access.js';
+import {
+  accountHomeReservedForProbe,
+  CatalogProbeInProgress,
+} from '../agent-accounts/model-catalog.js';
 import { AgentLoginsService } from '../agent-accounts/agent-logins.service.js';
 import { createSandboxCredentialKey } from '../agent-credentials/credential-seal.js';
 import { ANONYMOUS_ACTOR, SYSTEM_ACTOR } from '../audit/audit-record.js';
@@ -490,7 +494,19 @@ export class SandboxesService {
               .executeTakeFirst()
           : undefined;
       const wakeAttemptId = resume && initialAttach === undefined ? randomUUID() : null;
-      const agentHome = hosted === undefined ? await this.agentHomeFor(tx, sandbox) : null;
+      const agentHome = await (
+        hosted === undefined ? this.agentHomeFor(tx, sandbox) : Promise.resolve(null)
+      ).catch(async (error: unknown) => {
+        if (!(error instanceof CatalogProbeInProgress)) throw error;
+        await this.jobs.complete(tx, job, signal);
+        await this.jobs.send(
+          'sandbox.provision',
+          { sandboxId, resume },
+          { db: tx, singletonKey: sandboxId, startAfter: 2 },
+        );
+        return undefined;
+      });
+      if (agentHome === undefined) return;
       const agentHomeAccountId = agentHome?.accountId ?? null;
       const restrictedEgress = this.config.egress.mode === 'restricted';
       const runnerEnv: Record<string, string> = {
@@ -751,6 +767,7 @@ export class SandboxesService {
     if (account?.kind !== 'cli_login' || !account.signed_in) return null;
     // Keep the credential volume from being retired during provisioning or a join.
     if (!(await lockActiveAgentAccount(tx, account.id))) return null;
+    if (await accountHomeReservedForProbe(tx, account.id)) throw new CatalogProbeInProgress();
     if (account.user_id === session.owner_id) return { accountId: account.id };
     const sharedFile = account.agent === 'claude-code' ? '.credentials.json' : 'auth.json';
     return { accountId: account.id, sharedFile };

@@ -15,6 +15,10 @@ import {
   accountScope,
   usableAgentAccounts,
 } from '../agent-accounts/agent-account-access.js';
+import {
+  CLI_CATALOG_MANAGEMENT_REQUIRED,
+  newModelExpirations,
+} from '../agent-accounts/model-catalog.js';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
 import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../agent-credentials/env-agent-credential-provider.js';
 import type { AppConfig } from '../config/config.js';
@@ -292,21 +296,56 @@ export async function readDriverCatalog(
     routingOrganizationId,
     availabilityOptions,
   );
+  const organizationId = resolvedScope.organizationId;
+  const managesOrganizationSignIns =
+    organizationId !== null &&
+    options.some(
+      (account) => account.kind === 'cli_login' && account.organization_id === organizationId,
+    ) &&
+    (await db
+      .selectFrom('organization_members')
+      .select('user_id')
+      .where('user_id', '=', userId)
+      .where('organization_id', '=', organizationId)
+      .where('role', 'in', ['owner', 'admin'])
+      .executeTakeFirst()) !== undefined;
   const offered = drivers.filter(({ id }) => config.fakeAgentEnabled || id !== 'fake');
   return offered.map((driver) => {
+    const accounts = options.filter((account) => account.agent === driver.id);
+    const selectedAccount =
+      accounts.find((account) => account.id === accountId) ??
+      accounts.find((account) => account.is_default);
+    const targets = usesModelProvider(driver.id)
+      ? accounts
+      : accounts.filter((account) => account === selectedAccount);
+    const metadata =
+      targets.length === 0
+        ? {}
+        : {
+            modelRefreshTargets: targets.map((account) => ({
+              accountId: account.id,
+              label: account.label,
+              organizationId,
+              ...(account.kind === 'cli_login' &&
+              account.user_id !== userId &&
+              !(managesOrganizationSignIns && account.organization_id === organizationId)
+                ? { disabledReason: CLI_CATALOG_MANAGEMENT_REQUIRED }
+                : {}),
+            })),
+          };
     if (usesModelProvider(driver.id)) {
       const models = new Map(driver.models.map((model) => [model.id, model]));
       let reported = false;
+      const expirations: Record<string, string> = {};
       const providers = new Set(driver.models.map(({ id }) => modelProvider(id)));
       for (const provider of providers) {
         const candidates = options.filter(
           (row) => row.agent === driver.id && row.provider === provider,
         );
         const selected = candidates.find(({ id }) => id === accountId) ?? candidates[0];
-        const catalog =
-          selected === undefined
-            ? catalogs.get(driver.id)
-            : accountReports.find((report) => report.account_id === selected.id)?.models;
+        const report = accountReports.find((entry) => entry.account_id === selected?.id);
+        const catalog = selected === undefined ? catalogs.get(driver.id) : report?.models;
+        Object.assign(expirations, newModelExpirations(report?.added_models ?? {}));
         if (catalog === undefined) continue;
         for (const model of catalog) {
           if (modelProvider(model.id) !== provider) continue;
@@ -317,20 +356,23 @@ export async function readDriverCatalog(
       return reported
         ? {
             ...driver,
+            ...metadata,
+            ...(Object.keys(expirations).length === 0 ? {} : { newModelExpirations: expirations }),
             models: [...models.values()].slice(0, MAX_AGENT_MODELS),
             modelsSource: 'reported',
           }
-        : driver;
+        : { ...driver, ...metadata };
     }
-    const selected =
-      options.find((account) => account.agent === driver.id && account.id === accountId) ??
-      options.find((account) => account.agent === driver.id && account.is_default);
+    const selected = selectedAccount;
     const report = accountReports.find((entry) => entry.account_id === selected?.id);
     const models = selected === undefined ? catalogs.get(driver.id) : report?.models;
+    const expirations = newModelExpirations(report?.added_models ?? {});
     return models === undefined
-      ? driver
+      ? { ...driver, ...metadata }
       : {
           ...driver,
+          ...metadata,
+          ...(Object.keys(expirations).length === 0 ? {} : { newModelExpirations: expirations }),
           models,
           modelsSource: 'reported',
           ...(report?.fetched_at == null

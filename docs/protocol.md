@@ -3101,15 +3101,43 @@ session creation and stores that provider with the session. Model changes
 and Default stay within that provider. Aider sessions accept only
 `auto_approve`; Gemini CLI and OpenCode use the existing approval modes.
 
-`DriverInfo.models` lists `AgentModel`s: `id` (passed to the driver),
-`label`, `isDefault` (the model a `null` choice uses) and
-`supportedEfforts`. Efforts are `low`, `medium`, `high`, `xhigh`; "Default"
-is `null` everywhere. A successful CLI sign-in can fill the account catalog
-before any session starts. When a running session reports a different
-nonempty `agent.models` list, the server updates its account catalog and
-fetch time. Reports from sessions without an account are stored for the
-session's owner and driver. The picker uses the catalog for its effective
-account, or the static fallback when there is no report.
+`DriverInfo.models` lists `AgentModel`s with `id`, `label`, `isDefault`
+and `supportedEfforts`. `featured: false` marks a model under **More models**.
+Older reports omit `featured` and their models appear in the primary list.
+Efforts are `low`, `medium`, `high`, `xhigh`. A `null` choice uses the
+driver's default model or effort.
+
+A successful sign-in can fill an account catalog before any session starts.
+A nonempty `agent.models` report updates the account fetch time even when
+the list matches its previous report. Session reports retain secondary rows
+learned from full catalog probes. Reports from sessions without an account
+are stored for the session's owner and driver. The picker uses the catalog for
+its effective account and falls back to the driver's static list. The optional
+`modelRefreshTargets` names the accounts used by the catalog. Optional
+`newModelExpirations` maps newly added model IDs to the end of their three-day
+badge window. The first catalog establishes a baseline. A session report
+refreshes the last-fetched time. A successful full discovery clears the last
+refresh failure.
+
+`GET /api/agent-accounts/:id/models` reads `AgentCatalogRefresh`, and
+`POST /api/agent-accounts/:id/models` returns the same status with HTTP 202
+after queuing a refresh. Both accept `organizationId` for account sharing
+and check the caller's access. The status contains `state` (`idle`,
+`refreshing` or `failed`), `fetchedAt` and a user-facing `error` when applicable.
+Concurrent requests join the active refresh. Another attempt within one minute
+returns HTTP 429. A running session blocks a new probe for its account.
+
+The scheduled job scans every ten minutes. `ORCH_MODEL_CATALOG_REFRESH_HOURS`
+sets the age at which a catalog becomes stale (default 24 hours, from 1 to 8760).
+An unsuccessful attempt waits that interval before the next automatic try.
+The organization kill switch blocks admission. CLI probes use the normal
+sandbox concurrency limits. A model lookup sends no inference prompt and uses
+no token budget. Claude subscription probes read the primary model options
+through ACP and call Claude Code's native `list_models` control request for
+the secondary rows. Only the CLI receives the subscription credential.
+Anthropic API keys use the paginated Models API. An account owner or an
+organization admin can refresh a CLI sign-in. Shared members can use its list
+and see why the refresh control is disabled.
 
 ### Approval modes
 
@@ -5637,8 +5665,8 @@ The prompt command and its audit entry commit together.
 The unmodified CLI runs its own login, through the vendor's real sign-in
 page, in a short-lived sandbox; the server relays the page's address (and
 Codex's one-time code) to the user, and the code the user pastes back to the
-CLI. It never reads, stores or relays the credentials the CLI writes: they
-stay on the account's credential volume.
+CLI. The CLI writes its credentials to the account's volume. Credential files
+stay inside the sandbox during sign-in, sessions and model refreshes.
 
 1. `POST /api/agent-accounts/logins { agent, label?, accountId? }` starts
    sign-in. Omit `accountId` to add an account. Supply an owned account ID
@@ -5710,6 +5738,18 @@ stay on the account's credential volume.
    The server replaces the account catalog and records its fetch time. A
    successful reconnect without models clears the old catalog so it cannot
    describe a previous login.
+   The same runner endpoints carry a catalog-only probe when
+   `ORCH_AGENT_LOGIN` starts with `probe:` and `ORCH_AGENT_CATALOG_PROBE`
+   specifies the account kind. Older runners refuse the prefixed mode.
+   Its `code` request checks admission
+   and answers `{ "state": "probe", "token": null }` for a native sign-in or
+   carries the pasted Claude token for an OAuth account. The token response
+   goes only to that probe's authenticated runner. A CLI probe holds an
+   exclusive writable mount of the account home until cleanup, allowing the
+   agent to persist token rotation. A competing session start waits for
+   cleanup. In this mode the runner submits models or a bounded failure
+   result and exits.
+   The probe leaves the account's sign-in identity and default selection intact.
    A personal account becomes the user's default when there is no preference
    for its agent.
    Failures (`AGENT_LOGIN_FAILURE_CODES`): `cli_unavailable`,

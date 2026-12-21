@@ -61,6 +61,7 @@ export const claudeKeyAccount: AgentAccount = AgentAccountSchema.parse({
   createdAt: fixtureTime(10),
   updatedAt: fixtureTime(10),
   lastSignInAt: null,
+  modelsFetchedAt: fixtureTime(0),
 });
 
 /** The sample list: one Claude Code key, nothing for Codex. */

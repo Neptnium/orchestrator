@@ -106,6 +106,8 @@ export interface JobPayloads {
   'usage.rollup': Record<string, never>;
   /** Delete audit events older than `ORCH_AUDIT_RETENTION_DAYS` (`AuditService.prune`). */
   'audit.retain': Record<string, never>;
+  /** Scan for stale catalogs or refresh the reserved account. */
+  'agent_catalog.refresh': { stage: 'scan' } | { accountId: string; requestId: string };
 }
 
 /** Name of a job queue. */
@@ -181,6 +183,7 @@ const QUEUES: Record<
     retryDelayMax: 900,
   },
   'model_gateway.retain': { retryLimit: 3, expireInSeconds: 300 },
+  'agent_catalog.refresh': { retryLimit: 2, expireInSeconds: 60 },
   'usage.rollup': { retryLimit: 3, expireInSeconds: 300 },
 };
 
@@ -235,6 +238,7 @@ export class JobsService {
     await boss.schedule('data.cleanup', '* * * * *', {});
     await boss.schedule('usage.rollup', '* * * * *', {});
     await boss.schedule('audit.retain', '29 * * * *', {});
+    await boss.schedule('agent_catalog.refresh', '*/10 * * * *', { stage: 'scan' });
     this.boss = boss;
   }
 

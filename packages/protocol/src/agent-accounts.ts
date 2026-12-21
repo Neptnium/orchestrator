@@ -203,6 +203,8 @@ export const AgentAccountEmailSchema = z.email().max(320);
  * field carries the key or token, only `hint`.
  */
 export const AgentAccountSchema = z.strictObject({
+  /** Last successful model catalog fetch, when known. */
+  modelsFetchedAt: TimestampSchema.optional(),
   id: IdSchema,
   agent: AgentAccountAgentSchema,
   kind: AgentAccountKindSchema,
@@ -331,6 +333,7 @@ export const AGENT_LOGIN_FAILURE_CODES = [
   'cli_failed',
   'sandbox_failed',
   'code_lost',
+  'probe_signed_out',
   ...SANDBOX_SIGN_IN_FAILURE_CODES,
 ] as const;
 
@@ -546,6 +549,33 @@ export type AgentAccountError = z.infer<typeof AgentAccountErrorSchema>;
  * the logged-in user's own accounts only.
  */
 
+/** Status of the last manual or periodic model refresh for an account. */
+export const AgentCatalogRefreshSchema = z.strictObject({
+  state: z.enum(['idle', 'refreshing', 'failed']),
+  fetchedAt: TimestampSchema.nullable(),
+  error: z.string().nullable(),
+});
+
+/** Public status of an account's model catalog refresh. */
+export type AgentCatalogRefresh = z.infer<typeof AgentCatalogRefreshSchema>;
+
+/**
+ * Builds the read and refresh route of an account's model catalog.
+ * @param accountId - Account ID.
+ * @param organizationId - Tenant for a shared account.
+ * @returns The catalog refresh route.
+ */
+export function agentCatalogRefreshPath(accountId: string, organizationId?: string | null): string {
+  const params = organizationId == null ? '' : `?organizationId=${IdSchema.parse(organizationId)}`;
+  return `${agentAccountPath(accountId)}/models${params}`;
+}
+
+/** Marks the sign-in dispatch value so older runners refuse a writable catalog probe. */
+export const AGENT_CATALOG_PROBE_PREFIX = 'probe:';
+
+/** Enables catalog-only operation in a sign-in runner. */
+export const AGENT_CATALOG_PROBE_ENV = 'ORCH_AGENT_CATALOG_PROBE';
+
 /** Path of the list (`GET`) and of adding a pasted key or token (`POST`). */
 export const AGENT_ACCOUNTS_API_PATH = '/api/agent-accounts';
 
@@ -673,6 +703,10 @@ export type RunnerAgentLoginPrompt = z.infer<typeof RunnerAgentLoginPromptSchema
  */
 export const RunnerAgentLoginCodeResponseSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('waiting') }),
+  z.strictObject({
+    state: z.literal('probe'),
+    token: z.string().max(MAX_AGENT_SECRET_LENGTH).nullable(),
+  }),
   z.strictObject({ state: z.literal('code'), code: AgentLoginCodeSchema }),
   z.strictObject({ state: z.literal('closed') }),
 ]);

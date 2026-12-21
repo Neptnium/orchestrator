@@ -25,6 +25,7 @@ const FAILURE_MESSAGES: Readonly<
   image_incompatible: (_agent, image) => incompatibleSandboxImageMessage(image, true),
   runner_timeout: () =>
     'The sign-in sandbox did not report progress in time. Check that the agents image is current and the runner can reach the server, then try again.',
+  probe_signed_out: () => 'Sign in again to refresh this account’s models.',
   code_lost: (agent) =>
     `The code did not reach ${cliName(agent)} (the connection dropped). Start again and paste the new code`,
 };

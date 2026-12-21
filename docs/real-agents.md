@@ -30,6 +30,28 @@ records tools still awaiting a final update as failed with the message
 “The turn ended before the tool finished.” Tools with a final update keep
 their reported result.
 
+## Model list refresh
+
+Open **Agent accounts** and choose **Refresh models** beside an account, or
+use the refresh icon next to the provider row in the composer's model picker.
+The previous catalog stays available while a refresh runs. Newly reported
+models have a **New** badge for three days. **More models** lists secondary
+choices, and search covers them while that section is collapsed.
+
+By default, the server refreshes stale account catalogs every 24 hours.
+`ORCH_MODEL_CATALOG_REFRESH_HOURS` changes the interval. API-key accounts
+list models through Anthropic, OpenAI or Google from the server. An authenticated
+CLI account uses a short-lived runner without a project or user conversation.
+The runner mounts the persisted account home exclusively so token rotation
+survives the probe.
+Codex uses App Server `model/list` with `includeHidden`. Claude Code uses
+ACP for primary models and the CLI's own `list_models` control request for
+secondary models. Anthropic API-key accounts get the paginated Anthropic API
+catalog. Subscription credentials stay with Claude Code. An account owner
+or organization admin can refresh a CLI sign-in. Failed probes retain the
+last successful list, and the refresh action indicates when an account needs
+to sign in again.
+
 ## Project MCP servers
 
 Configure servers in the project's **MCP servers** tab. The ACP drivers and
@@ -75,12 +97,11 @@ account for their agent and provider (docs/protocol.md, "Agent accounts"):
   Code writes its credentials on that volume. "Sign in with ChatGPT" runs
   `codex login --device-auth` the same way: the page shows OpenAI's address
   and the one-time code to enter there (enable device-code sign-in in your
-  ChatGPT security settings first). The app relays only the address, the
-  one-time code and the code you paste; it never reads, stores or relays the
-  credentials the CLI writes, and it never offers a Claude.ai login of its
-  own. The sandbox is removed as soon as the sign-in ends (15 minutes at
-  most). Your sessions then mount the volume, and the CLI uses and refreshes
-  its own credentials there.
+  ChatGPT security settings first). The server relays the sign-in address,
+  the one-time code and the code you paste. The CLI writes its credential
+  files inside the sandbox. The sandbox is removed when sign-in ends
+  (15 minutes at most). Sessions use the volume to run the CLI. Model
+  refreshes mount the volume exclusively so the CLI can save rotated credentials.
 
 Without an account, Claude Code sessions fall back to the server's
 `CLAUDE_CODE_OAUTH_TOKEN` (below), and Codex sessions to the device-code

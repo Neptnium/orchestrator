@@ -635,7 +635,12 @@ class ClaudeCodeSession implements AgentSession {
     this.throwIfFatal();
     const option = this.modelOption(category);
     if (option?.currentValue === value) return;
-    if (option === undefined || !selectRows(option).some((row) => row.value === value)) {
+    // ACP forwards unlisted model IDs to Claude Code for validation. Its initial
+    // options can omit models listed by the native CLI or the Anthropic API.
+    if (
+      option === undefined ||
+      (category === 'thought_level' && !selectRows(option).some((row) => row.value === value))
+    ) {
       throw new Error(`Claude Code does not offer ${category} value "${value}"`);
     }
     const sessionId = this.acpSessionId;

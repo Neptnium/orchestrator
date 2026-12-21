@@ -54,6 +54,8 @@ export const AgentModelSchema = z.object({
   label: z.string().min(1).max(200),
   /** True for the model the driver uses when the session's model is `null`. */
   isDefault: z.boolean().default(false),
+  /** False for models the provider places outside its primary picker. */
+  featured: z.boolean().optional(),
   /** Effort levels the model accepts, in `AGENT_EFFORTS` order; empty when it has none. */
   supportedEfforts: z.array(AgentEffortSchema).max(AGENT_EFFORTS.length).default([]),
 });

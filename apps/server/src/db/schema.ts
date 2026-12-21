@@ -1020,6 +1020,21 @@ export interface AgentAccountCatalogsTable {
   models: ColumnType<AgentModel[], string, string>;
   /** When the runner last fetched the catalog, unknown for legacy reports. */
   fetched_at: Generated<Date | null>;
+  /** ISO timestamps for model IDs first seen after the initial catalog. */
+  added_models: Generated<Record<string, string>>;
+  /** Last completed full catalog probe or sign-in discovery. */
+  probed_at: Generated<Date | null>;
+}
+
+/** Last queued or completed catalog refresh for an account. */
+export interface AgentAccountCatalogRefreshesTable {
+  account_id: string;
+  request_id: string;
+  user_id: string;
+  organization_id: string | null;
+  requested_at: GeneratedTimestamp;
+  finished_at: NullableTimestamp;
+  failure: string | null;
 }
 
 /** Usage reported by a completed turn with a selected account. */
@@ -1038,6 +1053,9 @@ export interface AgentAccountTurnUsageTable {
  */
 export interface AgentLoginsTable {
   id: string;
+  /** True when the sandbox only reads the account model catalog. */
+  model_probe: Generated<boolean>;
+  probe_organization_id: Generated<string | null>;
   user_id: string;
   /** The `cli_login` account it signs in; null once that account was removed. */
   account_id: string | null;
@@ -1548,6 +1566,7 @@ export interface Database extends NotificationTables {
   agent_account_defaults: AgentAccountDefaultsTable;
   agent_account_deliveries: AgentAccountDeliveriesTable;
   agent_account_model_catalogs: AgentAccountCatalogsTable;
+  agent_account_catalog_refreshes: AgentAccountCatalogRefreshesTable;
   agent_account_turn_usage: AgentAccountTurnUsageTable;
   agent_logins: AgentLoginsTable;
   source_control_connections: SourceControlConnectionsTable;

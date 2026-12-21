@@ -404,6 +404,7 @@ const ConfigSchema = z.object({
   ORCH_ENVIRONMENT_KEY: optional(z.string()),
   ORCH_ENVIRONMENT_PREVIOUS_KEYS: optional(z.string()),
   // Checked by checkedUpstreamUrl.
+  ORCH_MODEL_CATALOG_REFRESH_HOURS: z.coerce.number().int().min(1).max(8760).default(24),
   ORCH_MODEL_GATEWAY_ONLY: bool.default(false),
   ORCH_MODEL_GATEWAY_ANTHROPIC_URL: z.string().default('https://api.anthropic.com'),
   ORCH_MODEL_GATEWAY_OPENAI_URL: z.string().default('https://api.openai.com'),
@@ -717,6 +718,8 @@ export interface AppConfig {
    * each vendor API, and how long its tokens and usage rows live.
    */
   modelGateway: {
+    /** Age at which an account model catalog becomes eligible for refresh. */
+    catalogRefreshHours: number;
     /** Whether all real agents must use the model gateway. */
     only: boolean;
     /** Base URL of each vendor API, without a trailing slash (`ORCH_MODEL_GATEWAY_*_URL`). */
@@ -1010,6 +1013,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     environmentKeys,
     externalSecrets: readExternalSecretsConfig(env),
     modelGateway: {
+      catalogRefreshHours: c.ORCH_MODEL_CATALOG_REFRESH_HOURS,
       only: c.ORCH_MODEL_GATEWAY_ONLY,
       credentials: modelProviderCredentials(env),
       upstreams: {

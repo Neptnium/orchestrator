@@ -87,3 +87,31 @@ it('retains only legacy catalogs attributable to one owner and clears them on ro
     await database.drop();
   }
 });
+
+it('applies the final catalog refresh sequence before subsequent migrations', async () => {
+  const database = await createTestDatabase();
+  const db = createDatabase(database.url);
+  try {
+    expect(await migrateToLatest(db)).toContain('0935-model-catalog-refresh');
+    const migrations = await migrationProvider.getMigrations();
+    const next = new Migrator({
+      db,
+      provider: {
+        getMigrations: () =>
+          Promise.resolve({
+            ...migrations,
+            '0936-fixture': {
+              up: async () => {
+                await sql`select 1`.execute(db);
+              },
+            },
+          }),
+      },
+      allowUnorderedMigrations: false,
+    });
+    expect((await next.migrateToLatest()).error).toBeUndefined();
+  } finally {
+    await db.destroy();
+    await database.drop();
+  }
+});

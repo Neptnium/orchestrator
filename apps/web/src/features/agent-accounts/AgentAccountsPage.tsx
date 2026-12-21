@@ -1,3 +1,4 @@
+import { ModelRefreshButton } from './ModelRefreshButton';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { SettingsGroup } from '../instance-settings/SettingsGroup';
 import { SettingsRow } from '../../ui/SettingsRow';
@@ -242,6 +243,7 @@ function AgentSection({
             <AccountRow
               key={account.id}
               account={account}
+              organizationId={organizationId}
               busy={makeDefault.isPending || remove.isPending}
               onMakeDefault={
                 organizationOwned
@@ -353,6 +355,7 @@ function AgentSection({
 /** Props of {@link AccountRow}. */
 interface AccountRowProps {
   account: AgentAccount;
+  organizationId?: string;
   /** Whether another change is running. */
   busy: boolean;
   onMakeDefault: (() => void) | undefined;
@@ -371,6 +374,7 @@ interface AccountRowProps {
  */
 function AccountRow({
   account,
+  organizationId,
   busy,
   onMakeDefault,
   onRemove,
@@ -399,7 +403,7 @@ function AccountRow({
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line px-4 py-3">
       <AgentBadge agent={account.agent} size={22} />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <div className="flex min-w-0 flex-1 flex-col gap-1 mobile:basis-[calc(100%-34px)]">
         <div className="flex items-center gap-2">
           <h4 className="m-0 truncate text-ui font-medium">{account.label}</h4>
           {account.isDefault ? <Pill>Default</Pill> : null}
@@ -426,6 +430,13 @@ function AccountRow({
           </p>
         ) : null}
       </div>
+      <ModelRefreshButton
+        accountId={account.id}
+        organizationId={organizationId}
+        label={account.label}
+        fetchedAt={account.modelsFetchedAt}
+        disabled={busy}
+      />
       {onMakeDefault === undefined || account.isDefault || account.status !== 'ready' ? null : (
         <Button touchTarget disabled={busy} onClick={onMakeDefault}>
           Use for sessions

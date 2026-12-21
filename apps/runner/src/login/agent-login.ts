@@ -1,8 +1,11 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  AGENT_CATALOG_PROBE_ENV,
+  AGENT_CATALOG_PROBE_PREFIX,
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   AGENT_LOGIN_CODE_POLL_MS,
@@ -28,7 +31,7 @@ import {
 } from '@app/protocol';
 import { readRunnerCa } from '../connection/runner-tls.js';
 import { agentEnvironment } from '../drivers/agent-process.js';
-import { readLoginMetadata } from './login-metadata.js';
+import { readLoginMetadata, readProbeModels, ProbeSignedOut } from './login-metadata.js';
 import type { Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 
@@ -40,7 +43,8 @@ import { secrets } from '../secrets.js';
  * code) in what the CLI prints, reports only that to the server, writes the
  * code the user pasted to the CLI's input, and reports how the CLI ended.
  * After success it can also relay the CLI's sign-in email and model catalog.
- * It keeps the code in memory only and never reads the credential files.
+ * It keeps the sign-in code in memory only. A CLI catalog probe uses the
+ * account's writable mount so the agent can persist token rotation.
  */
 
 /** Configuration of the sign-in mode, read from the container's environment. */
@@ -57,6 +61,8 @@ export interface AgentLoginConfig {
   agent: AgentLoginAgent;
   /** The CLI's home: the account's credential volume (`ORCH_AGENT_HOME`). */
   agentHome: string;
+  /** Selects read-only catalog discovery instead of interactive login. */
+  probe?: 'cli_login' | 'oauth_token';
   /**
    * Replaces the CLI command (`ORCH_AGENT_LOGIN_COMMAND`, a JSON array):
    * tests only, to run a fake CLI. Run with plain pipes.
@@ -66,6 +72,8 @@ export interface AgentLoginConfig {
   identityCommand?: readonly string[];
   /** Replaces the Claude model listing command in tests. */
   modelCommand?: readonly string[];
+  /** Replaces native Claude model discovery in tests. */
+  fullModelCommand?: readonly string[];
 }
 
 /** Deadlines of a sign-in, in milliseconds; the protocol's by default. */
@@ -150,7 +158,17 @@ export function isAgentLoginMode(env: NodeJS.ProcessEnv): boolean {
  * @throws Error naming the variable at fault, never quoting a value.
  */
 export function loadAgentLoginConfig(env: NodeJS.ProcessEnv): AgentLoginConfig {
-  const agent = AgentLoginAgentSchema.safeParse(env[AGENT_LOGIN_ENV]);
+  const mode = env[AGENT_LOGIN_ENV] ?? '';
+  const isProbe = mode.startsWith(AGENT_CATALOG_PROBE_PREFIX);
+  const probe = env[AGENT_CATALOG_PROBE_ENV];
+  if (
+    isProbe !== (probe !== undefined) ||
+    (probe !== undefined && probe !== 'cli_login' && probe !== 'oauth_token')
+  )
+    throw new Error(`${AGENT_CATALOG_PROBE_ENV} must name the account kind for a catalog probe`);
+  const agent = AgentLoginAgentSchema.safeParse(
+    isProbe ? mode.slice(AGENT_CATALOG_PROBE_PREFIX.length) : mode,
+  );
   if (!agent.success) throw new Error(`${AGENT_LOGIN_ENV} must be claude-code or codex`);
   const loginId = IdSchema.safeParse(env.ORCH_SANDBOX_ID);
   if (!loginId.success) throw new Error('ORCH_SANDBOX_ID must be a UUID');
@@ -183,6 +201,7 @@ export function loadAgentLoginConfig(env: NodeJS.ProcessEnv): AgentLoginConfig {
     command = parsed;
   }
   return {
+    ...(probe === undefined ? {} : { probe }),
     serverUrl: url.origin + url.pathname.replace(/\/+$/, ''),
     ...(caCertificate === undefined ? {} : { caCertificate }),
     loginId: loginId.data,
@@ -369,6 +388,7 @@ class LoginServer {
     const parsed = RunnerAgentLoginCodeResponseSchema.safeParse(body);
     if (!parsed.success) throw new Error('Invalid answer to the code request');
     if (parsed.data.state === 'code') secrets.add(parsed.data.code);
+    if (parsed.data.state === 'probe' && parsed.data.token !== null) secrets.add(parsed.data.token);
     return parsed.data;
   }
 
@@ -439,6 +459,55 @@ async function prepareHome(config: AgentLoginConfig): Promise<void> {
   });
 }
 
+async function runProbe(
+  config: AgentLoginConfig,
+  server: LoginServer,
+  recipe: LoginRecipe,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<RunnerAgentLoginResult | 'closed'> {
+  let temporaryHome: string | undefined;
+  let result: RunnerAgentLoginResult;
+  try {
+    signal?.throwIfAborted();
+    const admission = await server.code();
+    if (admission.state === 'closed') return 'closed';
+    if (admission.state !== 'probe') throw new Error('Invalid model probe admission');
+    if ((admission.token === null) !== (config.probe === 'cli_login'))
+      throw new Error('Invalid model probe credential');
+    if (admission.token !== null)
+      temporaryHome = await mkdtemp(join(tmpdir(), 'agent-model-probe-'));
+    const runtime = { ...config, agentHome: temporaryHome ?? config.agentHome };
+    await prepareHome(runtime);
+    const deadline = AbortSignal.any([
+      AbortSignal.timeout(25_000),
+      ...(signal === undefined ? [] : [signal]),
+    ]);
+    const models = await readProbeModels(
+      runtime,
+      recipe.homeVariable,
+      env,
+      deadline,
+      admission.token,
+    );
+    result = { outcome: 'succeeded', models };
+  } catch (error) {
+    if (error instanceof LoginClosed || signal?.aborted === true) return 'closed';
+    const signedOut =
+      error instanceof ProbeSignedOut || (error as NodeJS.ErrnoException).code === 'ENOENT';
+    result = { outcome: 'failed', failure: signedOut ? 'probe_signed_out' : 'cli_failed' };
+  } finally {
+    if (temporaryHome !== undefined) await rm(temporaryHome, { recursive: true, force: true });
+  }
+  try {
+    await server.result(result);
+    return result;
+  } catch (error) {
+    if (error instanceof LoginClosed) return 'closed';
+    throw error;
+  }
+}
+
 /**
  * Runs one sign-in to its end.
  *
@@ -459,6 +528,7 @@ export async function runAgentLogin(
   secrets.add(config.runnerToken);
   const server = new LoginServer(config);
   const recipe = RECIPES[config.agent];
+  if (config.probe !== undefined) return runProbe(config, server, recipe, env, signal);
   await prepareHome(config);
   const cli = startCli(config, recipe, env);
   const deadline = AbortSignal.any([

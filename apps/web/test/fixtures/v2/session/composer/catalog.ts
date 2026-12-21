@@ -4,7 +4,7 @@ import {
   type AgentEffort,
   type DriverInfo,
 } from '@app/protocol';
-import { fixtureId } from '../../shared/ids.ts';
+import { fixtureId, fixtureTime } from '../../shared/ids.ts';
 
 /** Effort levels of the sample models (SPEC.md's picker: Default, Low … Xhigh). */
 const EFFORTS: AgentEffort[] = ['low', 'medium', 'high', 'xhigh'];
@@ -46,6 +46,28 @@ export const drivers: DriverInfo[] = DriverInfoSchema.array().parse([
     modelsSource: 'reported',
   },
 ]);
+
+/** Driver catalog with primary and secondary models and a newly reported primary model. */
+export const refreshableDrivers = DriverInfoSchema.array().parse(
+  drivers.map((driver) =>
+    driver.id !== 'claude-code'
+      ? driver
+      : {
+          ...driver,
+          modelsSource: 'reported',
+          modelsFetchedAt: fixtureTime(0),
+          modelRefreshTargets: [
+            { accountId: fixtureId(80, 1), label: 'Anthropic API key', organizationId: null },
+          ],
+          newModelExpirations: { 'fable-5.2': fixtureTime(1400) },
+          models: [
+            ...driver.models,
+            { id: 'opus-older', label: 'Opus 4.8', featured: false },
+            { id: 'sonnet-older', label: 'Sonnet 4.6', featured: false },
+          ],
+        },
+  ),
+);
 
 /** The same models with no providers usable by the current user. */
 export const disconnectedDrivers = DriverInfoSchema.array().parse(
