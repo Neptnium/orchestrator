@@ -66,12 +66,11 @@ function inputValues(): string[] {
 }
 
 describe('the single sign-on page', () => {
-  it('is an Admin page of the instance', async () => {
+  it('is a section of the instance settings', async () => {
     await openPage();
-    const main = document.querySelector('nav[aria-label="Main"]');
-    expect(main?.querySelector('a[aria-current="page"]')?.textContent).toBe('Single sign-on');
-    expect(named('nav[aria-label="Main"] a', 'Source control')).not.toBeNull();
-    expect(document.querySelector('h1')?.textContent).toBe('AdminSingle sign-on');
+    const sections = document.querySelector('nav[aria-label="Settings sections"]');
+    expect(sections?.querySelector('a[aria-current="page"]')?.textContent).toBe('Single sign-on');
+    expect(named('nav[aria-label="Settings sections"] a', 'Source control')).not.toBeNull();
     expect(document.querySelector('main h2')?.textContent).toBe('Single sign-on');
   });
 

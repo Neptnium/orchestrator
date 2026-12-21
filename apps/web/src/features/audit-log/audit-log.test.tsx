@@ -109,47 +109,39 @@ function buttonNamed(name: string): HTMLButtonElement {
 }
 
 describe('opening the audit log', () => {
-  it('is an Admin page, beside source control', async () => {
+  it('is a section of the instance settings, beside source control', async () => {
     const app = await renderApp({ route: SOURCE_CONTROL_SETTINGS_PAGE_PATH });
-    expect(named('nav[aria-label="Main"] a', 'Source control')).not.toBeNull();
-    const link = named<HTMLAnchorElement>('nav[aria-label="Main"] a', 'Audit log');
+    const link = named<HTMLAnchorElement>('nav[aria-label="Settings sections"] a', 'Audit log');
     expect(link).not.toBeNull();
     if (link === null) return;
     click(link);
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => named('h2', 'Audit log') !== null);
-    expect(document.querySelector('h1')?.textContent).toBe('AdminAudit log');
-    expect(named('nav[aria-label="Main"] a', 'Audit log')?.getAttribute('aria-current')).toBe(
-      'page',
-    );
+    expect(
+      named('nav[aria-label="Settings sections"] a', 'Audit log')?.getAttribute('aria-current'),
+    ).toBe('page');
   });
 
   it('keeps every section reachable on a phone', async () => {
     await openPage({ mobile: true });
     click(named<HTMLButtonElement>('button', 'Open navigation')!);
-    const drawer = await waitFor(() =>
-      document.querySelector('[role="dialog"][aria-label="Navigation"]'),
-    );
-    const admin = named<HTMLButtonElement>('nav[aria-label="Main"] h2 button', 'Admin');
+    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Navigation"]'));
     const links = Array.from(
-      document
-        .getElementById(admin?.getAttribute('aria-controls') ?? '')
-        ?.querySelectorAll<HTMLAnchorElement>('a') ?? [],
+      document.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Settings sections"] a'),
     ).map((link) => link.textContent.trim());
-    // Every instance page is listed (a page added later joins them), once each.
-    expect(links).toEqual(
-      expect.arrayContaining([
-        'Sandboxes',
-        'Audit log',
-        'Source control',
-        'Single sign-on',
-        'Policy defaults',
-        'Model routing',
-      ]),
-    );
-    expect(new Set(links).size).toBe(links.length);
-    // Personal sections stay one tap away, in the settings the gear opens.
-    expect(drawer.contains(named('nav[aria-label="Main"] button', 'Settings'))).toBe(true);
+    expect(links).toEqual([
+      'Account',
+      'Agent accounts',
+      'Tokens',
+      'Notifications',
+      'Data',
+      'Sandboxes',
+      'Audit log',
+      'Policy defaults',
+      'Source control',
+      'Single sign-on',
+      'Model routing',
+    ]);
   });
 });
 

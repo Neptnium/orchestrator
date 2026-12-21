@@ -1,49 +1,49 @@
 import type { ShotGroup } from '../../../scripts/shots';
 import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
 
-/** An owner of the organization who also administers the instance: every Admin entry. */
+/** An owner of the organization who also administers the instance: every settings section. */
 const admin = { organizationAccount: organizationAccount('owner', true) };
-const group = 'nav[aria-label="Main"] h2 button[aria-expanded="true"]';
+const main = 'nav[aria-label="Main"]';
+const settings = 'nav[aria-label="Settings sections"]';
 
 export default [
   {
     order: 138,
     shots: [
       {
-        name: 'admin-group',
+        name: 'settings-main-sidebar',
         route: '/',
         mock: admin,
         viewports: ['desktop'],
-        waitFor: group,
+        waitFor: main,
         fullPage: false,
       },
       {
-        name: 'admin-page',
+        name: 'settings-personal',
+        route: '/settings/tokens',
+        mock: admin,
+        viewports: ['desktop'],
+        waitFor: settings,
+        fullPage: false,
+      },
+      {
+        name: 'settings-organization',
         route: '/settings/organization/members',
         mock: admin,
-        viewports: ['desktop'],
-        waitFor: group,
+        viewports: ['desktop', 'mobile'],
+        waitFor: 'main h2',
         fullPage: false,
       },
       {
-        name: 'admin-folded-page',
-        route: '/settings/organization/teams',
+        name: 'settings-instance',
+        route: '/settings/source-control',
         mock: admin,
         viewports: ['desktop'],
-        waitFor: group,
+        waitFor: 'main h2',
         fullPage: false,
       },
       {
-        name: 'admin-rail',
-        route: '/settings/organization/policies',
-        mock: admin,
-        viewports: ['desktop'],
-        storage: { 'shell.sidebarOpen': 'false' },
-        waitFor: 'nav[aria-label="Main"] [role="group"][aria-label="Admin"]',
-        fullPage: false,
-      },
-      {
-        name: 'admin-drawer',
+        name: 'settings-drawer',
         route: '/settings/organization/members',
         mock: admin,
         viewports: ['mobile'],

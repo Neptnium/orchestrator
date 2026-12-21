@@ -216,11 +216,10 @@ describe('the entry point', () => {
     click(await waitFor(() => named('nav[aria-label="Settings sections"] a', 'Source control')));
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => document.querySelector('ul[aria-label="Connections"]'));
-    // An Admin page: the main sidebar replaces the settings navigation.
-    expect(document.querySelector('nav[aria-label="Settings sections"]')).toBeNull();
-    const main = document.querySelector('nav[aria-label="Main"]');
-    expect(main?.querySelector('a[aria-current="page"]')?.textContent).toBe('Source control');
-    expect(document.querySelector('h1')?.textContent).toBe('AdminSource control');
+    const sections = document.querySelector('nav[aria-label="Settings sections"]');
+    expect(named('nav[aria-label="Settings sections"] a', 'Source control')).not.toBeNull();
+    expect(sections?.querySelector('a[aria-current="page"]')?.textContent).toBe('Source control');
+    expect(document.querySelector('h1')?.textContent).toBe('Settings');
     expect(document.querySelector('main h2')?.textContent).toBe('Source control');
   });
 
@@ -257,7 +256,7 @@ describe('the entry point', () => {
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => !settingsDrawer.isConnected);
     await waitFor(() => document.querySelector('ul[aria-label="Connections"]'));
-    expect(document.querySelector('h1')?.textContent).toBe('AdminSource control');
+    expect(document.querySelector('h1')?.textContent).toBe('Settings');
   });
 });
 

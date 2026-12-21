@@ -2,14 +2,22 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { useShellLayout } from '../../shell/layout';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
-import { matchSettings, useSettingsSections, type SettingsSection } from './sections';
+import {
+  matchSettings,
+  SETTINGS_GROUPS,
+  useSettingsSections,
+  type SettingsSection,
+} from './sections';
 import { useSettingsNavigation } from './settings-navigation';
 
 const NAV_ITEM =
   'hov flex min-h-8 w-full flex-none items-center gap-2 rounded-nav px-2.5 text-secondary font-medium text-ink-2 no-underline mobile:min-h-11';
 
-/** The settings sidebar, placed in the navigation drawer on phones.
- * @returns The search, available sections and Back control.
+/**
+ * The settings sidebar, placed in the navigation drawer on phones. It stays
+ * on screen for every settings page, personal, organization or instance.
+ * @returns The search, the available sections in their groups (Personal,
+ * Organization, Instance) and the Back control.
  */
 export function SettingsNav() {
   const { query, setQuery, returnTo } = useSettingsNavigation();
@@ -20,10 +28,20 @@ export function SettingsNav() {
     const { section, rows } = matchSettings(entry, query);
     return section || rows.length > 0;
   };
-  const groups = [
-    { label: 'Personal', entries: sections.personal.filter(matches) },
-    { label: 'Organization', entries: sections.organization.filter(matches) },
-  ].filter(({ entries }) => entries.length > 0);
+  const all = [...sections.personal, ...sections.organization];
+  // A section is current on its own page and on the pages under it (a member's
+  // page under Members), whatever the query string (`?member=` on Usage), but
+  // a parent of other sections (Account, Overview) only on its own page.
+  const exact = new Set(
+    all
+      .filter(({ path }) => all.some((other) => other.path.startsWith(`${path}/`)))
+      .map(({ path }) => path),
+  );
+  const visible = all.filter(matches);
+  const groups = SETTINGS_GROUPS.map(({ id, label }) => ({
+    label,
+    entries: visible.filter(({ group }) => group === id),
+  })).filter(({ entries }) => entries.length > 0);
 
   return (
     <nav aria-label="Settings sections" className="flex h-full min-h-0 flex-col gap-3 px-3 py-2.5">
@@ -59,7 +77,7 @@ export function SettingsNav() {
               <Link
                 key={path}
                 to={path}
-                activeOptions={{ exact: true }}
+                activeOptions={{ exact: exact.has(path), includeSearch: false }}
                 className={NAV_ITEM}
                 activeProps={{ className: 'bg-selected text-ink!' }}
                 onClick={() => {
