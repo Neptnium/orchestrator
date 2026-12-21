@@ -445,30 +445,41 @@ function SizeField({
 
 /** Props of {@link SizeForm}. */
 interface SizeFormProps {
-  /** The project. */
-  project: Project;
+  /** The fields' text: the draft, else the saved limits. */
+  values: SizeValues;
+  /** Whether the fields differ from the saved limits. */
+  changed: boolean;
   /** What the project inherits. */
   inherited: InheritedSandboxSize;
+  /** A save runs. */
+  pending: boolean;
+  /** Changes one field's text. */
+  onChange: (key: string, text: string) => void;
+  /** Saves the limits the fields describe, or reports why it cannot. */
+  onSave: (limits: SandboxResourceLimits) => void;
+  /** Reports a field the browser could not read as a number. */
+  onInvalid: (message: string) => void;
 }
 
 /**
- * The size fields and their save button. Keyed by the saved limits, so a
- * save or a change elsewhere starts it again from the stored values.
+ * The size fields and their save button. Controlled by
+ * {@link SandboxSizeSection}, which outlives the optimistic update of a
+ * save, so a refused save keeps the draft and its reason.
  *
- * @param props - Project and inherited values.
+ * @param props - Field text, inherited values, state and handlers.
  * @returns The form.
  */
-function SizeForm({ project, inherited }: SizeFormProps) {
-  const patch = useProjectPatch(project.id);
-  const saved = project.settings.sandboxResources;
-  const [values, setValues] = useState(() => sizeValues(saved));
-  const [error, setError] = useState<string | null>(null);
-  const limits = readSize(values);
-  const changed = JSON.stringify(limits) !== JSON.stringify(saved ?? {});
-  useUnsavedChanges('sandbox.size', 'the sandbox size', changed);
+function SizeForm({
+  values,
+  changed,
+  inherited,
+  pending,
+  onChange,
+  onSave,
+  onInvalid,
+}: SizeFormProps) {
   const set = (key: string) => (text: string) => {
-    setValues((current) => ({ ...current, [key]: text }));
-    setError(null);
+    onChange(key, text);
   };
   return (
     <form
@@ -477,14 +488,17 @@ function SizeForm({ project, inherited }: SizeFormProps) {
       onSubmit={(event) => {
         event.preventDefault();
         if (!changed) return;
-        const candidate = { sandboxResources: Object.keys(limits).length === 0 ? null : limits };
-        const result = ProjectSettingsPatchSchema.safeParse(candidate);
-        if (!result.success) {
-          setError(result.error.issues[0]?.message ?? 'Check the sandbox size.');
+        // "1e" in a number field reads as empty: it must not save as inherited.
+        const unreadable = [...event.currentTarget.querySelectorAll('input')].find(
+          (input) => input.validity.badInput,
+        );
+        if (unreadable !== undefined) {
+          const label = unreadable.labels?.[0]?.textContent ?? 'this field';
+          onInvalid(`Enter a number in ${label}, or leave it empty to inherit.`);
+          unreadable.focus();
           return;
         }
-        setError(null);
-        patch.mutate({ settings: result.data });
+        onSave(readSize(values));
       }}
     >
       {SANDBOX_RESOURCE_TIERS.map((tier) => (
@@ -508,7 +522,7 @@ function SizeForm({ project, inherited }: SizeFormProps) {
                       : `${String(amount)} vCPU`
                 }
                 placeholder={amount === undefined ? undefined : toText(bytes, amount)}
-                disabled={patch.isPending}
+                disabled={pending}
                 step={bytes ? 'any' : '0.001'}
                 onChange={set(key)}
               />
@@ -528,7 +542,7 @@ function SizeForm({ project, inherited }: SizeFormProps) {
           placeholder={
             inherited.diskBytes === undefined ? undefined : toText(true, inherited.diskBytes)
           }
-          disabled={patch.isPending}
+          disabled={pending}
           step="any"
           onChange={set('diskGiB')}
         />
@@ -545,17 +559,14 @@ function SizeForm({ project, inherited }: SizeFormProps) {
           placeholder={
             inherited.pidsLimit === undefined ? undefined : toText(false, inherited.pidsLimit)
           }
-          disabled={patch.isPending}
+          disabled={pending}
           step="1"
           onChange={set('pidsLimit')}
         />
       </TierGroup>
-      {(error !== null || patch.isError) && (
-        <FieldMessage>{error ?? errorMessage(patch.error)}</FieldMessage>
-      )}
       {changed && (
         <div className="pt-2">
-          <Button type="submit" variant="primary" disabled={patch.isPending}>
+          <Button type="submit" variant="primary" disabled={pending}>
             Save sandbox size
           </Button>
         </div>
@@ -598,7 +609,10 @@ function TierGroup({
 /**
  * The "Size" section: CPU and memory of each tier, disk and processes. A
  * field left empty uses the organization's value, which the section links
- * to; "Reset to inherited" at the top clears every field at once.
+ * to; "Reset to inherited" at the top clears every field at once. The
+ * section holds the draft, the save and its error: the optimistic update
+ * of a save changes the saved limits, and a refusal rolls them back, while
+ * the draft and the reason stay.
  *
  * @param props - The project.
  * @returns The section.
@@ -612,6 +626,29 @@ function SandboxSizeSection({ project }: RowProps) {
     enabled: organizationId !== undefined,
   });
   const saved = project.settings.sandboxResources;
+  // Null while nothing is edited: the fields then follow the saved limits.
+  const [draft, setDraft] = useState<SizeValues | null>(null);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const values = draft ?? sizeValues(saved);
+  const changed = draft !== null && JSON.stringify(readSize(draft)) !== JSON.stringify(saved ?? {});
+  useUnsavedChanges('sandbox.size', 'the sandbox size', changed);
+  const save = (sandboxResources: SandboxResourceLimits | null): void => {
+    const result = ProjectSettingsPatchSchema.safeParse({ sandboxResources });
+    if (!result.success) {
+      setInvalid(result.error.issues[0]?.message ?? 'Check the sandbox size.');
+      return;
+    }
+    setInvalid(null);
+    patch.mutate(
+      { settings: result.data },
+      {
+        onSuccess: () => {
+          setDraft(null);
+        },
+      },
+    );
+  };
+  const message = invalid ?? (patch.isError ? errorMessage(patch.error) : null);
   return (
     <section aria-label="Size">
       <SectionTitle>Size</SectionTitle>
@@ -625,7 +662,7 @@ function SandboxSizeSection({ project }: RowProps) {
         resetting={patch.isPending}
         resetLabel="Reset the whole sandbox size to inherited"
         onReset={() => {
-          patch.mutate({ settings: { sandboxResources: null } });
+          save(null);
         }}
       />
       {policy.isError && (
@@ -634,10 +671,20 @@ function SandboxSizeSection({ project }: RowProps) {
         </FieldMessage>
       )}
       <SizeForm
-        key={JSON.stringify(saved ?? null)}
-        project={project}
+        values={values}
+        changed={changed}
         inherited={inheritedSandboxSize(policy.data)}
+        pending={patch.isPending}
+        onChange={(key, text) => {
+          setDraft((current) => ({ ...(current ?? sizeValues(saved)), [key]: text }));
+          setInvalid(null);
+        }}
+        onSave={(limits) => {
+          save(Object.keys(limits).length === 0 ? null : limits);
+        }}
+        onInvalid={setInvalid}
       />
+      {message !== null && <FieldMessage className="pt-1">{message}</FieldMessage>}
     </section>
   );
 }

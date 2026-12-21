@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { GIB } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hasText, renderApp, typeInto, waitFor, type RecordedRequest } from '../../../test/app';
+import {
+  hasText,
+  renderApp,
+  settle,
+  typeInto,
+  waitFor,
+  type RecordedRequest,
+} from '../../../test/app';
 import { cleanup, click } from '../../../test/dom';
 import {
   settingsOrganizationPolicy,
@@ -16,7 +23,7 @@ import {
 } from '../../../test/fixtures/v2/project-settings/dom.ts';
 import { organizationAccount } from '../../../test/fixtures/v2/organizations/data.ts';
 import { settingsServer } from '../../../test/fixtures/v2/project-settings/server.ts';
-import { json } from '../../../test/fixtures/v2/responses.ts';
+import { error, json } from '../../../test/fixtures/v2/responses.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
 
 afterEach(() => {
@@ -201,5 +208,56 @@ describe('Sandbox tab inherited fields', () => {
     expect(inheritanceOf(cpu)).toBe('Organization default.');
     expect(cpu.placeholder).toBe('Inherit');
     expect(app.requests.some(({ path }) => path.endsWith('/policies'))).toBe(false);
+  });
+
+  it('keeps the size draft and says why when a save fails', async () => {
+    const { app, server } = await openSandbox();
+    await waitFor(() => sizeField(GROWS, 'CPU (vCPU)').placeholder === '4');
+    typeInto(sizeField(GROWS, 'CPU (vCPU)'), '3');
+    // Held, so the optimistic value renders before the refusal rolls it back.
+    const held = server.hold();
+    server.refuseNext(error(503, 'Service Unavailable', 'The server is restarting'));
+    click(buttonNamed('Save sandbox size'));
+    await waitFor(() => patches(app.requests).length === 1);
+    await settle();
+    held.release();
+    await waitFor(() => hasText('The server is restarting', settingsDialog()!));
+    expect(patches(app.requests)).toHaveLength(1);
+    expect(sizeField(GROWS, 'CPU (vCPU)').value).toBe('3');
+    expect(sizeField(STARTS, 'CPU (vCPU)').value).toBe('1');
+    expect(server.project().settings.sandboxResources).toEqual({ default: { cpus: 1 } });
+    // The draft can be saved again once the server answers.
+    click(buttonNamed('Save sandbox size'));
+    await waitFor(() => server.project().settings.sandboxResources?.autoApproveMax?.cpus === 3);
+    await waitFor(() => !hasText('The server is restarting', settingsDialog()!));
+    expect(sizeField(GROWS, 'CPU (vCPU)').value).toBe('3');
+  });
+
+  it('says why resetting the whole size failed', async () => {
+    const { server } = await openSandbox();
+    server.refuseNext(error(403, 'Forbidden', 'Admin access or higher is required.'));
+    click(await waitFor(() => buttonNamed('Reset the whole sandbox size to inherited')));
+    await waitFor(() =>
+      hasText(
+        'Admin access or higher is required.',
+        settingsDialog()!.querySelector('section[aria-label="Size"]')!,
+      ),
+    );
+    expect(server.project().settings.sandboxResources).toEqual({ default: { cpus: 1 } });
+    expect(sizeField(STARTS, 'CPU (vCPU)').value).toBe('1');
+  });
+
+  it('refuses a number the browser cannot read instead of clearing the override', async () => {
+    const { app } = await openSandbox();
+    const cpu = await waitFor(() => {
+      const field = sizeField(STARTS, 'CPU (vCPU)');
+      return field.value === '1' ? field : null;
+    });
+    // "1e" in a number field: the browser exposes an empty value and badInput.
+    Object.defineProperty(cpu, 'validity', { value: { badInput: true, valid: false } });
+    typeInto(cpu, '');
+    click(buttonNamed('Save sandbox size'));
+    await waitFor(() => hasText('Enter a number in CPU (vCPU)', settingsDialog()!));
+    expect(patches(app.requests)).toEqual([]);
   });
 });
