@@ -1,8 +1,16 @@
 import { PullRequestDocumentSchema, SessionIssueDocumentSchema } from '@app/protocol';
+import { makeEvent } from '../../../../fixtures.ts';
 import type { FixtureContribution, MockResponse } from '../../contracts.ts';
 import { error, json } from '../../responses.ts';
 import { speedTrapPullRequest } from '../panels/info/data.ts';
-import { issueSessionId, longIssue, sampleIssue, samplePullRequestDocument } from './data.ts';
+import {
+  BEAM_VOICE_REPO,
+  beamVoiceSessionDetail,
+  issueSessionId,
+  longIssue,
+  sampleIssue,
+  samplePullRequestDocument,
+} from './data.ts';
 
 const repositoryPull = PullRequestDocumentSchema.parse({
   ...samplePullRequestDocument,
@@ -40,6 +48,8 @@ declare module '../../contracts.ts' {
      * description and files when absent.
      */
     documentPullRequest?: 'error' | 'no-files' | 'empty';
+    /** Replays the adjacent PR and issue links in the BeamVoice example. */
+    beamVoiceLinks?: boolean;
   }
 }
 
@@ -89,6 +99,24 @@ function documentResponse(scenario: 'error' | 'no-files' | 'empty' | undefined):
 }
 
 export default {
+  eventStreams: ({ beamVoiceLinks }) => {
+    if (beamVoiceLinks !== true) return {};
+    const status = beamVoiceSessionDetail();
+    const events = [
+      makeEvent(1, 'turn.started', { turnId: 'repository-links' }),
+      makeEvent(2, 'assistant.delta', {
+        turnId: 'repository-links',
+        messageId: 'repository-links-reply',
+        text: `PR : ${BEAM_VOICE_REPO}/pull/3 — Issue : ${BEAM_VOICE_REPO}/issues/2`,
+      }),
+    ];
+    return {
+      [`/api/sessions/${status.id}/stream`]: [
+        { event: 'status', data: status },
+        ...events.map((data) => ({ event: 'session-event', data })),
+      ],
+    };
+  },
   samples: [
     { name: 'session issue', schema: SessionIssueDocumentSchema, value: sampleIssue },
     { name: 'long session issue', schema: SessionIssueDocumentSchema, value: longIssue },
@@ -104,7 +132,16 @@ export default {
       path: /^\/api\/sessions\/([^/]+)\/issue$/,
       respond: (request, options, match) =>
         request.searchParams.get('ref') === '2'
-          ? json(200, repositoryIssue)
+          ? json(
+              200,
+              options.beamVoiceLinks === true
+                ? {
+                    ...repositoryIssue,
+                    title: 'Review server configuration',
+                    url: `${BEAM_VOICE_REPO}/issues/2`,
+                  }
+                : repositoryIssue,
+            )
           : issueResponse(decodeURIComponent(match[1]!), options.documentIssue),
     },
     {

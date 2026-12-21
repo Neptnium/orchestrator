@@ -1,4 +1,10 @@
-import type { MockRequest, MockResponse, MockRoute, SessionStreamFixture } from '../contracts.ts';
+import type {
+  MockApiOptions,
+  MockRequest,
+  MockResponse,
+  MockRoute,
+  SessionStreamFixture,
+} from '../contracts.ts';
 import { error } from '../responses.ts';
 import { sessionStreams } from '../streams.ts';
 
@@ -17,16 +23,17 @@ export function sessionEndpoint(
     session: SessionStreamFixture,
     request: MockRequest,
     match: readonly string[],
+    options: MockApiOptions,
   ) => MockResponse,
 ): MockRoute {
   return {
     method,
     path: new RegExp(`^/api/sessions/([^/]+)${suffix === '' ? '' : suffix.source}$`),
-    respond: (request, _options, match) => {
+    respond: (request, options, match) => {
       const id = decodeURIComponent(match[1]!);
       const streams = sessionStreams();
       return Object.hasOwn(streams, id)
-        ? respond(streams[id]!, request, match)
+        ? respond(streams[id]!, request, match, options)
         : error(404, 'Not Found', 'Session not found');
     },
   };

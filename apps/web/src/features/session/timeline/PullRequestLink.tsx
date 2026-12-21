@@ -3,21 +3,18 @@ import {
   repositoryDocumentMatches,
   sourceControlRepositoryOf,
   type PullRequestLink as LinkIdentity,
+  type SessionIssueDocument,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
-import {
-  createContext,
-  useContext,
-  type ContextType,
-  type MouseEvent,
-  type ReactNode,
-} from 'react';
-import { issueRefOf, type DocumentRef } from '../documents/document-ref';
+import { createContext, useContext, type ContextType, type ReactNode } from 'react';
+import { issueRefOf } from '../documents/document-ref';
+import { IssueGlyph } from '../documents/DocumentTabs';
 import { useDocumentNavigation } from '../documents/open-documents';
 import { sessionIssueQuery } from '../documents/queries';
 import { pullRequestQuery } from '../panels/info/queries';
 import { lookupPullRequest } from '../../../lib/pull-request-lookup';
 import { PullRequestChip } from '../../../ui/PullRequestChip';
+import { RepositoryDocumentChip } from '../../../ui/RepositoryDocumentChip';
 
 /** The current timeline's session, repository, and readable project. */
 export const ChatRepositoryLinks = createContext<{
@@ -32,10 +29,12 @@ function ConnectedChip({
   projectId,
   href,
   link,
+  onOpen,
 }: {
   projectId: string;
   href: string;
   link: LinkIdentity;
+  onOpen?: () => void;
 }) {
   const { data } = useQuery({
     queryKey: ['pull-request-preview', projectId, link.url.toLowerCase()],
@@ -44,7 +43,7 @@ function ConnectedChip({
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
-  return <PullRequestChip href={href} link={link} preview={data} />;
+  return <PullRequestChip href={href} link={link} preview={data} onOpen={onOpen} />;
 }
 
 /**
@@ -54,19 +53,10 @@ function ConnectedChip({
  */
 export function PullRequestLink({ href, link }: { href: string; link: LinkIdentity }) {
   const scope = useContext(ChatRepositoryLinks);
-  const projectId = scope?.projectId ?? null;
-  const chip =
-    projectId === null ? (
-      <PullRequestChip href={href} link={link} />
-    ) : (
-      <ConnectedChip projectId={projectId} href={href} link={link} />
-    );
   return scope === null ? (
-    chip
+    <PullRequestChip href={href} link={link} />
   ) : (
-    <SessionPullRequest scope={scope} link={link}>
-      {chip}
-    </SessionPullRequest>
+    <SessionPullRequest scope={scope} href={href} link={link} />
   );
 }
 
@@ -74,57 +64,35 @@ export function PullRequestLink({ href, link }: { href: string; link: LinkIdenti
  * Opens the session's own pull request in its center pane instead of on the
  * git host (a click with a modifier key still opens the host's page).
  *
- * @param props - Session, the chip's link and the chip.
- * @returns The chip, intercepting its plain clicks when it names the session's pull request.
+ * @param props - Session, the host URL and the parsed pull request identity.
+ * @returns A preview chip with an in-app action for readable repository documents.
  */
 function SessionPullRequest({
   scope,
+  href,
   link,
-  children,
 }: {
   scope: RepositoryLinks;
+  href: string;
   link: LinkIdentity;
-  children: ReactNode;
 }) {
   const { sessionId, projectId, repoUrl } = scope;
   const { data } = useQuery({ ...pullRequestQuery(sessionId), refetchOnMount: false });
+  const { open } = useDocumentNavigation(sessionId);
   const own =
     data?.kind === 'found' && data.pullRequest.url.toLowerCase() === link.url.toLowerCase();
-  if (
-    !own &&
-    !(projectId !== null && repoUrl !== null && repositoryDocumentMatches(link, repoUrl))
-  ) {
-    return children;
-  }
-  return (
-    <CenterLink sessionId={sessionId} doc={{ kind: 'pull', number: link.number }}>
-      {children}
-    </CenterLink>
-  );
-}
-
-function CenterLink({
-  sessionId,
-  doc,
-  children,
-}: {
-  sessionId: string;
-  doc: DocumentRef;
-  children: ReactNode;
-}) {
-  const { open } = useDocumentNavigation(sessionId);
-  const onClickCapture = (event: MouseEvent<HTMLSpanElement>) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return;
-    if ((event.target as HTMLElement).closest('a') === null) return;
-    event.preventDefault();
-    event.stopPropagation();
-    open(doc);
-  };
-  return (
-    <span className="contents" onClickCapture={onClickCapture}>
-      {children}
-    </span>
+  const inRepository =
+    projectId !== null && repoUrl !== null && repositoryDocumentMatches(link, repoUrl);
+  const onOpen =
+    own || inRepository
+      ? () => {
+          open({ kind: 'pull', number: link.number });
+        }
+      : undefined;
+  return projectId === null ? (
+    <PullRequestChip href={href} link={link} onOpen={onOpen} />
+  ) : (
+    <ConnectedChip projectId={projectId} href={href} link={link} onOpen={onOpen} />
   );
 }
 
@@ -210,28 +178,81 @@ function SessionIssueLink({
 }) {
   const { sessionId, projectId, repoUrl } = scope;
   const own = useQuery(sessionIssueQuery(sessionId));
-  const tracker = useQuery(
-    sessionIssueQuery(sessionId, projectId !== null && link.provider !== 'github', link.ref),
-  );
-  const issue = own.data != null && sameIssuePage(own.data.url, href) ? own.data : tracker.data;
-  if (issue != null && sameIssuePage(issue.url, href)) {
-    return (
-      <CenterLink sessionId={sessionId} doc={{ kind: 'issue', ref: issueRefOf(issue.key) }}>
-        {children}
-      </CenterLink>
-    );
-  }
-  if (
+  const { open } = useDocumentNavigation(sessionId);
+  const ownIssue = own.data != null && sameIssuePage(own.data.url, href) ? own.data : undefined;
+  const inRepository =
     projectId !== null &&
     repoUrl !== null &&
     link.provider === 'github' &&
-    repositoryDocumentMatches(link, repoUrl)
-  ) {
-    return (
-      <CenterLink sessionId={sessionId} doc={{ kind: 'issue', ref: link.ref }}>
-        {children}
-      </CenterLink>
-    );
-  }
-  return children;
+    repositoryDocumentMatches(link, repoUrl);
+  const other = useQuery(
+    sessionIssueQuery(
+      sessionId,
+      projectId !== null && ownIssue === undefined && (inRepository || link.provider !== 'github'),
+      link.ref,
+    ),
+  );
+  const issue =
+    ownIssue ??
+    (projectId !== null && other.data != null && sameIssuePage(other.data.url, href)
+      ? other.data
+      : undefined);
+  const ref = issue === undefined ? link.ref : issueRefOf(issue.key);
+  if (!inRepository && issue === undefined) return children;
+  return (
+    <IssueChip
+      href={href}
+      link={link}
+      issue={issue}
+      onOpen={() => {
+        open({ kind: 'issue', ref });
+      }}
+    />
+  );
+}
+
+const ISSUE_HOST = { github: 'GitHub', jira: 'Jira', linear: 'Linear' } as const;
+
+function IssueChip({
+  href,
+  link,
+  issue,
+  onOpen,
+}: {
+  href: string;
+  link: IssueLinkIdentity;
+  issue: SessionIssueDocument | undefined;
+  onOpen: () => void;
+}) {
+  const host = ISSUE_HOST[link.provider];
+  const key = link.provider === 'github' ? `#${link.ref}` : link.ref;
+  const repository =
+    link.provider === 'github' ? `${link.repository.owner}/${link.repository.name}` : host;
+  return (
+    <RepositoryDocumentChip
+      href={href}
+      label={`Issue ${key} ${repository}`}
+      previewLabel={`Issue ${key}`}
+      externalLabel="Open issue"
+      hostLabel={host}
+      onOpen={onOpen}
+      summary={
+        <div>
+          <div className="flex items-start gap-2">
+            <p className="m-0 flex-1 text-ui font-semibold text-ink [overflow-wrap:anywhere]">
+              {issue?.title ?? `Issue ${key}`}
+            </p>
+            {issue?.status != null && <span className="shrink-0">{issue.status}</span>}
+          </div>
+          <p className="m-0 text-ink-3 [overflow-wrap:anywhere]">
+            {repository} · {key}
+          </p>
+        </div>
+      }
+    >
+      <IssueGlyph size={13} className="shrink-0 text-ink-3" />
+      <span className="num shrink-0">{key}</span>
+      <span className="clip">{repository}</span>
+    </RepositoryDocumentChip>
+  );
 }

@@ -1,4 +1,13 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react';
 import { cx } from './cx';
 import { PopoverSurface } from './PopoverSurface';
 import { Portal } from './Portal';
@@ -14,11 +23,13 @@ export interface HoverCardTriggerProps {
   /** Starts the open delay. */
   onPointerEnter: () => void;
   /** Starts the close delay (moving onto the card cancels it). */
-  onPointerLeave: () => void;
+  onPointerLeave: (event: PointerEvent<HTMLElement>) => void;
   /** Opens it at once for keyboard users. */
   onFocus: () => void;
   /** Closes it. */
-  onBlur: () => void;
+  onBlur: (event: FocusEvent<HTMLElement>) => void;
+  /** Moves keyboard focus into an interactive preview. */
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
 }
 
 /** Props of {@link HoverCard}. */
@@ -37,6 +48,8 @@ export interface HoverCardProps {
   className?: string;
   /** Shown on first render (previews). */
   defaultOpen?: boolean;
+  /** Keeps the card open while its links or controls have keyboard focus. */
+  interactive?: boolean;
 }
 
 /** A pending open or close, applied after a delay. */
@@ -61,6 +74,7 @@ export function HoverCard({
   closeDelay = 150,
   className = 'w-[300px] px-4 py-3.5',
   defaultOpen = false,
+  interactive = false,
 }: HoverCardProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [open, setOpen] = useState(defaultOpen);
@@ -70,7 +84,9 @@ export function HoverCard({
   useAnchoredPosition(open, anchor, cardRef, { placement, offset: 8 });
   useDismiss({
     open,
-    onDismiss: () => {
+    onDismiss: (reason) => {
+      if (interactive && reason === 'escape' && cardRef.current?.contains(document.activeElement))
+        anchor?.focus();
       setPending(null);
       setOpen(false);
     },
@@ -93,6 +109,11 @@ export function HoverCard({
     setPending(null);
     setOpen(next);
   };
+  const pointerLeave = (event: PointerEvent<HTMLElement>) => {
+    const owner = event.currentTarget.ownerDocument;
+    if (interactive && owner.getElementById(id)?.contains(owner.activeElement)) return;
+    setPending({ open: false, delay: closeDelay });
+  };
 
   return (
     <>
@@ -102,15 +123,29 @@ export function HoverCard({
         onPointerEnter: () => {
           setPending({ open: true, delay: openDelay });
         },
-        onPointerLeave: () => {
-          setPending({ open: false, delay: closeDelay });
-        },
+        onPointerLeave: pointerLeave,
         onFocus: () => {
           now(true);
         },
-        onBlur: () => {
+        onBlur: (event) => {
+          if (
+            interactive &&
+            event.currentTarget.ownerDocument.getElementById(id)?.contains(event.relatedTarget)
+          )
+            return;
           now(false);
         },
+        onKeyDown: interactive
+          ? (event) => {
+              if (!open || event.key !== 'Tab' || event.shiftKey) return;
+              const action = event.currentTarget.ownerDocument
+                .getElementById(id)
+                ?.querySelector<HTMLElement>('a[href], button:enabled');
+              if (action === undefined || action === null) return;
+              event.preventDefault();
+              action.focus();
+            }
+          : undefined,
       })}
       {open && (
         <Portal>
@@ -120,9 +155,25 @@ export function HoverCard({
             onPointerEnter={() => {
               setPending(null);
             }}
-            onPointerLeave={() => {
-              setPending({ open: false, delay: closeDelay });
-            }}
+            onPointerLeave={pointerLeave}
+            onFocus={
+              interactive
+                ? () => {
+                    setPending(null);
+                  }
+                : undefined
+            }
+            onBlur={
+              interactive
+                ? (event) => {
+                    if (
+                      !cardRef.current?.contains(event.relatedTarget) &&
+                      event.relatedTarget !== anchor
+                    )
+                      now(false);
+                  }
+                : undefined
+            }
             className={cx(
               'absolute z-50 overflow-y-auto overscroll-contain [&:not([data-placed])]:invisible',
               className,
