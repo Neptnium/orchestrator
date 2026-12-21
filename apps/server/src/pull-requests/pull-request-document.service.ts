@@ -2,6 +2,8 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   MAX_PULL_REQUEST_DOCUMENT_BODY,
   MAX_PULL_REQUEST_DOCUMENT_FILES,
+  parsePullRequestLink,
+  repositoryDocumentMatches,
   type PullRequestDocument,
   PullRequestDocumentSchema,
 } from '@app/protocol';
@@ -9,6 +11,7 @@ import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { DocumentReadCache, documentReadProblem } from './document-read-cache.js';
+import { openedPullRequestDetail } from './pull-request-detail.js';
 
 /** Bound of one document read (description and files, in parallel). */
 const READ_TIMEOUT_MS = 10_000;
@@ -37,15 +40,21 @@ export class PullRequestDocumentService {
    * Reads the description and changed files of a session's pull request.
    *
    * @param sessionId - Session the caller may read.
+   * @param requested - Number in the session's repository, or omitted for its own PR.
+   * @param authorizeProject - Enforces project read access for other PRs before consulting the cache.
    * @returns The document.
    * @throws NotFoundException when the session has no pull request, or the
    *   host no longer has it; HttpException 429, 501, 502 or 504 when the
    *   host cannot be read ({@link documentReadProblem}).
    */
-  async read(sessionId: string): Promise<PullRequestDocument> {
+  async read(
+    sessionId: string,
+    requested: number | undefined,
+    authorizeProject: () => Promise<void>,
+  ): Promise<PullRequestDocument> {
     const row = await this.db
-      .selectFrom('pull_requests')
-      .innerJoin('sessions', 'sessions.id', 'pull_requests.session_id')
+      .selectFrom('sessions')
+      .leftJoin('pull_requests', 'sessions.id', 'pull_requests.session_id')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
       .select([
         'pull_requests.number',
@@ -54,16 +63,19 @@ export class PullRequestDocumentService {
         'sessions.repo_url',
         'projects.organization_id',
       ])
-      .where('pull_requests.session_id', '=', sessionId)
+      .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
-    const { number, url, host } = row ?? {};
-    if (row?.repo_url == null || number == null || url == null || host === undefined) {
+    const number = requested ?? row?.number;
+    if (row?.repo_url == null || number == null) {
       throw new NotFoundException('This session has no pull request');
     }
+    const ownUrl = row.number === number ? row.url : null;
+    if (ownUrl === null) await authorizeProject();
     const repoUrl = row.repo_url;
-    const key = JSON.stringify([sessionId, host, url.toLowerCase()]);
+    const host = ownUrl === null ? undefined : (row.host ?? undefined);
+    const key = JSON.stringify([sessionId, repoUrl, number, ownUrl]);
     try {
-      return await this.cache.get(key, host, () =>
+      return await this.cache.get(key, URL.parse(repoUrl)?.host ?? repoUrl, () =>
         this.registry.useRepository(
           repoUrl,
           row.organization_id,
@@ -77,9 +89,33 @@ export class PullRequestDocumentService {
               provider.changeRequests.getPullRequest(repository, number, { signal }),
               provider.listPullRequestFiles?.(repository, number, { signal }) ?? null,
             ]);
-            if (pull.url.toLowerCase() !== url.toLowerCase()) {
+            const link = parsePullRequestLink(pull.url);
+            if (
+              ownUrl !== null
+                ? pull.url.toLowerCase() !== ownUrl.toLowerCase()
+                : link === null ||
+                  link.number !== number ||
+                  link.provider !== provider.provider ||
+                  !repositoryDocumentMatches(link, canonical.url)
+            ) {
               throw new NotFoundException('The pull request was not found on the provider.');
             }
+            const readAt = new Date();
+            const detail =
+              ownUrl === null
+                ? openedPullRequestDetail({
+                    host: provider.provider,
+                    repository,
+                    details: {
+                      ...pull,
+                      title: secrets.redact(pull.title),
+                      author: pull.author === null ? null : secrets.redact(pull.author),
+                      head: { ...pull.head, ref: secrets.redact(pull.head.ref) },
+                      base: { ...pull.base, ref: secrets.redact(pull.base.ref) },
+                    },
+                    readAt,
+                  })
+                : null;
             const body = secrets.redact(pull.body ?? '');
             return PullRequestDocumentSchema.parse({
               number,
@@ -90,7 +126,8 @@ export class PullRequestDocumentService {
                   : body,
               files: files?.slice(0, MAX_PULL_REQUEST_DOCUMENT_FILES) ?? null,
               filesTruncated: (files?.length ?? 0) > MAX_PULL_REQUEST_DOCUMENT_FILES,
-              readAt: new Date().toISOString(),
+              readAt: readAt.toISOString(),
+              detail: detail ?? undefined,
             });
           },
           AbortSignal.timeout(READ_TIMEOUT_MS),

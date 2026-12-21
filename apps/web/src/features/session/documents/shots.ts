@@ -56,6 +56,20 @@ export default [
         waitForAfter: 'section[aria-label="Pull request #94"] h2',
       },
       {
+        name: 'document-repository-pull-request',
+        route: `${bauble}/pull/3`,
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        waitForAfter: 'section[aria-label="Pull request #3"] h2',
+      },
+      {
+        name: 'document-repository-issue',
+        route: `${bauble}/issues/2`,
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        waitForAfter: 'section[aria-label="Issue #2"] h2',
+      },
+      {
         name: 'document-pull-request-files',
         route: `${bauble}/pull/94`,
         viewports: ['desktop'],

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type {
+  CreatedShareLink,
   IssueSearchResult,
   IssueTrackerSettings,
   Me,
@@ -9,6 +10,7 @@ import type {
   SessionDetail,
   SessionIssueDocument,
 } from '@app/protocol';
+import { SHARE_LINK_REDEEM_PATH } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -216,10 +218,48 @@ it('serves the linked issue and the pull request document to readers of the sess
   expect((await viewer.api.request('GET', issuePath)).status).toBe(200);
   expect((await viewer.api.request('GET', documentPath)).status).toBe(200);
 
+  github.addBranch(widgets, 'another-change');
+  const another = github.addPullRequest(widgets, {
+    head: 'another-change',
+    title: 'Another pull request',
+  });
+  widgets.issues.push({ ...issue, id: 9002, number: 43, title: 'Another issue' });
+  const otherPull = `${documentPath}?number=${String(another.number)}`;
+  const otherIssue = `${issuePath}?ref=43`;
+  expect(await viewer.api.json('GET', otherPull)).toMatchObject({
+    number: another.number,
+    detail: { title: 'Another pull request' },
+  });
+  expect(await viewer.api.json('GET', otherIssue)).toMatchObject({
+    key: '#43',
+    title: 'Another issue',
+    comments: [{ id: '501' }],
+  });
+
   const outsider = await account(organizationId);
   expect((await outsider.api.request('GET', `/api/sessions/${session.id}`)).status).toBe(404);
   expect((await outsider.api.request('GET', issuePath)).status).toBe(404);
   expect((await outsider.api.request('GET', documentPath)).status).toBe(404);
+  const watch = await owner.json<CreatedShareLink>(
+    'POST',
+    `/api/sessions/${session.id}/share-links`,
+    { role: 'watch', scope: 'instance', expiresInHours: null },
+  );
+  expect(
+    (await outsider.api.request('POST', SHARE_LINK_REDEEM_PATH, { token: watch.token })).status,
+  ).toBe(200);
+  expect(
+    (await outsider.api.request('GET', `/api/projects/${session.projectId ?? ''}`)).status,
+  ).toBe(404);
+  expect((await outsider.api.request('GET', issuePath)).status).toBe(200);
+  expect((await outsider.api.request('GET', `${issuePath}?ref=42`)).status).toBe(200);
+  expect(
+    (await outsider.api.request('GET', `${documentPath}?number=${document.number}`)).status,
+  ).toBe(200);
+  // The earlier authorized reads populated the cache; session access alone
+  // still cannot read either unlinked document.
+  expect((await outsider.api.request('GET', otherPull)).status).toBe(404);
+  expect((await outsider.api.request('GET', otherIssue)).status).toBe(404);
 });
 
 it('answers 404 for a session without an issue or a pull request, and when the issue is gone', async () => {

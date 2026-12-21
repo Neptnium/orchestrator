@@ -1,5 +1,5 @@
 import { parsePullRequestLink } from '@app/protocol';
-import { Fragment, useContext, useMemo, type ReactNode } from 'react';
+import { Fragment, useContext, useMemo, type ContextType, type ReactNode } from 'react';
 import { Chip } from '../../../ui/Chip';
 import { cx } from '../../../ui/cx';
 import { TONE_TEXT_CLASS } from '../../../ui/tone';
@@ -8,11 +8,11 @@ import { codeLanguage } from '../code/languages';
 import { fileGlyph } from '../panels/files/file-kinds';
 import type { OpenWorkspaceFile } from '../panels/files/use-open-in-files';
 import { parseChatMarkdown, safeMarkdownHref, type MarkdownNode } from './chat-markdown';
-import { ChatFileLinks } from './file-links';
-import { parseFileReference } from './file-reference';
-import { PullRequestLink } from './PullRequestLink';
+import { ChatFileLinks, useLoadedFilePath } from './file-links';
+import { parseFileReference, parseWorkspaceFileLink, type FileReference } from './file-reference';
+import { IssueLink, PullRequestLink, issueLinkOf } from './PullRequestLink';
 
-type OpenFile = OpenWorkspaceFile | null;
+type FileLinks = ContextType<typeof ChatFileLinks>;
 
 /** Props of {@link AgentText}. */
 export interface AgentTextProps {
@@ -38,9 +38,7 @@ function MarkdownLink({ href, children }: { href: string; children: ReactNode })
   );
 }
 
-function inlineCode(text: string, openFile: OpenFile) {
-  const file = parseFileReference(text);
-  if (file === null) return <Chip className="break-all whitespace-normal">{text}</Chip>;
+function fileChip(file: FileReference, label: ReactNode, openFile: OpenWorkspaceFile) {
   const glyph = fileGlyph(file.path.slice(file.path.lastIndexOf('/') + 1));
   const color =
     glyph.kind === 'dot'
@@ -53,31 +51,54 @@ function inlineCode(text: string, openFile: OpenFile) {
       variant="file"
       className="align-bottom"
       fileIconClassName={color}
-      onClick={
-        openFile === null
-          ? undefined
-          : () => {
-              openFile(file.path, file.line);
-            }
-      }
+      onClick={() => {
+        openFile(file.path, file.line);
+      }}
     >
-      {text}
+      {label}
     </Chip>
   );
 }
 
-function renderNodes(nodes: MarkdownNode[], openFile: OpenFile, lead?: ReactNode): ReactNode {
+function plainCode(text: string) {
+  return <Chip className="break-all whitespace-normal">{text}</Chip>;
+}
+
+function BareFile({
+  file,
+  text,
+  links,
+}: {
+  file: FileReference;
+  text: string;
+  links: NonNullable<FileLinks>;
+}) {
+  const path = useLoadedFilePath(links.sessionId, file.path);
+  return path === null ? plainCode(text) : fileChip({ ...file, path }, text, links.open);
+}
+
+function inlineCode(text: string, links: FileLinks) {
+  const file = parseFileReference(text);
+  if (file === null || links === null) return plainCode(text);
+  return file.path.includes('/') || text.startsWith('./') ? (
+    fileChip(file, text, links.open)
+  ) : (
+    <BareFile file={file} text={text} links={links} />
+  );
+}
+
+function renderNodes(nodes: MarkdownNode[], links: FileLinks, lead?: ReactNode): ReactNode {
   return nodes.map((node, index) => (
-    <Fragment key={index}>{renderNode(node, openFile, index === 0 ? lead : undefined)}</Fragment>
+    <Fragment key={index}>{renderNode(node, links, index === 0 ? lead : undefined)}</Fragment>
   ));
 }
 
 function renderNode(
   { token, children }: MarkdownNode,
-  openFile: OpenFile,
+  links: FileLinks,
   lead?: ReactNode,
 ): ReactNode {
-  const body = () => renderNodes(children, token.type === 'link_open' ? null : openFile);
+  const body = () => renderNodes(children, token.type === 'link_open' ? null : links);
   switch (token.type) {
     case 'inline':
       return body();
@@ -157,11 +178,20 @@ function renderNode(
     }
     case 'link_open': {
       const href = token.attrGet('href') ?? '';
+      if (safeMarkdownHref(href) === null) {
+        const file = links === null ? null : parseWorkspaceFileLink(href);
+        return file === null || links === null ? body() : fileChip(file, body(), links.open);
+      }
       const pull = parsePullRequestLink(href);
-      return pull === null ? (
-        <MarkdownLink href={href}>{body()}</MarkdownLink>
+      if (pull !== null) return <PullRequestLink href={href} link={pull} />;
+      const issue = issueLinkOf(href);
+      const anchor = <MarkdownLink href={href}>{body()}</MarkdownLink>;
+      return issue === null ? (
+        anchor
       ) : (
-        <PullRequestLink href={href} link={pull} />
+        <IssueLink href={href} link={issue}>
+          {anchor}
+        </IssueLink>
       );
     }
     case 'image': {
@@ -169,7 +199,7 @@ function renderNode(
       return <MarkdownLink href={token.attrGet('src') ?? ''}>{alt || 'Image'}</MarkdownLink>;
     }
     case 'code_inline':
-      return inlineCode(token.content, openFile);
+      return inlineCode(token.content, links);
     case 'code_block':
     case 'fence': {
       const language = codeLanguage(token.info);
@@ -218,13 +248,13 @@ function renderNode(
  * @returns The rendered chat blocks.
  */
 export function AgentText({ text, lead }: AgentTextProps) {
-  const openFile = useContext(ChatFileLinks);
+  const links = useContext(ChatFileLinks);
   const nodes = useMemo(() => parseChatMarkdown(text), [text]);
   const leadInParagraph = nodes[0]?.token.type === 'paragraph_open';
   return (
     <div className="flex min-w-0 max-w-full flex-col gap-3 text-chat text-ink">
       {lead !== undefined && !leadInParagraph && <p className="m-0">{lead}</p>}
-      {renderNodes(nodes, openFile, leadInParagraph ? lead : undefined)}
+      {renderNodes(nodes, links, leadInParagraph ? lead : undefined)}
     </div>
   );
 }

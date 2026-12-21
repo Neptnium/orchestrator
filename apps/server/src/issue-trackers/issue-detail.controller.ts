@@ -1,7 +1,13 @@
-import { Controller, Get, Header, Inject, Param } from '@nestjs/common';
-import { IdSchema, type Me, type SessionIssueDocument } from '@app/protocol';
+import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from '@nestjs/common';
+import {
+  IdSchema,
+  IssueDocumentRefSchema,
+  type Me,
+  type SessionIssueDocument,
+} from '@app/protocol';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { OrganizationAccess } from '../organizations/organization-access.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { IssueDetailService } from './issue-detail.service.js';
 
@@ -11,6 +17,7 @@ export class IssueDetailController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(IssueDetailService) private readonly issues: IssueDetailService,
+    @Inject(OrganizationAccess) private readonly access: OrganizationAccess,
   ) {}
 
   /**
@@ -19,6 +26,7 @@ export class IssueDetailController {
    *
    * @param user - Authenticated user.
    * @param id - Session id.
+   * @param ref - A repository issue number or linked tracker key.
    * @returns The `SessionIssueDocument`.
    * @throws NotFoundException when the session is absent or not readable by
    *   the caller, or has no linked issue; HttpException 429, 502, 503 or 504
@@ -26,9 +34,17 @@ export class IssueDetailController {
    */
   @Get('api/sessions/:id/issue')
   @Header('Cache-Control', 'private, no-store')
-  async get(@CurrentUser() user: Me, @Param('id') id: string): Promise<SessionIssueDocument> {
+  async get(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('ref') ref: unknown,
+  ): Promise<SessionIssueDocument> {
     const sessionId = parseInput(IdSchema, id);
-    await this.sessions.get(user, sessionId);
-    return this.issues.read(sessionId);
+    const requested = parseInput(IssueDocumentRefSchema, ref);
+    const session = await this.sessions.get(user, sessionId);
+    return this.issues.read(session, requested, async () => {
+      if (session.projectId === null) throw new NotFoundException('Issue not found');
+      await this.access.checkProject(user, session.projectId, 'project.read', true);
+    });
   }
 }

@@ -7,7 +7,7 @@ import type {
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { errorMessage } from '../../../lib/http';
+import { ApiRequestError, errorMessage } from '../../../lib/http';
 import { formatRelativeTime } from '../../../lib/format';
 import { useShellLayout } from '../../../shell/layout';
 import { cx } from '../../../ui/cx';
@@ -197,26 +197,31 @@ function ChangedFiles({
   pr,
   files,
   truncated,
+  canReview,
 }: {
   sessionId: string;
   pr: PullRequestDetail;
   files: readonly PullRequestFile[];
   truncated: boolean;
+  canReview: boolean;
 }) {
   const [, view] = useFilesView(sessionId);
   const { panelInline, setPanelOpen, setPanelTab, setSheetOpen } = useShellLayout();
   if (files.length === 0) return <p className={QUIET}>No files changed.</p>;
   const comparison = { scope: 'range', from: pr.base.sha, to: pr.head.sha } as const;
+  const FileRow = canReview ? 'button' : 'div';
   return (
     <>
       <p className="m-0 mb-2 flex flex-wrap items-baseline gap-x-2 text-secondary text-ink-3">
-        <span>
-          Diffs open in the workspace review,{' '}
-          <span className="mono text-mono">
-            {pr.base.sha.slice(0, 7)}..{pr.head.sha.slice(0, 7)}
+        {canReview && (
+          <span>
+            Diffs open in the workspace review,{' '}
+            <span className="mono text-mono">
+              {pr.base.sha.slice(0, 7)}..{pr.head.sha.slice(0, 7)}
+            </span>
+            .
           </span>
-          .
-        </span>
+        )}
         <a
           href={`${pr.url}/${pr.host === 'gitlab' ? 'diffs' : 'files'}`}
           target="_blank"
@@ -237,19 +242,26 @@ function ChangedFiles({
           const [letter, tone] = FILE_MARKS[file.status];
           return (
             <li key={file.path} className="border-t border-line first:border-t-0">
-              <button
-                type="button"
+              <FileRow
                 title={
                   file.previousPath === null ? file.path : `${file.previousPath} → ${file.path}`
                 }
-                aria-label={`Diff for ${file.path}`}
-                onClick={() => {
-                  view.openInReview(file.path, comparison);
-                  setPanelTab(FILES_TAB_ID);
-                  if (panelInline) setPanelOpen(true);
-                  else setSheetOpen(true);
-                }}
-                className="hov flex min-h-9 w-full min-w-0 items-center gap-2 border-0 bg-transparent px-3 text-left mobile:min-h-11"
+                {...(canReview
+                  ? {
+                      type: 'button',
+                      'aria-label': `Diff for ${file.path}`,
+                      onClick: () => {
+                        view.openInReview(file.path, comparison);
+                        setPanelTab(FILES_TAB_ID);
+                        if (panelInline) setPanelOpen(true);
+                        else setSheetOpen(true);
+                      },
+                    }
+                  : {})}
+                className={cx(
+                  'flex min-h-9 w-full min-w-0 items-center gap-2 border-0 bg-transparent px-3 text-left mobile:min-h-11',
+                  canReview && 'hov',
+                )}
               >
                 <span className={cx('mono flex-none text-meta font-medium', tone)}>{letter}</span>
                 <span className="mono clip min-w-0 flex-1 text-mono text-ink-2">{file.path}</span>
@@ -259,7 +271,7 @@ function ChangedFiles({
                 {file.deletions !== null && file.deletions > 0 && (
                   <span className="num flex-none text-meta text-red">−{file.deletions}</span>
                 )}
-              </button>
+              </FileRow>
             </li>
           );
         })}
@@ -318,42 +330,47 @@ export function PullRequestDocumentView({
   headerActions,
 }: PullRequestDocumentViewProps) {
   const lookup = usePullRequest(sessionId);
-  const pr = lookup.data?.kind === 'found' ? lookup.data.pullRequest : null;
-  const matches = pr !== null && pr.number === number;
-  const document = useQuery({ ...pullRequestDocumentQuery(sessionId), enabled: matches });
+  const tracked = lookup.data?.kind === 'found' ? lookup.data.pullRequest : null;
+  const own = tracked?.number === number;
+  const document = useQuery({
+    ...pullRequestDocumentQuery(sessionId, own ? undefined : number),
+    enabled: !lookup.isPending,
+  });
+  const pr = own ? tracked : document.data?.detail;
   const [section, setSection] = useState<Section>('summary');
 
-  if (!matches) {
+  if (pr == null) {
     let message: ReactNode;
-    if (pr !== null) {
-      message = (
-        <PanelMessage
-          icon="file"
-          title={`Pull request #${String(number)} is not this session's`}
-          description={`This session's pull request is #${String(pr.number)}.`}
-          action={
-            <button
-              type="button"
-              onClick={() => {
-                onOpenDocument({ kind: 'pull', number: pr.number });
-              }}
-              className="border-0 bg-transparent p-0 text-secondary text-ink-2 underline underline-offset-[3px] hover:text-ink mobile:py-3"
-            >
-              Open #{pr.number}
-            </button>
-          }
-        />
-      );
-    } else if (lookup.data === undefined && lookup.error === null) {
+    const notFound = document.error instanceof ApiRequestError && document.error.status === 404;
+    if (document.isPending) {
       message = <PanelMessage busy title="Loading the pull request…" />;
-    } else if (lookup.data === undefined) {
+    } else if (document.isError && !notFound) {
       message = (
         <PanelMessage
           alert
           icon="file"
           title="Could not load the pull request"
-          description={errorMessage(lookup.error)}
-          onRetry={() => void lookup.refetch()}
+          description={errorMessage(document.error)}
+          onRetry={() => void document.refetch()}
+        />
+      );
+    } else if (tracked !== null) {
+      message = (
+        <PanelMessage
+          icon="file"
+          title={`Pull request #${String(number)} is not this session's`}
+          description={`This session's pull request is #${String(tracked.number)}.`}
+          action={
+            <button
+              type="button"
+              onClick={() => {
+                onOpenDocument({ kind: 'pull', number: tracked.number });
+              }}
+              className="border-0 bg-transparent p-0 text-secondary text-ink-2 underline underline-offset-[3px] hover:text-ink mobile:py-3"
+            >
+              Open #{tracked.number}
+            </button>
+          }
         />
       );
     } else {
@@ -361,11 +378,7 @@ export function PullRequestDocumentView({
         <PanelMessage
           icon="file"
           title="Pull request not found"
-          description={
-            lookup.data.kind === 'not_configured'
-              ? 'No git host follows this repository.'
-              : 'This session has no pull request.'
-          }
+          description="The pull request is unavailable in this repository."
         />
       );
     }
@@ -394,14 +407,16 @@ export function PullRequestDocumentView({
         <PullRequestHeader
           pr={pr}
           actions={
-            headerActions ??
-            (session === undefined ? undefined : (
-              <MergeControl session={session} pullRequest={pr} />
-            ))
+            own
+              ? (headerActions ??
+                (session === undefined ? undefined : (
+                  <MergeControl session={session} pullRequest={pr} />
+                )))
+              : undefined
           }
         />
         <div className="flex min-w-0 flex-col gap-6 @3xl:flex-row-reverse @3xl:items-start">
-          <SideColumn pr={pr} sessionId={sessionId} onOpenDocument={onOpenDocument} />
+          {own && <SideColumn pr={pr} sessionId={sessionId} onOpenDocument={onOpenDocument} />}
           <div className="flex min-w-0 flex-1 flex-col gap-4">
             <SegmentedControl
               label="Pull request sections"
@@ -486,13 +501,18 @@ export function PullRequestDocumentView({
               {section === 'files' &&
                 remote((data) =>
                   data.files === null ? (
-                    <WorkspaceChangesNote sessionId={sessionId} />
+                    own ? (
+                      <WorkspaceChangesNote sessionId={sessionId} />
+                    ) : (
+                      <p className={QUIET}>The git host did not provide a file list.</p>
+                    )
                   ) : (
                     <ChangedFiles
                       sessionId={sessionId}
                       pr={pr}
                       files={data.files}
                       truncated={data.filesTruncated}
+                      canReview={own}
                     />
                   ),
                 )}

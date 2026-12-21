@@ -50,15 +50,15 @@ export const diffDocumentRoute = createRoute({
   path: 'changes/$',
 });
 
-/** `/sessions/$sessionId/pull/$number`: the session's pull request in the center pane. */
+/** `/sessions/$sessionId/pull/$number`: a repository pull request in the center pane. */
 export const pullDocumentRoute = createRoute({
   getParentRoute: () => sessionPageRoute,
   path: 'pull/$number',
 });
 
 /**
- * `/sessions/$sessionId/issues/$ref`: the issue the session was started
- * from, in the center pane (`ref` is its key without a leading `#`).
+ * `/sessions/$sessionId/issues/$ref`: a repository or linked tracker issue
+ * in the center pane (`ref` is its key without a leading `#`).
  */
 export const issueDocumentRoute = createRoute({
   getParentRoute: () => sessionPageRoute,

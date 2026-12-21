@@ -100,6 +100,20 @@ it('describes the role and lists worker management only for an orchestrator with
   expect(builtInAgentInstructions('reviewer')).toContain('You are a reviewer.');
 });
 
+it('explains how to link workspace files, pull requests and issues in each role', () => {
+  const sections = (['orchestrator', 'worker', 'reviewer'] as const).map(
+    (role) => /^## Links in replies\n\n[^\n]+\n\n[^\n]+/m.exec(builtInAgentInstructions(role))?.[0],
+  );
+  expect(new Set(sections).size).toBe(1);
+  expect(sections[0]).toMatchInlineSnapshot(`
+    "## Links in replies
+
+    Link workspace files with their full path from the workspace root, for example \`[background.lua](lua/impl/background.lua)\` or \`lua/impl/background.lua:42\`. The link text may be just the file name.
+
+    Use the full URL to open a pull request or issue in the user’s app, for example \`https://github.com/<owner>/<repo>/pull/<n>\` or \`https://github.com/<owner>/<repo>/issues/<n>\`."
+  `);
+});
+
 const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
 const OTHER_ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60';
 const TS = '2026-12-13T10:00:00.000Z';

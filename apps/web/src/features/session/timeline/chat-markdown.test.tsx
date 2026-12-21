@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '../../../../test/app';
-import { cleanup, render } from '../../../../test/dom';
+import { cleanup, click, render } from '../../../../test/dom';
+import { workspaceKeys } from '../panels/files/queries';
 import { AgentText } from './AgentText';
-import { parseFileReference } from './file-reference';
+import { ChatFileLinks } from './file-links';
+import { parseFileReference, parseWorkspaceFileLink } from './file-reference';
 import { UserBubble } from './UserBubble';
 
 afterEach(cleanup);
@@ -128,6 +132,67 @@ describe('chat Markdown', () => {
 });
 
 describe('workspace file references', () => {
+  it.each([
+    ['lua/impl/background.lua', 'lua/impl/background.lua', undefined],
+    ['lua/impl/background.lua:42', 'lua/impl/background.lua', 42],
+    ['./lua/background.lua#L42', 'lua/background.lua', 42],
+    ['docs/a%20b.md#L42-L50', 'docs/a b.md', 42],
+    ['README.md:42', 'README.md', 42],
+  ])('links %s using the Markdown display text', (href, path, line) => {
+    const open = vi.fn();
+    const { container } = render(
+      <ChatFileLinks value={{ sessionId: 'session', open }}>
+        <AgentText text={`[Read the implementation](${href})`} />
+      </ChatFileLinks>,
+    );
+    const button = container.querySelector('button')!;
+    expect(button.textContent).toBe('Read the implementation');
+    expect(button.querySelector('svg')).not.toBeNull();
+    click(button);
+    expect(open).toHaveBeenCalledWith(path, line);
+  });
+
+  it.each([
+    '../background.lua',
+    'lua/%2e%2e/background.lua',
+    '/etc/hosts',
+    '//example.com/a.lua',
+    'javascript:42',
+    'file:///etc/hosts',
+  ])('refuses %s as a workspace file link', (href) => {
+    expect(parseWorkspaceFileLink(href)).toBeNull();
+  });
+
+  it('only makes a bare inline name clickable when exactly one loaded file matches', () => {
+    const sessionId = 'session';
+    const client = new QueryClient();
+    const open = vi.fn();
+    const entry = { name: 'background.lua', type: 'file', size: 12, git: 'clean' };
+    const loaded = (path: string) => {
+      act(() => {
+        client.setQueryData(workspaceKeys.tree(sessionId, path), {
+          path,
+          entries: [entry],
+          truncated: false,
+        });
+      });
+    };
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <ChatFileLinks value={{ sessionId, open }}>
+          <AgentText text={'`background.lua:42`'} />
+        </ChatFileLinks>
+      </QueryClientProvider>,
+    );
+    expect(container.querySelector('button')).toBeNull();
+    expect(container.querySelector('code')?.textContent).toBe('background.lua:42');
+    loaded('lua/impl');
+    click(container.querySelector('button')!);
+    expect(open).toHaveBeenCalledWith('lua/impl/background.lua', 42);
+    loaded('tests');
+    expect(container.querySelector('button')).toBeNull();
+  });
+
   it.each([
     ['deploy/compose/.env.example', 'deploy/compose/.env.example', undefined],
     ['apps/web/src/x.tsx:42', 'apps/web/src/x.tsx', 42],

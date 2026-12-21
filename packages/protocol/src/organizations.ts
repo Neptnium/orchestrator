@@ -106,6 +106,11 @@ export function builtInAgentInstructions(
     `# Working in ${APP_DISPLAY_NAME}\n\nA session is a conversation with its own working directory. Prompts can come from the user or through the product. Follow the session's approval prompts when an action requires permission.`,
     AGENT_ROLE_INSTRUCTIONS[role],
     'Use `orch-browser --help` for the live browser, `orch-resources --help` for sandbox resources, and `orch-pr --help` to open a pull request from your branch.',
+    [
+      '## Links in replies',
+      'Link workspace files with their full path from the workspace root, for example `[background.lua](lua/impl/background.lua)` or `lua/impl/background.lua:42`. The link text may be just the file name.',
+      'Use the full URL to open a pull request or issue in the user’s app, for example `https://github.com/<owner>/<repo>/pull/<n>` or `https://github.com/<owner>/<repo>/issues/<n>`.',
+    ].join('\n\n'),
   ];
   if (role === 'worker') {
     sections.push(

@@ -6,6 +6,38 @@ export interface FileReference {
   line?: number;
 }
 
+/**
+ * Parses a Markdown destination as a workspace-relative file path.
+ * @param target - The destination, with an optional line or line range.
+ * @returns A validated path and the start line, or null for other destinations.
+ */
+export function parseWorkspaceFileLink(target: string): FileReference | null {
+  const anchor = /#L([1-9]\d*)(?:-L[1-9]\d*)?$/.exec(target);
+  const suffix = anchor ?? /:([1-9]\d*)$/.exec(target);
+  const encoded = suffix === null ? target : target.slice(0, suffix.index);
+  if (/[?#]/.test(encoded)) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+  if (decoded.startsWith('/') || /^[a-z][a-z\d+.-]*:/i.test(decoded)) return null;
+  const path = decoded.replace(/^\.\//, '');
+  if (path === '' || !isWorkspacePath(path)) return null;
+  if (suffix === null) return { path };
+  // A scheme-like bare destination only uses :line when it looks like a file.
+  if (
+    anchor === null &&
+    decoded === path &&
+    !/[/.]/.test(path) &&
+    parseFileReference(target) === null
+  )
+    return null;
+  const line = Number(suffix[1]);
+  return Number.isSafeInteger(line) ? { path, line } : null;
+}
+
 const KNOWN_NAMES = new Set([
   'README',
   'LICENSE',

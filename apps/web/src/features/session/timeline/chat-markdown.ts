@@ -18,8 +18,6 @@ export function safeMarkdownHref(href: string): string | null {
   return null;
 }
 
-parser.validateLink = (href) => safeMarkdownHref(href) !== null;
-
 /** Text an automatic link may start with: a scheme, or the `www.` host prefix. */
 const LINKABLE_TEXT = /^(?:[a-z][a-z0-9+.-]*:|www\.)/i;
 

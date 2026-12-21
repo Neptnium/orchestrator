@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { IdSchema, TimestampSchema } from './common.js';
 
+/** A repository issue number or a linked tracker's issue key. */
+export const IssueDocumentRefSchema = z
+  .string()
+  .regex(/^(?:[1-9]\d{0,14}|[A-Z][A-Z0-9_]{0,39}-[1-9]\d{0,14})$/)
+  .optional();
+
 /** The supported project issue trackers. */
 export const IssueTrackerProviderSchema = z.enum(['github', 'jira', 'linear']);
 

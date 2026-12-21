@@ -1,4 +1,4 @@
-import type { IssueTrackerKind } from '@app/protocol';
+import { IssueDocumentRefSchema, type IssueTrackerKind } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { errorMessage } from '../../../lib/http';
 import { formatRelativeTime } from '../../../lib/format';
@@ -35,12 +35,17 @@ export interface IssueDocumentProps {
  * @returns The view.
  */
 export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
-  const query = useQuery(sessionIssueQuery(sessionId));
-  const issue = query.data;
+  const linked = useQuery(sessionIssueQuery(sessionId));
+  const own = linked.data != null && issueRefOf(linked.data.key) === issueRef;
+  const valid = IssueDocumentRefSchema.safeParse(issueRef).success;
+  const query = useQuery(
+    sessionIssueQuery(sessionId, valid && !own && !linked.isPending, issueRef),
+  );
+  const issue = own ? linked.data : query.data;
 
-  if (issue === undefined || issue === null || issueRefOf(issue.key) !== issueRef) {
+  if (issue == null || issueRefOf(issue.key) !== issueRef) {
     let message;
-    if (issue === undefined && query.isError) {
+    if (query.isError) {
       message = (
         <PanelMessage
           alert
@@ -50,18 +55,14 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
           onRetry={() => void query.refetch()}
         />
       );
-    } else if (issue === undefined) {
+    } else if (valid && issue === undefined) {
       message = <PanelMessage busy title="Loading the issue…" />;
     } else {
       message = (
         <PanelMessage
           icon="info"
           title="Issue not found"
-          description={
-            issue === null
-              ? 'This session was not started from an issue.'
-              : `This session was started from ${issue.key}.`
-          }
+          description="The issue is unavailable in this repository or its linked tracker."
         />
       );
     }

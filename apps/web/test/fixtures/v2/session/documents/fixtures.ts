@@ -1,7 +1,31 @@
 import { PullRequestDocumentSchema, SessionIssueDocumentSchema } from '@app/protocol';
 import type { FixtureContribution, MockResponse } from '../../contracts.ts';
 import { error, json } from '../../responses.ts';
+import { speedTrapPullRequest } from '../panels/info/data.ts';
 import { issueSessionId, longIssue, sampleIssue, samplePullRequestDocument } from './data.ts';
+
+const repositoryPull = PullRequestDocumentSchema.parse({
+  ...samplePullRequestDocument,
+  number: 3,
+  url: 'https://git.example.com/you/cctf-2/pull/3',
+  body: 'Adds a check for duplicate submissions.',
+  detail: {
+    ...speedTrapPullRequest,
+    number: 3,
+    url: 'https://git.example.com/you/cctf-2/pull/3',
+    title: 'Validate duplicate submissions',
+    checks: { state: 'none', items: [] },
+    commits: [],
+  },
+});
+const repositoryIssue = SessionIssueDocumentSchema.parse({
+  ...sampleIssue,
+  id: '2:902102',
+  key: '#2',
+  title: 'Track duplicate submissions',
+  url: 'https://git.example.com/you/cctf-2/issues/2',
+  body: 'Record repeated submissions in the challenge log.',
+});
 
 declare module '../../contracts.ts' {
   interface MockApiOptions {
@@ -78,13 +102,20 @@ export default {
     {
       method: 'GET',
       path: /^\/api\/sessions\/([^/]+)\/issue$/,
-      respond: (_request, options, match) =>
-        issueResponse(decodeURIComponent(match[1]!), options.documentIssue),
+      respond: (request, options, match) =>
+        request.searchParams.get('ref') === '2'
+          ? json(200, repositoryIssue)
+          : issueResponse(decodeURIComponent(match[1]!), options.documentIssue),
     },
     {
       method: 'GET',
       path: /^\/api\/sessions\/[^/]+\/pull-request\/document$/,
-      respond: (_request, options) => documentResponse(options.documentPullRequest),
+      respond: (request, options) => {
+        const number = request.searchParams.get('number');
+        if (number === '3') return json(200, repositoryPull);
+        if (number !== null) return error(404, 'Not Found', 'Pull request not found');
+        return documentResponse(options.documentPullRequest);
+      },
     },
   ],
 } satisfies FixtureContribution;

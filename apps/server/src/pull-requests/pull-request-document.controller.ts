@@ -1,7 +1,13 @@
-import { Controller, Get, Header, Inject, Param } from '@nestjs/common';
-import { IdSchema, type Me, type PullRequestDocument } from '@app/protocol';
+import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from '@nestjs/common';
+import {
+  IdSchema,
+  type Me,
+  type PullRequestDocument,
+  PullRequestDocumentNumberSchema,
+} from '@app/protocol';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { OrganizationAccess } from '../organizations/organization-access.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { PullRequestDocumentService } from './pull-request-document.service.js';
 
@@ -11,6 +17,7 @@ export class PullRequestDocumentController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(PullRequestDocumentService) private readonly documents: PullRequestDocumentService,
+    @Inject(OrganizationAccess) private readonly access: OrganizationAccess,
   ) {}
 
   /**
@@ -19,6 +26,7 @@ export class PullRequestDocumentController {
    *
    * @param user - Authenticated user.
    * @param id - Session id.
+   * @param number - Requested repository PR number, or omitted for the session's own.
    * @returns The `PullRequestDocument`.
    * @throws NotFoundException when the session is absent or not readable by
    *   the caller, or has no pull request; HttpException 429, 501, 502 or 504
@@ -26,9 +34,17 @@ export class PullRequestDocumentController {
    */
   @Get('api/sessions/:id/pull-request/document')
   @Header('Cache-Control', 'private, no-store')
-  async get(@CurrentUser() user: Me, @Param('id') id: string): Promise<PullRequestDocument> {
+  async get(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('number') number: unknown,
+  ): Promise<PullRequestDocument> {
     const sessionId = parseInput(IdSchema, id);
-    await this.sessions.get(user, sessionId);
-    return this.documents.read(sessionId);
+    const requested = parseInput(PullRequestDocumentNumberSchema, number);
+    const session = await this.sessions.get(user, sessionId);
+    return this.documents.read(sessionId, requested, async () => {
+      if (session.projectId === null) throw new NotFoundException('Pull request not found');
+      await this.access.checkProject(user, session.projectId, 'project.read', true);
+    });
   }
 }
