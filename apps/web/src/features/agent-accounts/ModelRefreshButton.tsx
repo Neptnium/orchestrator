@@ -1,0 +1,108 @@
+import { AgentCatalogRefreshSchema, agentCatalogRefreshPath } from '@app/protocol';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
+import { formatRelativeTime } from '../../lib/format';
+import { apiJson, errorMessage } from '../../lib/http';
+import { useNow } from '../../lib/use-now';
+import { Button } from '../../ui/Button';
+import { Icon } from '../../ui/Icon';
+import { Spinner } from '../../ui/Spinner';
+import { refreshAgentAccounts } from './queries';
+
+interface ModelRefreshProps {
+  accountId: string;
+  organizationId?: string | null;
+  label: string;
+  fetchedAt?: string;
+  iconOnly?: boolean;
+  disabled?: boolean;
+}
+
+/**
+ * Starts a catalog update and tracks it to completion, sharing progress with other views.
+ * @param props - Account scope, label and button presentation.
+ * @returns The refresh action, optional timestamp and inline status.
+ */
+export function ModelRefreshButton({
+  accountId,
+  organizationId,
+  label,
+  fetchedAt,
+  iconOnly = false,
+  disabled = false,
+}: ModelRefreshProps) {
+  const client = useQueryClient();
+  const now = useNow(60_000);
+  const path = agentCatalogRefreshPath(accountId, organizationId);
+  const queryKey = ['agent-catalog-refresh', accountId] as const;
+  const cached = client.getQueryData(queryKey);
+  const status = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => apiJson('GET', path, AgentCatalogRefreshSchema, undefined, signal),
+    enabled: cached !== undefined,
+    refetchInterval: (query) => (query.state.data?.state === 'refreshing' ? 1000 : false),
+    retry: 1,
+  });
+  const start = useMutation({
+    mutationFn: () => apiJson('POST', path, AgentCatalogRefreshSchema),
+    onSuccess: (next) => {
+      client.setQueryData(queryKey, next);
+    },
+  });
+  const lastFetch = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const next = status.data;
+    if (next === undefined) return;
+    if (next.state !== 'refreshing' && next.fetchedAt !== lastFetch.current) {
+      void refreshAgentAccounts(client);
+    }
+    lastFetch.current = next.fetchedAt;
+  }, [client, status.data]);
+
+  const busy = start.isPending || status.data?.state === 'refreshing';
+  const updated = status.data?.fetchedAt ?? fetchedAt;
+  const problem = start.isError
+    ? errorMessage(start.error)
+    : status.isError
+      ? 'The refresh status could not be loaded.'
+      : status.data?.error;
+  const accessibleName = `Refresh models for ${label}`;
+  return (
+    <div className={iconOnly ? 'contents' : 'flex min-w-0 flex-col items-start'}>
+      <Button
+        size="sm"
+        touchTarget
+        title={iconOnly ? accessibleName : undefined}
+        aria-label={accessibleName}
+        aria-busy={busy}
+        aria-disabled={disabled || busy}
+        className={iconOnly ? 'min-w-7 px-1.5' : undefined}
+        onClick={() => {
+          if (!busy && !disabled) start.mutate();
+        }}
+      >
+        {busy ? <Spinner tone="idle" size={14} /> : <Icon name="refresh" size={14} />}
+        {!iconOnly && (busy ? 'Refreshing models…' : 'Refresh models')}
+      </Button>
+      {!iconOnly && (
+        <span className="px-2.5 text-secondary text-ink-3">
+          {updated === undefined
+            ? 'Models haven’t been fetched yet'
+            : `Updated ${formatRelativeTime(updated, now)}`}
+        </span>
+      )}
+      {problem != null && !busy && (
+        <span
+          role="alert"
+          className={
+            iconOnly
+              ? 'order-last w-full px-1 text-secondary break-words text-red'
+              : 'max-w-56 px-1 text-secondary break-words text-red'
+          }
+        >
+          {problem}
+        </span>
+      )}
+    </div>
+  );
+}

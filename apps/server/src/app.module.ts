@@ -19,6 +19,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { AgentAccountsController } from './agent-accounts/agent-accounts.controller.js';
 import { OrganizationAgentAccountsController } from './agent-accounts/organization-agent-accounts.controller.js';
 import { AgentAccountsService } from './agent-accounts/agent-accounts.service.js';
+import { ModelCatalogRefreshService } from './agent-accounts/model-catalog-refresh.service.js';
 import { AgentLoginsService } from './agent-accounts/agent-logins.service.js';
 import { DatabaseAgentCredentialProvider } from './agent-accounts/database-agent-credential-provider.js';
 import { RunnerAgentLoginController } from './agent-accounts/runner-agent-login.controller.js';
@@ -457,6 +458,7 @@ export class AppModule {
         GitCredentialsService,
         AgentAccountsService,
         AgentLoginsService,
+        ModelCatalogRefreshService,
         {
           provide: AGENT_CREDENTIAL_PROVIDER,
           inject: [DATABASE, AgentAccountsService],

@@ -182,6 +182,7 @@ export class AgentAccountsService {
             .selectFrom('agent_logins')
             .selectAll()
             .where('user_id', '=', userId)
+            .where('model_probe', '=', false)
             .where(
               'account_id',
               'in',
@@ -190,13 +191,30 @@ export class AgentAccountsService {
             .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
             .orderBy('created_at')
             .execute();
+    const reports =
+      rows.length === 0
+        ? []
+        : await this.db
+            .selectFrom('agent_account_model_catalogs')
+            .select(['account_id', 'fetched_at'])
+            .where(
+              'account_id',
+              'in',
+              rows.map(({ id }) => id),
+            )
+            .execute();
+    const fetched = new Map(reports.map((report) => [report.account_id, report.fetched_at]));
     return {
-      accounts: rows.map((row) =>
-        this.view(
-          row,
-          defaults.some((entry) => entry.id === row.id),
-        ),
-      ),
+      accounts: rows.map((row) => {
+        const time = fetched.get(row.id);
+        return {
+          ...this.view(
+            row,
+            defaults.some((entry) => entry.id === row.id),
+          ),
+          ...(time == null ? {} : { modelsFetchedAt: time.toISOString() }),
+        };
+      }),
       agents: AGENT_ACCOUNT_AGENTS.map((agent) => this.summary(agent, defaults)),
       logins: logins.map((row): AgentLogin => agentLoginView(row, this.config.sandbox.agentsImage)),
       encryptionAvailable: this.encryptionAvailable,

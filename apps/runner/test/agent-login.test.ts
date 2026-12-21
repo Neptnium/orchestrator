@@ -5,7 +5,7 @@
 // runs in tests (test/setup.ts).
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -153,7 +153,7 @@ function codexIdentityCommand(account: unknown, models: unknown[] = []): string[
         console.log(JSON.stringify({ id, result: {} }));
       } else if (method === 'account/read' && initialized && params.refreshToken === false) {
         console.log(JSON.stringify({ id, result: { account } }));
-      } else if (method === 'model/list' && initialized) {
+      } else if (method === 'model/list' && initialized && params.includeHidden === true) {
         console.log(JSON.stringify({
           id,
           result: params.cursor
@@ -314,6 +314,80 @@ describe('sign-in mode', () => {
     await expect(runAgentLogin(config, testLog, FAST, cliEnv('claude'))).resolves.toBe('closed');
   });
 
+  it('probes Claude through its native model list and removes the disposable credential copy', async () => {
+    const { server, config, home } = await setUp('claude-code');
+    await writeFile(join(home, '.credentials.json'), CREDENTIAL);
+    server.code = { state: 'probe', token: null };
+    const marker = join(home, 'probe-home-marker');
+    const identityCommand = [
+      process.execPath,
+      '-e',
+      `
+      const fs = require('node:fs');
+      fs.writeFileSync(process.argv[1], process.env.CLAUDE_CONFIG_DIR);
+      console.log(JSON.stringify({ loggedIn: true }));
+    `,
+      marker,
+    ];
+    const fullModelCommand = [
+      process.execPath,
+      '-e',
+      `
+      require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+        const { type, request_id, request } = JSON.parse(line);
+        if (type !== 'control_request' || request.subtype !== 'list_models') process.exit(1);
+        console.log(JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id, response: {
+            models: [{ value: 'older-claude', displayName: 'Older Claude', supportedEffortLevels: ['high'] }],
+          } },
+        }));
+      });
+    `,
+    ];
+    const result = await runAgentLogin(
+      {
+        ...config,
+        probe: 'cli_login',
+        identityCommand,
+        modelCommand: claudeModelCommand(),
+        fullModelCommand,
+      },
+      testLog,
+      FAST,
+      cliEnv('claude'),
+    );
+    if (result === 'closed' || result.outcome !== 'succeeded')
+      throw new Error('Probe did not succeed');
+    expect(result.models?.find(({ id }) => id === 'older-claude')).toEqual({
+      id: 'older-claude',
+      label: 'Older Claude',
+      isDefault: false,
+      featured: false,
+      supportedEfforts: ['high'],
+    });
+    expect(server.prompts).toEqual([]);
+    expect(server.results).toEqual([result]);
+    expect(sent(server)).not.toContain(CREDENTIAL);
+    const disposableHome = await readFile(marker, 'utf8');
+    expect(disposableHome).not.toBe(home);
+    expect(existsSync(disposableHome)).toBe(false);
+    expect(await readFile(join(home, '.credentials.json'), 'utf8')).toBe(CREDENTIAL);
+  });
+
+  it('reports a signed-out probe without attempting interactive login', async () => {
+    const { server, config } = await setUp('codex');
+    server.code = { state: 'probe', token: null };
+    const result = await runAgentLogin(
+      { ...config, probe: 'cli_login' },
+      testLog,
+      FAST,
+      cliEnv('codex'),
+    );
+    expect(result).toEqual({ outcome: 'failed', failure: 'probe_signed_out' });
+    expect(server.prompts).toEqual([]);
+  });
+
   it('signs Codex in with a device code and its own credential file', async () => {
     const { server, config, home } = await setUp('codex');
     const model = {
@@ -327,15 +401,26 @@ describe('sign-in mode', () => {
     };
     const identityCommand = codexIdentityCommand(
       { type: 'chatgpt', email: EMAIL, credential: CREDENTIAL },
-      [{ ...model, model: 'hidden', hidden: true }, model],
+      [
+        { ...model, model: 'hidden', displayName: 'Older model', hidden: true, isDefault: false },
+        model,
+      ],
     );
     const result = {
       outcome: 'succeeded',
       email: EMAIL,
       models: [
         {
+          id: 'hidden',
+          label: 'Older model',
+          isDefault: false,
+          featured: false,
+          supportedEfforts: ['high'],
+        },
+        {
           id: 'codex-fixture',
           label: 'Codex fixture',
+          featured: true,
           isDefault: true,
           supportedEfforts: ['high'],
         },

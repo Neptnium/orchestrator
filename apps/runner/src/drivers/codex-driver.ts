@@ -173,7 +173,7 @@ const ModelListResult = z.object({
   nextCursor: Id.nullish(),
 });
 /**
- * Reads the visible model catalog from a connected Codex app-server.
+ * Reads the full model catalog from a connected Codex app-server.
  * @param rpc - An initialized app-server connection.
  * @param defaultModel - A session's remembered default, when known.
  * @param timeoutMs - Optional total time budget for pagination.
@@ -197,15 +197,16 @@ export async function listCodexModels(
       {
         cursor,
         limit: MAX_AGENT_MODELS,
+        includeHidden: true,
       },
       ModelListResult,
       deadline === undefined ? undefined : Math.max(1, deadline - performance.now()),
     );
     for (const row of response.data) {
-      if (row.hidden) continue;
       const model = AgentModelSchema.safeParse({
         id: row.model,
         label: row.displayName,
+        featured: !row.hidden,
         isDefault: defaultModel === null ? row.isDefault : row.model === defaultModel,
         supportedEfforts: AGENT_EFFORTS.filter((effort) =>
           row.supportedReasoningEfforts.some(({ reasoningEffort }) => reasoningEffort === effort),

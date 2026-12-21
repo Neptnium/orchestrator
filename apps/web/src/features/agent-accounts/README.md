@@ -18,7 +18,7 @@ page says so.
   "Default" pill or "Use for sessions", and remove (with a confirmation that
   says what happens to running sessions).
 - **Sign in with the CLI** (`SignInPanel`): what it does (the unmodified
-  CLI's own sign-in, credentials on a private volume the app never reads),
+  CLI's own sign-in, credentials on a private volume for sessions and model refreshes),
   then the steps as the server reports them, read every second until the
   sign-in ends: the vendor's page (a link opened in a new tab, its host
   shown), then for Claude a field for the code the page shows, for Codex the

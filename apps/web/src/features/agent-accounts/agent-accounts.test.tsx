@@ -202,7 +202,9 @@ describe('the accounts', () => {
       const block = section(name);
       expect(block.querySelector(`h4 [role="img"][aria-label="${name}"]`)).not.toBeNull();
       expect(hasText('Paste a key or token', block)).toBe(true);
-      expect(hasText('this app never reads', block)).toBe(true);
+      expect(hasText('a private volume used by your sessions and model refreshes', block)).toBe(
+        true,
+      );
     }
     expect(hasText('sk-ant-oat', claude)).toBe(true);
   });

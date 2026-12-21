@@ -3,11 +3,13 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   Inject,
   Param,
   Post,
   Put,
+  Query,
   Req,
   Res,
 } from '@nestjs/common';
@@ -15,6 +17,7 @@ import {
   AddAgentAccountRequestSchema,
   type AgentAccount,
   type AgentAccountsList,
+  type AgentCatalogRefresh,
   type AgentLogin,
   IdSchema,
   type Me,
@@ -29,6 +32,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { apiError } from '../common/api-error.js';
 import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
+import { ModelCatalogRefreshService } from './model-catalog-refresh.service.js';
 import { AgentLoginsService } from './agent-logins.service.js';
 
 /**
@@ -78,6 +82,7 @@ export class AgentAccountsController {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
     @Inject(AgentLoginsService) private readonly logins: AgentLoginsService,
+    @Inject(ModelCatalogRefreshService) private readonly catalogs: ModelCatalogRefreshService,
   ) {}
 
   /**
@@ -94,6 +99,50 @@ export class AgentAccountsController {
   ): Promise<AgentAccountsList> {
     response.setHeader('Cache-Control', 'no-store');
     return this.accounts.list(user.id);
+  }
+
+  /**
+   * Reads refresh progress for an account available to the caller.
+   * @param user - Authenticated user.
+   * @param id - Account ID.
+   * @param organizationId - Tenant for a shared account.
+   * @returns Current catalog refresh status.
+   */
+  @Get(':id/models')
+  @Header('Cache-Control', 'no-store')
+  modelStatus(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('organizationId') organizationId?: string,
+  ): Promise<AgentCatalogRefresh> {
+    return this.catalogs.status(
+      user.id,
+      idOf(id, 'agent account'),
+      organizationId === undefined ? undefined : idOf(organizationId, 'organization'),
+    );
+  }
+
+  /**
+   * Requests a catalog refresh for an account available to the caller.
+   * @param user - Authenticated user.
+   * @param id - Account ID.
+   * @param organizationId - Tenant for a shared account.
+   * @returns Catalog refresh status after admission.
+   */
+  @Post(':id/models')
+  @BodylessMutation()
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  refreshModels(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('organizationId') organizationId?: string,
+  ): Promise<AgentCatalogRefresh> {
+    return this.catalogs.request(
+      user.id,
+      idOf(id, 'agent account'),
+      organizationId === undefined ? undefined : idOf(organizationId, 'organization'),
+    );
   }
 
   /**

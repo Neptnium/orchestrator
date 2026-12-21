@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import {
+  AGENT_EFFORTS,
   AgentAccountEmailSchema,
+  AgentModelSchema,
+  MAX_AGENT_MODELS,
   type AgentModel,
   type RunnerAgentLoginResult,
 } from '@app/protocol';
@@ -39,6 +42,9 @@ const ClaudeStatusSchema = z.object({
   email: AgentAccountEmailSchema,
 });
 
+/** The CLI explicitly reported that the account is signed out. */
+export class ProbeSignedOut extends Error {}
+
 const CodexAccountSchema = z.object({
   account: z.object({ type: z.string(), email: AgentAccountEmailSchema.nullish() }).nullish(),
 });
@@ -49,6 +55,7 @@ async function codexMetadata(
   cwd: string,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
+  requireAccount = false,
 ): Promise<LoginMetadata> {
   const process = new AgentProcess(command, args, cwd, env, 100);
   const { input, output } = process.nodeStreams();
@@ -63,14 +70,20 @@ async function codexMetadata(
     });
     await rpc.request('initialize', { clientInfo: CLIENT_INFO }, undefined, REQUEST_TIMEOUT_MS);
     rpc.notify('initialized', {});
-    const account = (
-      await rpc
-        .request('account/read', { refreshToken: false }, CodexAccountSchema, REQUEST_TIMEOUT_MS)
-        .catch(() => undefined)
-    )?.account;
+    const accountResult = await rpc
+      .request('account/read', { refreshToken: false }, CodexAccountSchema, REQUEST_TIMEOUT_MS)
+      .catch((error: unknown) => {
+        if (requireAccount) throw error;
+        return undefined;
+      });
+    const account = accountResult?.account;
+    if (requireAccount && account?.type !== 'chatgpt') throw new ProbeSignedOut();
     const email = account?.type === 'chatgpt' ? account.email : undefined;
     const catalog = await listCodexModels(rpc, null, MODEL_LOOKUP_TIMEOUT_MS).catch(
-      () => undefined,
+      (error: unknown) => {
+        if (requireAccount) throw error;
+        return undefined;
+      },
     );
     const models = Array.from(catalog?.values() ?? [], ({ model }) => model);
     return {
@@ -140,6 +153,98 @@ async function claudeModels(
   }
 }
 
+const CliOutputOnError = z.object({ stdout: z.string().min(1) });
+const CLAUDE_LIST_REQUEST_ID = 'catalog-models';
+const CLAUDE_LIST_COMMAND = [
+  'claude',
+  '--print',
+  '--input-format',
+  'stream-json',
+  '--output-format',
+  'stream-json',
+  '--verbose',
+  '--strict-mcp-config',
+  '--setting-sources',
+  '',
+  '--no-session-persistence',
+  '--settings',
+  '{"disableAllHooks":true}',
+];
+const ClaudeModelList = z.object({
+  type: z.literal('control_response'),
+  response: z.object({
+    subtype: z.literal('success'),
+    request_id: z.literal(CLAUDE_LIST_REQUEST_ID),
+    response: z.object({
+      models: z.array(
+        z.object({
+          value: z.string(),
+          displayName: z.string(),
+          supportedEffortLevels: z.array(z.string()).optional(),
+        }),
+      ),
+    }),
+  }),
+});
+
+async function listNativeClaudeModels(
+  argv: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  primary: readonly AgentModel[],
+): Promise<AgentModel[]> {
+  const [command, ...args] = argv;
+  if (command === undefined) throw new Error('Missing Claude model listing command');
+  const request = execFileAsync(command, args, {
+    cwd,
+    env: { ...env, ...CLAUDE_CONTAINER_ENV },
+    signal,
+    timeout: MODEL_LOOKUP_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    maxBuffer: 512 * 1024,
+  });
+  const input = request.child.stdin;
+  input?.on('error', () => undefined);
+  input?.end(
+    JSON.stringify({
+      type: 'control_request',
+      request_id: CLAUDE_LIST_REQUEST_ID,
+      request: { subtype: 'list_models' },
+    }) + '\n',
+  );
+  const { stdout } = await request.catch((error: unknown) => {
+    const output = CliOutputOnError.safeParse(error);
+    if (!output.success) throw error;
+    return output.data;
+  });
+  const primaryIds = new Set(primary.map(({ id }) => id));
+  const models = new Map(primary.map((model) => [model.id, model]));
+  for (const line of stdout.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const parsed = ClaudeModelList.safeParse(JSON.parse(line));
+    if (!parsed.success) continue;
+    for (const [index, raw] of parsed.data.response.response.models.entries()) {
+      const row = AgentModelSchema.safeParse({
+        id: raw.value,
+        label: raw.displayName,
+        isDefault: raw.value === 'default',
+        featured: primaryIds.size === 0 ? index < 4 : primaryIds.has(raw.value),
+        supportedEfforts: AGENT_EFFORTS.filter((effort) =>
+          raw.supportedEffortLevels?.includes(effort),
+        ),
+      });
+      if (row.success)
+        models.set(row.data.id, {
+          ...row.data,
+          isDefault: models.get(row.data.id)?.isDefault ?? row.data.isDefault,
+        });
+    }
+    return [...models.values()].slice(0, MAX_AGENT_MODELS);
+  }
+  throw new Error('Claude Code did not report its full model list');
+}
+
 /**
  * Asks the signed-in CLI for its display identity and models on the same account volume.
  * Optional lookups are bounded. Output and errors can contain private values and stay local.
@@ -165,7 +270,7 @@ export async function readLoginMetadata(
       ? {}
       : await codexMetadata(command, args, config.agentHome, cliEnv, signal).catch(() => ({}));
   }
-  const [email, models] = await Promise.all([
+  const [email, primary] = await Promise.all([
     claudeEmail(
       config.identityCommand ?? (useRealCli ? ['claude', 'auth', 'status'] : []),
       config.agentHome,
@@ -178,8 +283,78 @@ export async function readLoginMetadata(
       signal,
     ).catch(() => []),
   ]);
+  const nativeCommand = config.fullModelCommand ?? (useRealCli ? CLAUDE_LIST_COMMAND : undefined);
+  const models =
+    nativeCommand === undefined
+      ? primary
+      : await listNativeClaudeModels(
+          nativeCommand,
+          config.agentHome,
+          cliEnv,
+          signal,
+          primary,
+        ).catch(() => primary);
   return {
     ...(email === undefined ? {} : { email }),
     ...(models.length === 0 ? {} : { models }),
   };
+}
+
+/**
+ * Reads models from an already authenticated agent without submitting a prompt.
+ * @param config - Probe mode and disposable account home.
+ * @param homeVariable - Vendor's CLI configuration-directory variable.
+ * @param env - Runner environment, filtered for the CLI.
+ * @param signal - Probe deadline or shutdown signal.
+ * @param token - Optional pasted Claude OAuth token, delivered to the CLI only.
+ * @returns Non-empty CLI model list.
+ * @throws ProbeSignedOut when the CLI reports a signed-out account.
+ */
+export async function readProbeModels(
+  config: AgentLoginConfig,
+  homeVariable: 'CLAUDE_CONFIG_DIR' | 'CODEX_HOME',
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  token: string | null,
+): Promise<AgentModel[]> {
+  const cliEnv = agentEnvironment(env, {
+    [homeVariable]: config.agentHome,
+    ...(token === null ? {} : { CLAUDE_CODE_OAUTH_TOKEN: token }),
+  });
+  let models: AgentModel[] | undefined;
+  if (config.agent === 'codex') {
+    const [command, ...args] = config.identityCommand ?? [CODEX_COMMAND, 'app-server'];
+    if (command === undefined) throw new Error('Missing model probe command');
+    models = (await codexMetadata(command, args, config.agentHome, cliEnv, signal, true)).models;
+  } else {
+    const [command, ...args] = config.identityCommand ?? ['claude', 'auth', 'status'];
+    if (command === undefined) throw new Error('Missing model probe command');
+    const status = await execFileAsync(command, args, {
+      cwd: config.agentHome,
+      env: cliEnv,
+      timeout: REQUEST_TIMEOUT_MS,
+      signal,
+      maxBuffer: 64 * 1024,
+    }).catch((error: unknown) => {
+      const output = CliOutputOnError.safeParse(error);
+      if (!output.success) throw error;
+      return output.data;
+    });
+    const signedIn = z.object({ loggedIn: z.boolean() }).parse(JSON.parse(status.stdout));
+    if (!signedIn.loggedIn) throw new ProbeSignedOut();
+    const primary = await claudeModels(
+      config.modelCommand ?? [CLAUDE_ACP_COMMAND],
+      cliEnv,
+      signal,
+    ).catch(() => []);
+    models = await listNativeClaudeModels(
+      config.fullModelCommand ?? CLAUDE_LIST_COMMAND,
+      config.agentHome,
+      cliEnv,
+      signal,
+      primary,
+    );
+  }
+  if (models === undefined || models.length === 0) throw new Error('Empty model probe response');
+  return models;
 }

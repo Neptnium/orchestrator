@@ -731,12 +731,13 @@ export const INACTIVE_SANDBOX_STATUSES: readonly SandboxStatus[] = [
  * @returns Number of active sandbox reservations.
  */
 export async function countActiveSandboxes(db: DbOrTx): Promise<number> {
-  const { count } = await db
-    .selectFrom('sandboxes')
-    .select((eb) => eb.fn.countAll<string>().as('count'))
-    .where('status', 'not in', INACTIVE_SANDBOX_STATUSES)
-    .executeTakeFirstOrThrow();
-  return Number(count);
+  const { rows } = await sql<{ count: number }>`
+    select (
+      (select count(*) from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})) +
+      (select count(*) from agent_logins where model_probe and cleaned_at is null)
+    )::int as count
+  `.execute(db);
+  return rows[0]?.count ?? 0;
 }
 
 /**
@@ -810,6 +811,11 @@ export async function activeBudgetUsage(db: DbOrTx, organizationId: string) {
           ${organizationId}
         and b.status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
       group by b.owner_id, b.project_id
+      union all
+      select l.user_id, null, 0, count(*)
+      from agent_logins l
+      where l.model_probe and l.cleaned_at is null and l.probe_organization_id = ${organizationId}
+      group by l.user_id
     ) counts group by user_id, project_id
   `.execute(db);
   return result.rows;
@@ -904,7 +910,11 @@ export async function checkQuotas(
     select
       count(*) filter (where owner_id = ${userId})::int as member,
       count(*) filter (where project_id = ${projectId})::int as project
-    from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
+    from (
+      select owner_id, project_id from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
+      union all
+      select user_id, null from agent_logins where model_probe and cleaned_at is null
+    ) slots
   `.execute(tx);
   if (counts === undefined) throw new Error('Missing active sandbox counts');
   checkQuota('member', 'sandbox', counts.member, userLimit);

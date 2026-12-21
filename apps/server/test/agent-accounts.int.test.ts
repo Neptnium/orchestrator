@@ -1190,7 +1190,7 @@ describe('CLI sign-in', () => {
   const read = (id: string): Promise<AgentLogin> =>
     call<AgentLogin>(test.api, 'GET', `/api/agent-accounts/logins/${id}`);
 
-  it('serves a connected account catalog before any session and refreshes it on reconnect and changed reports', async () => {
+  it('serves a connected account catalog before any session and refreshes its fetch time on reconnect and reports', async () => {
     const initial = [
       { id: 'login-model', label: 'Login model', isDefault: true, supportedEfforts: [] },
     ];
@@ -1255,7 +1255,14 @@ describe('CLI sign-in', () => {
       expect(changed).toMatchObject({ models: reported, modelsSource: 'reported' });
       expect(changed?.modelsFetchedAt).not.toBe(connected?.modelsFetchedAt);
       await runner.emit(session.id, attach.nextSeq + 2, [report]);
-      expect(await catalog(true)).toEqual(changed);
+      const repeated = await catalog(true);
+      expect(repeated).toMatchObject({
+        models: changed?.models,
+        newModelExpirations: changed?.newModelExpirations,
+      });
+      expect(Date.parse(repeated?.modelsFetchedAt ?? '')).toBeGreaterThan(
+        Date.parse(changed?.modelsFetchedAt ?? ''),
+      );
     } finally {
       await runner.close();
     }

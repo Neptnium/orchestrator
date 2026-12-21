@@ -24,6 +24,8 @@ export interface ModelReport {
   models: AgentModel[];
   /** Model the session runs now, if the driver said. */
   currentModelId: string | null;
+  /** When the session reported its models. */
+  reportedAt?: string;
 }
 
 /**
@@ -41,7 +43,7 @@ export function latestModelReport(
     const event = events[index];
     if (event?.type !== 'agent.models' || event.payload.driver !== driver) continue;
     if (event.payload.models.length === 0) continue;
-    return { ...event.payload };
+    return { ...event.payload, reportedAt: event.ts };
   }
   return null;
 }
@@ -101,9 +103,35 @@ export function modelListFor(
     return { state: 'known', models: info.models, origin: info.modelsSource, currentModelId: null };
   }
   if (report !== null && report.driver === driver && report.models.length > 0) {
+    if (
+      info?.modelsFetchedAt !== undefined &&
+      report.reportedAt !== undefined &&
+      Date.parse(info.modelsFetchedAt) > Date.parse(report.reportedAt) &&
+      info.models.length > 0
+    ) {
+      return {
+        state: 'known',
+        origin: info.modelsSource,
+        currentModelId: report.currentModelId,
+        models: info.models.map((model) =>
+          model.supportedEfforts.length > 0
+            ? model
+            : {
+                ...model,
+                supportedEfforts:
+                  report.models.find(({ id }) => id === model.id)?.supportedEfforts ?? [],
+              },
+        ),
+      };
+    }
     return {
       state: 'known',
-      models: report.models,
+      models: [
+        ...report.models,
+        ...(info?.models.filter(
+          (model) => model.featured === false && !report.models.some(({ id }) => id === model.id),
+        ) ?? []),
+      ],
       origin: 'session',
       currentModelId: report.currentModelId,
     };
@@ -129,6 +157,10 @@ export interface AgentChoice {
   models: ModelList;
   /** Whether the driver needs an explicit model under policy. */
   explicitModelRequired?: boolean;
+  /** Accounts used by this driver's catalog, when refresh is available. */
+  refreshTargets?: DriverInfo['modelRefreshTargets'];
+  /** Expiration of each model's New badge. */
+  newModelExpirations?: DriverInfo['newModelExpirations'];
 }
 
 /** Reason shown on another agent's tile in a running session. */
@@ -189,6 +221,8 @@ export function agentChoices({
       lockedToSession: id === lockedDriver,
       models: modelListFor(id, catalog, id === lockedDriver ? report : null),
       explicitModelRequired: info?.explicitModelRequired,
+      refreshTargets: info?.modelRefreshTargets,
+      newModelExpirations: info?.newModelExpirations,
     };
   });
 }

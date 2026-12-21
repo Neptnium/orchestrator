@@ -739,6 +739,18 @@ export const DriverInfoSchema = z.object({
   modelsSource: ModelListSourceSchema.default('static'),
   /** When the selected account's catalog was fetched, if known. */
   modelsFetchedAt: TimestampSchema.optional(),
+  /** Account catalogs this member can refresh for the driver. */
+  modelRefreshTargets: z
+    .array(
+      z.object({
+        accountId: IdSchema,
+        label: z.string(),
+        organizationId: IdSchema.nullable(),
+      }),
+    )
+    .optional(),
+  /** When each recently added model's New badge expires. */
+  newModelExpirations: z.record(ModelIdSchema, TimestampSchema).optional(),
   /** True when policy requires a named model; models contain only allowed choices. */
   explicitModelRequired: z.boolean().optional(),
 });

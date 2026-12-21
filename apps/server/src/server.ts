@@ -15,6 +15,7 @@ import cookieParser from 'cookie-parser';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'node:http';
 import { AgentAccountsService } from './agent-accounts/agent-accounts.service.js';
+import { ModelCatalogRefreshService } from './agent-accounts/model-catalog-refresh.service.js';
 import { AgentLoginsService } from './agent-accounts/agent-logins.service.js';
 import { AppModule } from './app.module.js';
 import { PreviewListener } from './preview/preview-listener.service.js';
@@ -248,6 +249,7 @@ export async function startServer(
   await grantMigration.seed();
   const jobs = app.get(JobsService);
   await jobs.start();
+  await app.get(ModelCatalogRefreshService).start();
   await app.get(SessionHandoffService).start();
   await modelGateway.start();
   await app.get(NotificationsService).start();

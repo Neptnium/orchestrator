@@ -2091,6 +2091,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/agent-accounts', 'personal', null),
   route('POST', '/api/agent-accounts', 'personal', null),
   route('DELETE', '/api/agent-accounts/:id', 'personal', null),
+  route('GET', '/api/agent-accounts/:id/models', 'personal', null),
+  route('POST', '/api/agent-accounts/:id/models', 'personal', null),
   route('PUT', '/api/agent-accounts/default', 'personal', null),
   route('POST', '/api/agent-accounts/logins', 'personal', null),
   route('GET', '/api/agent-accounts/logins/:id', 'personal', null),

@@ -3,9 +3,12 @@ import {
   AGENT_DRIVER_LABELS,
   type AgentDriverId,
   type AgentEffort,
+  type Me,
 } from '@app/protocol';
+import { QueryClientContext } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -14,6 +17,10 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
+import { useNow } from '../../../lib/use-now';
+import { usePersistentState } from '../../../shell/use-persistent-state';
+import { ModelRefreshButton } from '../../agent-accounts/ModelRefreshButton';
+import { authKeys } from '../../auth/queries';
 import { AgentBadge } from '../../../ui/AgentBadge';
 import { Button } from '../../../ui/Button';
 import { cx } from '../../../ui/cx';
@@ -289,7 +296,13 @@ export function ConnectAgentLink({ onClick }: { onClick?: () => void } = {}) {
  * @param props - Agents, selection, change handler, look and preview flags.
  * @returns The trigger and, when open, the picker.
  */
-export function ModelPicker({
+export function ModelPicker(props: ModelPickerProps) {
+  const client = useContext(QueryClientContext);
+  const user = client?.getQueryData<Me>(authKeys.me)?.id ?? 'guest';
+  return <ModelPickerForUser key={user} {...props} preferenceKey={`moreModels.${user}`} />;
+}
+
+function ModelPickerForUser({
   agents: choices,
   value: selection,
   onChange,
@@ -306,7 +319,17 @@ export function ModelPicker({
   defaultOpen = false,
   defaultEffortOpen = false,
   defaultTooltipAgent,
-}: ModelPickerProps) {
+  preferenceKey,
+}: ModelPickerProps & { preferenceKey: string }) {
+  const [more, setMore] = usePersistentState<Partial<Record<AgentDriverId, boolean>>>(
+    preferenceKey,
+    {},
+    (value): value is Partial<Record<AgentDriverId, boolean>> =>
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Object.values(value).every((entry) => typeof entry === 'boolean'),
+  );
   const [open, setOpen] = useState(defaultOpen);
   const [effortOpen, setEffortOpen] = useState(defaultEffortOpen);
   const [query, setQuery] = useState('');
@@ -332,6 +355,7 @@ export function ModelPicker({
   const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
   const baseId = useId();
   const listId = `${baseId}-models`;
+  const moreId = `${baseId}-more-models`;
 
   const agents = connectedOnly ? connectedAgentChoices(choices) : choices;
   const fallback =
@@ -358,7 +382,14 @@ export function ModelPicker({
   const selectedList: ModelList = selectedAgent?.models ?? { state: 'unknown' };
   const selectedModel = resolveModel(selectedList, value.model).model;
   const efforts = selectedModel?.supportedEfforts ?? [];
-  const rows = searchModels(agents, value.driver, query);
+  const matches = searchModels(agents, value.driver, query);
+  const showGroups = query.trim() === '';
+  const isExtra = (row: ModelMatch) =>
+    row.model.featured === false && row.model.id !== selectedModel?.id;
+  const primary = showGroups ? matches.filter((row) => !isExtra(row)) : matches;
+  const secondary = showGroups ? matches.filter(isExtra) : [];
+  const moreOpen = more[value.driver] === true;
+  const rows = moreOpen ? [...primary, ...secondary] : primary;
   const severalAgents = new Set(rows.map((row) => row.agent.id)).size > 1;
   const isSelected = (row: ModelMatch): boolean =>
     row.agent.id === value.driver &&
@@ -440,6 +471,44 @@ export function ModelPicker({
       if (row !== undefined) choose(row);
     }
   };
+
+  const modelOptions = rows.map((row, index) => {
+    const selected = isSelected(row);
+    const isActive = index === activeIndex && keyboardActive;
+    const expiration = row.agent.newModelExpirations?.[row.model.id];
+    return (
+      <div
+        key={`${row.agent.id}:${row.model.id}`}
+        ref={(node) => {
+          optionRefs.current[index] = node;
+        }}
+        id={`${listId}-${index}`}
+        role="option"
+        aria-selected={selected}
+        onClick={() => {
+          choose(row);
+        }}
+        onPointerMove={() => {
+          if (active !== index || keyboardActive) {
+            setActive(index);
+            setKeyboardActive(false);
+          }
+        }}
+        className={cx(
+          'flex h-10 flex-none cursor-default items-center gap-2.5 rounded-control px-3 text-ui text-ink',
+          selected ? 'bg-surface-3' : 'hov',
+          isActive && 'outline-2 outline-offset-[-2px] outline-focus',
+        )}
+      >
+        {severalAgents && <AgentBadge agent={row.agent.id} decorative />}
+        <span className="clip min-w-0 flex-1" title={row.model.label}>
+          {row.model.label}
+        </span>
+        {expiration !== undefined && <NewModelBadge expiration={expiration} />}
+        {selected && <Icon name="check" className="flex-none text-ink-2" />}
+      </div>
+    );
+  });
 
   const triggerProps = {
     ref: triggerRef,
@@ -528,7 +597,7 @@ export function ModelPicker({
               placeholder="Search agents and models"
               role="combobox"
               aria-expanded="true"
-              aria-controls={listId}
+              aria-controls={moreOpen && secondary.length > 0 ? `${listId} ${moreId}` : listId}
               aria-autocomplete="list"
               aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
               autoComplete="off"
@@ -543,7 +612,7 @@ export function ModelPicker({
             <div
               role="group"
               aria-label="Agents"
-              className="flex h-11 flex-none items-center gap-1 px-0.5 pt-1"
+              className="flex min-h-11 flex-none flex-wrap items-center gap-1 px-0.5 pt-1"
             >
               {agents.map((agent) => (
                 <AgentTile
@@ -565,51 +634,45 @@ export function ModelPicker({
                   }}
                 />
               ))}
+              {selectedAgent?.refreshTargets?.map((target) => (
+                <ModelRefreshButton
+                  key={target.accountId}
+                  accountId={target.accountId}
+                  organizationId={target.organizationId}
+                  label={target.label}
+                  iconOnly
+                />
+              ))}
             </div>
             <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
-            <div
-              role="listbox"
-              id={listId}
-              aria-label="Models"
-              className="flex min-h-10 flex-col overflow-y-auto"
-            >
-              {rows.map((row, index) => {
-                const selected = isSelected(row);
-                const isActive = index === activeIndex && keyboardActive;
-                return (
-                  <div
-                    key={`${row.agent.id}:${row.model.id}`}
-                    ref={(node) => {
-                      optionRefs.current[index] = node;
-                    }}
-                    id={`${listId}-${index}`}
-                    role="option"
-                    aria-selected={selected}
+            <div className="min-h-10 overflow-y-auto">
+              <div role="listbox" id={listId} aria-label="Models">
+                {modelOptions.slice(0, primary.length)}
+              </div>
+              {secondary.length > 0 && (
+                <>
+                  <Button
+                    aria-expanded={moreOpen}
+                    aria-controls={moreId}
+                    touchTarget
+                    className="h-10 w-full justify-between px-3 text-left"
                     onClick={() => {
-                      choose(row);
+                      setMore({ ...more, [value.driver]: !moreOpen });
+                      setActive(-1);
                     }}
-                    onPointerMove={() => {
-                      if (active !== index || keyboardActive) {
-                        setActive(index);
-                        setKeyboardActive(false);
-                      }
-                    }}
-                    className={cx(
-                      'flex h-10 flex-none cursor-default items-center gap-2.5 rounded-control px-3 text-ui text-ink',
-                      selected ? 'bg-surface-3' : 'hov',
-                      isActive && 'outline-2 outline-offset-[-2px] outline-focus',
-                    )}
                   >
-                    {severalAgents && <AgentBadge agent={row.agent.id} decorative />}
-                    <span className="clip min-w-0 flex-1" title={row.model.label}>
-                      {row.model.label}
-                    </span>
-                    {selected && <Icon name="check" className="flex-none text-ink-2" />}
+                    <span className="mr-auto">More models</span>
+                    <Icon name={moreOpen ? 'chevron-down' : 'chevron-right'} size={14} />
+                  </Button>
+                  <div role="listbox" id={moreId} aria-label="More models" hidden={!moreOpen}>
+                    {modelOptions.slice(primary.length)}
                   </div>
-                );
-              })}
+                </>
+              )}
             </div>
-            {rows.length === 0 && emptyMessage(selectedList, query, unknownHint, onRetry)}
+            {rows.length === 0 &&
+              secondary.length === 0 &&
+              emptyMessage(selectedList, query, unknownHint, onRetry)}
             <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
             <button
               ref={effortRowRef}
@@ -659,5 +722,13 @@ export function ModelPicker({
         }}
       />
     </>
+  );
+}
+
+function NewModelBadge({ expiration }: { expiration: string }) {
+  const now = useNow(60_000);
+  if (Date.parse(expiration) <= now) return null;
+  return (
+    <span className="flex-none rounded-chip bg-surface-3 px-1.5 text-label text-ink-2">New</span>
   );
 }

@@ -866,15 +866,26 @@ describe('CodexDriver (app-server, scripted)', () => {
       expect(session.modelCatalog?.()).toEqual({
         currentModelId: 'test-default',
         models: [
-          { id: 'test-default', label: 'Default', isDefault: true, supportedEfforts: ['medium'] },
+          {
+            id: 'test-default',
+            label: 'Default',
+            isDefault: true,
+            featured: true,
+            supportedEfforts: ['medium'],
+          },
           {
             id: 'test-reasoning',
             label: 'Reasoning',
+            featured: true,
             isDefault: false,
             supportedEfforts: ['high', 'xhigh'],
           },
         ],
       });
+      expect(server.received.filter(({ method }) => method === 'model/list')).toMatchObject([
+        { params: { includeHidden: true } },
+        { params: { includeHidden: true, cursor: 'next' } },
+      ]);
       await expect(session.configure?.({ model: 'test-reasoning', effort: 'low' })).rejects.toThrow(
         'reasoning effort',
       );

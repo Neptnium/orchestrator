@@ -30,6 +30,8 @@ import { SamlService } from '../src/sso/saml.service.js';
 // Operational writes and transient handshakes do not change security configuration.
 // These exact route keys are checked against the registered controllers.
 const exceptions: Readonly<Record<string, string>> = {
+  'POST /api/agent-accounts/:id/models':
+    'Refreshes model metadata using an account the caller can use.',
   'POST /api/runner/sessions/:sessionId/context':
     'Lists, reads or searches context documents; records read counts only.',
   'POST /api/auth/saml/:slug/start':

@@ -4,6 +4,7 @@ import { BlockList, isIP } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   ACTIVE_AGENT_LOGIN_STATUSES,
+  AGENT_CATALOG_PROBE_ENV,
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   AGENT_LOGIN_ENV,
@@ -38,6 +39,8 @@ import {
   SandboxImageMissingError,
   type SandboxProvider,
 } from '../sandbox/sandbox-provider.js';
+import { engagedKillSwitch } from '../kill-switch/kill-switch-admission.js';
+import { accountHasRunningSession, storeAccountCatalog } from './model-catalog.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { bearerToken } from '../sandboxes/runner-tokens.js';
 import {
@@ -260,6 +263,7 @@ export class AgentLoginsService {
       .selectFrom('agent_logins')
       .selectAll()
       .where('id', '=', loginId)
+      .where('model_probe', '=', false)
       .where('user_id', '=', userId)
       .executeTakeFirst();
     if (row === undefined) throw agentAccountError('not_found', 'No such sign-in');
@@ -449,6 +453,7 @@ export class AgentLoginsService {
     if (login.agent === 'codex' && prompt.userCode === null) {
       throw new AgentLoginReportRefused('A Codex sign-in needs its one-time code');
     }
+    if (login.model_probe) return false;
     return this.db.transaction().execute(async (tx) => {
       const row = await this.lockLogin(tx, login.id);
       if (row === undefined || !isActive(row)) return false;
@@ -480,6 +485,33 @@ export class AgentLoginsService {
     return this.db.transaction().execute(async (tx): Promise<RunnerAgentLoginCodeResponse> => {
       const row = await this.lockLogin(tx, login.id);
       if (row === undefined || !isActive(row)) return { state: 'closed' };
+      if (row.model_probe) {
+        if (
+          row.account_id === null ||
+          (await engagedKillSwitch(tx, row.probe_organization_id)) !== undefined
+        )
+          return { state: 'closed' };
+        if (await accountHasRunningSession(tx, row.account_id)) {
+          await this.finish(tx, { loginId: row.id }, 'cancelled');
+          return { state: 'closed' };
+        }
+        const account = await tx
+          .selectFrom('agent_accounts')
+          .selectAll()
+          .where('id', '=', row.account_id)
+          .where('removing', '=', false)
+          .executeTakeFirst();
+        if (account === undefined || account.kind === 'api_key') return { state: 'closed' };
+        const token = account.kind === 'oauth_token' ? this.accounts.openSecret(account) : null;
+        if (row.status === 'starting') {
+          await tx
+            .updateTable('agent_logins')
+            .set({ status: 'verifying', updated_at: sql<Date>`now()` })
+            .where('id', '=', row.id)
+            .execute();
+        }
+        return { state: 'probe', token };
+      }
       if (row.code_sent) {
         // A runner stops asking once it has the code: asking again means the
         // answer was lost. The code went out once and is gone, so the
@@ -527,6 +559,28 @@ export class AgentLoginsService {
       await this.accounts.lockUser(tx, login.user_id);
       const row = await this.lockLogin(tx, login.id);
       if (row === undefined || !isActive(row)) return false;
+      if (row.model_probe) {
+        if ((await engagedKillSwitch(tx, row.probe_organization_id)) !== undefined) {
+          await this.finish(tx, { loginId: row.id }, 'cancelled');
+          return true;
+        }
+        if (
+          result.outcome === 'succeeded' &&
+          row.account_id !== null &&
+          result.models !== undefined
+        ) {
+          await storeAccountCatalog(tx, row.account_id, result.models);
+          await this.finish(tx, { loginId: row.id }, 'succeeded');
+        } else {
+          await this.finish(
+            tx,
+            { loginId: row.id },
+            'failed',
+            result.outcome === 'failed' ? result.failure : 'cli_failed',
+          );
+        }
+        return true;
+      }
       if (result.outcome === 'failed') {
         await this.finish(tx, { loginId: row.id }, 'failed', result.failure);
         return true;
@@ -554,15 +608,7 @@ export class AgentLoginsService {
               .where('account_id', '=', account.id)
               .execute();
           } else {
-            const models = JSON.stringify(result.models);
-            const fetchedAt = sql<Date>`now()`;
-            await tx
-              .insertInto('agent_account_model_catalogs')
-              .values({ account_id: account.id, models, fetched_at: fetchedAt })
-              .onConflict((conflict) =>
-                conflict.column('account_id').doUpdateSet({ models, fetched_at: fetchedAt }),
-              )
-              .execute();
+            await storeAccountCatalog(tx, account.id, result.models);
           }
         }
       }
@@ -791,7 +837,9 @@ export class AgentLoginsService {
   private async provision(loginId: string): Promise<void> {
     // The container is created, and its token committed, before it starts:
     // its runner may ask the server as soon as it runs.
+    const probeOrganization = await this.probeOrganization(loginId);
     const created = await this.db.transaction().execute(async (tx) => {
+      await lockAccountPolicy(tx, probeOrganization);
       const row = await tx
         .selectFrom('agent_logins')
         .selectAll()
@@ -803,6 +851,25 @@ export class AgentLoginsService {
         .executeTakeFirst();
       if (row === undefined) return false;
       if (row.account_id === null) {
+        await this.finish(tx, { loginId }, 'cancelled');
+        return false;
+      }
+      if (
+        row.model_probe &&
+        (await engagedKillSwitch(tx, row.probe_organization_id)) !== undefined
+      ) {
+        await this.finish(tx, { loginId }, 'cancelled');
+        return false;
+      }
+      const account = row.model_probe
+        ? await tx
+            .selectFrom('agent_accounts')
+            .select('kind')
+            .where('id', '=', row.account_id)
+            .where('removing', '=', false)
+            .executeTakeFirst()
+        : undefined;
+      if (row.model_probe && account === undefined) {
         await this.finish(tx, { loginId }, 'cancelled');
         return false;
       }
@@ -823,7 +890,7 @@ export class AgentLoginsService {
         for (const { id } of superseded) await this.cleanupSandbox(tx, id, false);
         // A container a crashed attempt left behind has another token.
         await this.provider.remove(loginId, { removeVolume: false });
-        const policies = await this.policies.layers(tx, null, true);
+        const policies = await this.policies.layers(tx, row.probe_organization_id, true);
         await createSandbox(
           this.provider,
           {
@@ -837,13 +904,21 @@ export class AgentLoginsService {
               ORCH_RUNNER_TOKEN: token,
               [AGENT_LOGIN_ENV]: row.agent,
               [AGENT_HOME_ENV]: AGENT_HOME_DIR,
+              ...(row.model_probe ? { [AGENT_CATALOG_PROBE_ENV]: account?.kind ?? '' } : {}),
             },
             resources: {
               cpus: this.config.sandbox.cpus,
               memoryBytes: this.config.sandbox.memoryBytes,
               pidsLimit: this.config.sandbox.pidsLimit,
             },
-            agentHome: { accountId: row.account_id },
+            ...(account?.kind === 'oauth_token'
+              ? {}
+              : {
+                  agentHome: {
+                    accountId: row.account_id,
+                    ...(row.model_probe ? { readOnly: true as const } : {}),
+                  },
+                }),
           },
           true,
         );
@@ -879,11 +954,22 @@ export class AgentLoginsService {
     if (created) await this.reconcileSandbox(loginId);
   }
 
+  private async probeOrganization(loginId: string): Promise<string | null> {
+    const row = await this.db
+      .selectFrom('agent_logins')
+      .select('probe_organization_id')
+      .where('id', '=', loginId)
+      .executeTakeFirst();
+    return row?.probe_organization_id ?? null;
+  }
+
   private async reconcileSandbox(loginId: string): Promise<void> {
+    const probeOrganization = await this.probeOrganization(loginId);
     await this.db.transaction().execute(async (tx) => {
+      await lockAccountPolicy(tx, probeOrganization);
       const row = await tx
         .selectFrom('agent_logins')
-        .select('id')
+        .select(['id', 'model_probe', 'probe_organization_id'])
         .where('id', '=', loginId)
         .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
         .where('provisioned_at', 'is not', null)
@@ -891,6 +977,13 @@ export class AgentLoginsService {
         .skipLocked()
         .executeTakeFirst();
       if (row === undefined) return;
+      if (
+        row.model_probe &&
+        (await engagedKillSwitch(tx, row.probe_organization_id)) !== undefined
+      ) {
+        await this.finish(tx, { loginId }, 'cancelled');
+        return;
+      }
       const state = await this.provider.inspect(loginId).catch(() => null);
       if (state?.status === 'created') {
         // The token is committed before the runner starts. Keep the claim
@@ -937,7 +1030,8 @@ export class AgentLoginsService {
    */
   private lockLogin(tx: Tx, loginId: string, userId?: string): Promise<AgentLoginRow | undefined> {
     let query = tx.selectFrom('agent_logins').selectAll().where('id', '=', loginId);
-    if (userId !== undefined) query = query.where('user_id', '=', userId);
+    if (userId !== undefined)
+      query = query.where('user_id', '=', userId).where('model_probe', '=', false);
     return query.forUpdate().executeTakeFirst();
   }
 
@@ -971,7 +1065,22 @@ export class AgentLoginsService {
       'loginId' in target
         ? query.where('id', '=', target.loginId)
         : query.where('account_id', '=', target.accountId);
-    await query.execute();
+    const rows = await query.returning(['id', 'model_probe']).execute();
+    const probes = rows.filter((row) => row.model_probe).map(({ id }) => id);
+    if (probes.length === 0) return;
+    const message =
+      status === 'succeeded'
+        ? null
+        : failure === 'probe_signed_out'
+          ? 'Sign in again to refresh this account’s models.'
+          : status === 'cancelled'
+            ? 'The model refresh was stopped.'
+            : 'The model provider could not be reached. Try again.';
+    await tx
+      .updateTable('agent_account_catalog_refreshes')
+      .set({ finished_at: sql<Date>`now()`, failure: message })
+      .where('request_id', 'in', probes)
+      .execute();
   }
 }
 

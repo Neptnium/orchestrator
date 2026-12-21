@@ -49,13 +49,13 @@ export const SIGN_IN_TEXT: Readonly<
     title: 'Sign in with Claude',
     button: 'Sign in with Claude',
     description:
-      'Runs Claude Code’s own sign-in (claude auth login) in a short-lived sandbox. You sign in on Claude’s page and paste back the code it shows. Claude Code keeps its credentials on a private volume that only your sessions mount: this app never reads, stores or sees them.',
+      'Runs Claude Code’s own sign-in (claude auth login) in a short-lived sandbox. You sign in on Claude’s page and paste back the code it shows. Claude Code keeps its credentials on a private volume used by your sessions and model refreshes.',
   },
   codex: {
     title: 'Sign in with ChatGPT',
     button: 'Sign in with ChatGPT',
     description:
-      'Runs Codex’s own device-code sign-in (codex login --device-auth) in a short-lived sandbox. You open OpenAI’s page, enter the one-time code shown here and approve. Codex keeps its credentials on a private volume that only your sessions mount: this app never reads them. Device-code sign-in must be enabled in your ChatGPT security settings.',
+      'Runs Codex’s own device-code sign-in (codex login --device-auth) in a short-lived sandbox. You open OpenAI’s page, enter the one-time code shown here and approve. Codex keeps its credentials on a private volume used by your sessions and model refreshes. Device-code sign-in must be enabled in your ChatGPT security settings.',
   },
 };
 

@@ -49,6 +49,7 @@ import {
   projectHandoffEvent,
   expectedHandoff,
 } from '../sessions/handoff-projection.js';
+import { storeAccountCatalog } from '../agent-accounts/model-catalog.js';
 import { openSessionPermissions } from './pending-permissions.js';
 
 const HISTORY_BUDGET_EXCEEDED = 'Session history byte budget exceeded.';
@@ -487,13 +488,7 @@ export class EventLogService {
                 )
                 .execute();
             } else {
-              await sql`
-                insert into agent_account_model_catalogs (account_id, models, fetched_at)
-                select id, ${models}::jsonb, now() from agent_accounts where id = ${accountId} and not removing
-                on conflict (account_id) do update set models = excluded.models, fetched_at = excluded.fetched_at
-                where agent_account_model_catalogs.models is distinct from excluded.models
-                   or agent_account_model_catalogs.fetched_at is null
-              `.execute(tx);
+              await storeAccountCatalog(tx, accountId, event.payload.models, false);
             }
           } else if (event.type === 'branch.created' || event.type === 'branch.pushed') {
             await this.recordBranch(tx, session, event);
