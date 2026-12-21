@@ -3672,9 +3672,14 @@ answers the issue the session was started from (`session_issues`) as a
 `MAX_ISSUE_DOCUMENT_COMMENTS` comments) and
 `GET /api/sessions/:id/pull-request/document` the description and changed
 files of its pull request (`PullRequestDocument`; `files` is null when the
-connection cannot list them). Both need the session's `session.read`, call
-the provider at most once per session every 30 seconds (a shared, rebuildable
-cache; never a source of truth), wait out a host's `Retry-After` (429), and
+connection cannot list them). Both require `session.read`. With
+`?number=<positive integer>` the pull request route can read another PR or
+merge request from the session's repository and includes its live `detail`.
+With `?ref=<number or tracker key>` the issue route can read a GitHub issue
+from the session's repository or an issue from the project's linked tracker.
+Reading either additional document also requires `project.read`. The
+server caches each successful document read for 30 seconds, shares pending
+reads, honors the provider's `Retry-After` (429), and
 answer 404 when the session has none or the provider lost it, 502/504 when
 the provider fails or does not answer.
 

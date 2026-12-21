@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { hasText, named, renderApp, waitFor } from '../../../../test/app';
 import { cleanup, click, press } from '../../../../test/dom';
+import { makeEvent } from '../../../../test/fixtures';
 import type { MockRequest } from '../../../../test/fixtures/v2/contracts.ts';
 import { json } from '../../../../test/fixtures/v2/responses';
+import { BEAM_VOICE_REPO } from '../../../../test/fixtures/v2/session/documents/data';
 import {
   sessionDetail,
   sessionEvents,
@@ -244,10 +247,148 @@ describe('center pane documents', () => {
     await waitFor(() => document.querySelector('aside[aria-label="Files"]'));
   });
 
-  it("refuses a pull request number that is not the session's", async () => {
+  it('offers the tracked pull request if the requested number was not found', async () => {
     await renderApp({ route: `${sessionPath('christmas-bauble')}/pull/7` });
     await waitFor(() => hasText("Pull request #7 is not this session's"));
     expect(named('section button', 'Open #94')).not.toBeNull();
+  });
+
+  it.each([
+    ['pull/3', 'pull/3', 'Validate duplicate submissions', null],
+    ['issues/2', 'issues/2', 'Track duplicate submissions', null],
+    [
+      '-/merge_requests/3',
+      'pull/3',
+      'Validate duplicate submissions',
+      'https://gitlab.example/team/group/project',
+    ],
+  ])(
+    'opens a chat link to another repository document at %s',
+    async (target, path, title, repo) => {
+      const worker = workerBySlug('christmas-bauble');
+      const detail = sessionDetail(worker);
+      const base = { ...detail, repoUrl: repo ?? detail.repoUrl };
+      const history = sessionEvents(worker);
+      const seq = (history.at(-1)?.seq ?? 0) + 1;
+      const href = `${base.repoUrl}/${target}`;
+      const external = `${new URL(href).origin}/other/project/${target}`;
+      const events = [
+        ...history,
+        makeEvent(seq, 'turn.started', { turnId: 'repository-links' }),
+        makeEvent(seq + 1, 'assistant.delta', {
+          turnId: 'repository-links',
+          messageId: 'repository-documents',
+          text: `[Same repository](${href}) and [Other host](${external})`,
+        }),
+      ];
+      const { router } = await renderApp({
+        route: sessionPath('christmas-bauble'),
+        streams: { [base.id]: { status: { ...base, lastSeq: seq + 1 }, events } },
+      });
+      const link = await waitFor(() =>
+        document.querySelector<HTMLAnchorElement>(`a[href="${href}"]`),
+      );
+      const externalLink = document.querySelector<HTMLAnchorElement>(`a[href="${external}"]`)!;
+      expect(externalLink.target).toBe('_blank');
+      if (path === 'pull/3') {
+        act(() => {
+          externalLink.focus();
+        });
+        const externalCard = await waitFor(() =>
+          document.getElementById(externalLink.getAttribute('aria-describedby') ?? ''),
+        );
+        const externalAction = named<HTMLAnchorElement>(
+          `[id="${externalCard.id}"] a`,
+          'Open pull request',
+        );
+        expect(externalAction?.getAttribute('href')).toBe(external);
+      }
+      click(externalLink);
+      expect(router.state.location.pathname).toBe(sessionPath('christmas-bauble'));
+      click(link);
+      await waitFor(() => router.state.location.pathname.endsWith(`/${path}`));
+      await waitFor(() => hasText(title));
+      expect(document.querySelector('[aria-label="Pull request status"]')).toBeNull();
+    },
+  );
+
+  it.each([
+    ['pull/3', 'Pull request #3'],
+    ['issues/2', 'Issue #2'],
+  ])('opens %s from the hover card and preserves host gestures', async (path, title) => {
+    const worker = workerBySlug('christmas-bauble');
+    const base = sessionDetail(worker);
+    const href = `${base.repoUrl}/${path}`;
+    const history = sessionEvents(worker);
+    const seq = (history.at(-1)?.seq ?? 0) + 1;
+    const { router } = await renderApp({
+      route: sessionPath('christmas-bauble'),
+      streams: {
+        [base.id]: {
+          status: { ...base, lastSeq: seq + 1 },
+          events: [
+            ...history,
+            makeEvent(seq, 'turn.started', { turnId: 'repository-chip' }),
+            makeEvent(seq + 1, 'assistant.delta', {
+              turnId: 'repository-chip',
+              messageId: 'repository-preview',
+              text: href,
+            }),
+          ],
+        },
+      },
+    });
+    const chip = await waitFor(() =>
+      document.querySelector<HTMLAnchorElement>(`a[href="${href}"]`),
+    );
+    expect(chip.querySelector('svg')).not.toBeNull();
+    expect(chip.target).toBe('_blank');
+    for (const [type, options] of [
+      ['click', { ctrlKey: true }],
+      ['click', { metaKey: true }],
+      ['auxclick', { button: 1 }],
+    ] as const) {
+      const event = new MouseEvent(type, { ...options, bubbles: true, cancelable: true });
+      act(() => {
+        chip.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(router.state.location.pathname).toBe(sessionPath('christmas-bauble'));
+    act(() => {
+      chip.focus();
+    });
+    const card = await waitFor(() =>
+      document.getElementById(chip.getAttribute('aria-describedby') ?? ''),
+    );
+    const primary = named<HTMLAnchorElement>(`[id="${card.id}"] a`, 'Open')!;
+    const secondary = named<HTMLAnchorElement>(`[id="${card.id}"] a`, 'Open on GitHub')!;
+    expect(secondary.getAttribute('href')).toBe(href);
+    expect(secondary.target).toBe('_blank');
+    click(secondary);
+    expect(router.state.location.pathname).toBe(sessionPath('christmas-bauble'));
+    press(chip, 'Tab');
+    expect(document.activeElement).toBe(primary);
+    expect(card.isConnected).toBe(true);
+    click(primary);
+    await waitFor(() => router.state.location.pathname.endsWith(`/${path}`));
+    expect(document.querySelector(`section[aria-label="${title}"]`)).not.toBeNull();
+  });
+
+  it('keeps the preview reachable alongside the issue chip on phones', async () => {
+    const { router } = await renderApp({
+      route: sessionPath('christmas-bauble'),
+      mock: { beamVoiceLinks: true },
+      mobile: true,
+    });
+    const preview = await waitFor(() => named<HTMLButtonElement>('button', 'Preview issue #2'));
+    click(preview);
+    const secondary = await waitFor(() =>
+      named<HTMLAnchorElement>('[role="dialog"] a', 'Open on GitHub'),
+    );
+    expect(secondary.getAttribute('href')).toBe(`${BEAM_VOICE_REPO}/issues/2`);
+    click(named<HTMLAnchorElement>('[role="dialog"] a', 'Open')!);
+    await waitFor(() => router.state.location.pathname.endsWith('/issues/2'));
   });
 
   it('shows the linked issue with its labels, assignees and comments', async () => {
@@ -279,7 +420,9 @@ describe('center pane documents', () => {
     cleanup();
 
     await renderApp({ route: `${sessionPath('sleigh-bus')}/issues/41` });
-    await waitFor(() => hasText('This session was not started from an issue.'));
+    await waitFor(() =>
+      hasText('The issue is unavailable in this repository or its linked tracker.'),
+    );
   });
 
   it('takes the screen on phones, under a back button', async () => {

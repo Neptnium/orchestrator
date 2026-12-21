@@ -1,14 +1,17 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   MAX_ISSUE_DOCUMENT_COMMENTS,
   MAX_ISSUE_DOCUMENT_TEXT,
+  type IssueTrackerKind,
+  type SessionDetail,
   type SessionIssueDocument,
   SessionIssueDocumentSchema,
 } from '@app/protocol';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { DocumentReadCache, rateLimitProblem } from '../pull-requests/document-read-cache.js';
-import type { TrackerIssueDetail } from './issue-tracker-provider.js';
+import { SourceControlRegistry } from '../source-control/source-control-registry.js';
+import type { IssueTrackerProvider, TrackerIssueDetail } from './issue-tracker-provider.js';
 import { IssueTrackersService, readProblem } from './issue-trackers.service.js';
 
 /** Bound of one issue read (issue and comments). */
@@ -39,6 +42,34 @@ function isoTime(value: string | null): string | null {
   return Number.isNaN(time) ? null : new Date(time).toISOString();
 }
 
+async function issueDetail(
+  client: IssueTrackerProvider,
+  issueId: string,
+  signal: AbortSignal,
+): Promise<TrackerIssueDetail | null> {
+  if (client.detail !== undefined) return client.detail(issueId, signal);
+  const plain = await client.get(issueId, signal);
+  return plain === null
+    ? null
+    : {
+        ...plain,
+        labels: [],
+        assignees: [],
+        author: null,
+        createdAt: null,
+        updatedAt: null,
+        comments: [],
+        commentCount: null,
+      };
+}
+
+function findIssue(client: IssueTrackerProvider, ref: string, signal: AbortSignal) {
+  return client.search(ref, signal).then((matches) => {
+    const match = matches.find(({ key }) => key.replace(/^#/, '') === ref);
+    return match === undefined ? null : issueDetail(client, match.id, signal);
+  });
+}
+
 /**
  * Reads the issue a session was started from, live from the project's
  * tracker, for the session's issue view.
@@ -57,18 +88,78 @@ export class IssueDetailService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(IssueTrackersService) private readonly trackers: IssueTrackersService,
+    @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
   ) {}
 
   /**
    * Reads a session's linked issue.
    *
-   * @param sessionId - Session the caller may read.
+   * @param session - Session the caller may read.
+   * @param ref - Issue number or tracker key, omitted for the linked issue.
+   * @param authorizeProject - Enforces access to other issues before consulting their cache.
    * @returns The issue document.
    * @throws NotFoundException when the session has no linked issue or the
    *   tracker no longer has it; HttpException 429 while the tracker's
    *   `Retry-After` lasts, 502 or 503 when the tracker cannot be read.
    */
-  async read(sessionId: string): Promise<SessionIssueDocument> {
+  async read(
+    session: SessionDetail,
+    ref: string | undefined,
+    authorizeProject: () => Promise<void>,
+  ): Promise<SessionIssueDocument> {
+    if (ref === undefined) return this.readLinked(session.id);
+    try {
+      await authorizeProject();
+    } catch (error) {
+      if (!(error instanceof HttpException) || ![403, 404].includes(error.getStatus())) throw error;
+      const linked = await this.readLinked(session.id);
+      if (linked.key.replace(/^#/, '') === ref) return linked;
+      throw error;
+    }
+
+    const scope = await this.db
+      .selectFrom('projects')
+      .select(['id', 'repo_url', 'organization_id'])
+      .where('id', '=', session.projectId ?? '')
+      .executeTakeFirst();
+    if (scope === undefined) throw new NotFoundException('Issue not found');
+    if (/^\d+$/.test(ref) && session.repoUrl !== null) {
+      const repoUrl = session.repoUrl;
+      return this.load(
+        [session.id, repoUrl, ref],
+        `github:${URL.parse(repoUrl)?.host ?? repoUrl}`,
+        'github',
+        (signal) =>
+          this.sourceControl.useRepository(
+            repoUrl,
+            scope.organization_id,
+            ({ provider, canonical }) => {
+              const client = provider.issueTracker?.(canonical);
+              if (client === undefined) throw new NotFoundException('Issue tracker unavailable');
+              return findIssue(client, ref, signal);
+            },
+            signal,
+            'github',
+          ),
+      );
+    }
+    const tracker = await this.db
+      .selectFrom('project_issue_trackers')
+      .selectAll()
+      .where('project_id', '=', scope.id)
+      .executeTakeFirst();
+    if (tracker === undefined || tracker.provider === 'github') {
+      throw new NotFoundException('This project has no linked tracker for the issue');
+    }
+    return this.load(
+      [session.id, tracker.id, ref, tracker.scope],
+      `tracker:${tracker.provider}:${tracker.id}`,
+      tracker.provider,
+      (signal) => this.trackers.use(tracker, scope, (client) => findIssue(client, ref, signal)),
+    );
+  }
+
+  private async readLinked(sessionId: string): Promise<SessionIssueDocument> {
     const row = await this.db
       .selectFrom('session_issues')
       .innerJoin('project_issue_trackers', 'project_issue_trackers.id', 'session_issues.tracker_id')
@@ -79,30 +170,26 @@ export class IssueDetailService {
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundException('This session has no linked issue');
     const { issue_id: issueId, repo_url, organization_id, ...tracker } = row;
-    const key = JSON.stringify([sessionId, tracker.id, issueId]);
+    return this.load(
+      [sessionId, tracker.id, issueId, tracker.scope],
+      `tracker:${tracker.provider}:${tracker.id}`,
+      tracker.provider,
+      (signal) =>
+        this.trackers.use(tracker, { repo_url, organization_id }, (client) =>
+          issueDetail(client, issueId, signal),
+        ),
+    );
+  }
+
+  private async load(
+    identity: unknown[],
+    host: string,
+    provider: IssueTrackerKind,
+    read: (signal: AbortSignal) => Promise<TrackerIssueDetail | null>,
+  ): Promise<SessionIssueDocument> {
     try {
-      return await this.cache.get(key, `tracker:${tracker.provider}:${tracker.id}`, async () => {
-        const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
-        const issue = await this.trackers.use(
-          tracker,
-          { repo_url, organization_id },
-          async (client): Promise<TrackerIssueDetail | null> => {
-            if (client.detail !== undefined) return client.detail(issueId, signal);
-            const plain = await client.get(issueId, signal);
-            return plain === null
-              ? null
-              : {
-                  ...plain,
-                  labels: [],
-                  assignees: [],
-                  author: null,
-                  createdAt: null,
-                  updatedAt: null,
-                  comments: [],
-                  commentCount: null,
-                };
-          },
-        );
+      return await this.cache.get(JSON.stringify(identity), host, async () => {
+        const issue = await read(AbortSignal.timeout(READ_TIMEOUT_MS));
         if (issue === null) throw new NotFoundException('The issue was not found in the tracker.');
         return SessionIssueDocumentSchema.parse({
           id: issue.id,
@@ -110,7 +197,7 @@ export class IssueDetailService {
           title: secrets.redact(issue.title),
           url: secrets.redact(issue.url),
           status: issue.status === null ? null : secrets.redact(issue.status),
-          provider: tracker.provider,
+          provider,
           body: documentText(issue.body),
           labels: issue.labels.slice(0, 50).map((label) => secrets.redact(label).slice(0, 100)),
           assignees: issue.assignees.slice(0, 20).map((name) => name.slice(0, 200)),

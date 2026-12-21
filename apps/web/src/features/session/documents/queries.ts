@@ -10,8 +10,14 @@ import { retryOnce } from '../panels/info/queries';
 
 /** Query keys of the center pane's documents. */
 export const documentKeys = {
-  pullRequest: (sessionId: string) => ['pull-request-document', sessionId] as const,
-  issue: (sessionId: string) => ['session-issue', sessionId] as const,
+  pullRequest: (sessionId: string, number?: number) =>
+    number === undefined
+      ? (['pull-request-document', sessionId] as const)
+      : (['pull-request-document', sessionId, number] as const),
+  issue: (sessionId: string, ref?: string) =>
+    ref === undefined
+      ? (['session-issue', sessionId] as const)
+      : (['session-issue', sessionId, ref] as const),
 };
 
 /**
@@ -19,15 +25,17 @@ export const documentKeys = {
  * files of the session's pull request, read live from the git host.
  *
  * @param sessionId - Session id.
+ * @param number - Another pull request in the session's repository.
  * @returns Query options; the data is the document.
  */
-export function pullRequestDocumentQuery(sessionId: string) {
+export function pullRequestDocumentQuery(sessionId: string, number?: number) {
+  const search = number === undefined ? '' : `?number=${String(number)}`;
   return queryOptions({
-    queryKey: documentKeys.pullRequest(sessionId),
+    queryKey: documentKeys.pullRequest(sessionId, number),
     queryFn: (): Promise<PullRequestDocument> =>
       apiJson(
         'GET',
-        `/api/sessions/${encodeURIComponent(sessionId)}/pull-request/document`,
+        `/api/sessions/${encodeURIComponent(sessionId)}/pull-request/document${search}`,
         PullRequestDocumentSchema,
       ),
     // The server caches the host read for 30 s: reading sooner gains nothing.
@@ -41,28 +49,34 @@ export function pullRequestDocumentQuery(sessionId: string) {
  *
  * @param sessionId - Session id.
  * @param enabled - False to skip the read.
+ * @param ref - The repository issue number or linked tracker issue key to read.
  * @returns Query options; the data is the issue, or null when the session
  *   has none (404).
  */
-export function sessionIssueQuery(sessionId: string, enabled = true) {
+export function sessionIssueQuery(sessionId: string, enabled = true, ref?: string) {
+  const search = ref === undefined ? '' : `?ref=${encodeURIComponent(ref)}`;
   return queryOptions({
-    queryKey: documentKeys.issue(sessionId),
+    queryKey: documentKeys.issue(sessionId, ref),
     queryFn: async (): Promise<SessionIssueDocument | null> => {
       try {
         return await apiJson(
           'GET',
-          `/api/sessions/${encodeURIComponent(sessionId)}/issue`,
+          `/api/sessions/${encodeURIComponent(sessionId)}/issue${search}`,
           SessionIssueDocumentSchema,
         );
       } catch (error) {
-        if (error instanceof ApiRequestError && error.status === 404 && isNoIssue(error)) {
+        if (
+          error instanceof ApiRequestError &&
+          error.status === 404 &&
+          (ref !== undefined || isNoIssue(error))
+        ) {
           return null;
         }
         throw error;
       }
     },
     enabled,
-    staleTime: 60_000,
+    staleTime: ref === undefined ? 60_000 : 30_000,
     retry: retryOnce,
   });
 }

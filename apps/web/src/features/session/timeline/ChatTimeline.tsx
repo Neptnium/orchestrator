@@ -7,7 +7,8 @@ import { MergeRequestCard } from '../merge/MergeRequestCard';
 import { useCallback, useMemo, useState } from 'react';
 import type { OpenWorkspaceFile } from '../panels/files/use-open-in-files';
 import { ChatFileLinks } from './file-links';
-import { ChatPullRequestProject } from './PullRequestLink';
+import { ChatRepositoryLinks } from './PullRequestLink';
+import { projectQuery } from '../../projects/queries';
 import { sessionQuery } from '../queries';
 import { formatDuration } from '../../../lib/format';
 import { useNow } from '../../../lib/use-now';
@@ -212,11 +213,18 @@ export function ChatTimeline({
   canDecideMergeRequests = false,
 }: ChatTimelineProps) {
   // Observe the session page's query without asking for the same session again.
-  const { data: projectId = null } = useQuery({
+  const { data: session } = useQuery({
     ...sessionQuery(sessionId),
     enabled: false,
-    select: (session) => session.projectId,
   });
+  const projectId = session?.projectId ?? null;
+  const project = useQuery({ ...projectQuery(projectId ?? ''), enabled: projectId !== null });
+  const repoUrl = session?.repoUrl ?? null;
+  const readableProjectId = project.isSuccess ? projectId : null;
+  const repositoryLinks = useMemo(
+    () => ({ sessionId, projectId: readableProjectId, repoUrl }),
+    [sessionId, readableProjectId, repoUrl],
+  );
   function sender(item: TimelineItem): PromptSender | undefined {
     if (item.kind !== 'user-message') return undefined;
     const owner = promptPeople?.owner;
@@ -240,6 +248,10 @@ export function ChatTimeline({
     });
   }, []);
   const folds = useMemo(() => turnFolds(timeline.items), [timeline.items]);
+  const fileLinks = useMemo(
+    () => (onOpenFile === null ? null : { sessionId, open: onOpenFile }),
+    [onOpenFile, sessionId],
+  );
 
   const cards: AnchoredCard[] = [
     ...resourceRequests.map((resource) => ({ afterSeq: resource.afterSeq, resource })),
@@ -247,8 +259,8 @@ export function ChatTimeline({
   ].sort((a, b) => a.afterSeq - b.afterSeq);
   const rows = insertResourceRequests(visibleRows(timeline.items, folds, openTurns), cards);
   return (
-    <ChatPullRequestProject value={projectId}>
-      <ChatFileLinks value={onOpenFile}>
+    <ChatRepositoryLinks value={repositoryLinks}>
+      <ChatFileLinks value={fileLinks}>
         {live !== undefined && <TimelineAnnouncements {...live} items={timeline.items} />}
         <ol className="m-0 flex list-none flex-col gap-3 p-0 mobile:gap-3.5">
           {rows.map((row, index) => {
@@ -320,6 +332,6 @@ export function ChatTimeline({
           )}
         </ol>
       </ChatFileLinks>
-    </ChatPullRequestProject>
+    </ChatRepositoryLinks>
   );
 }

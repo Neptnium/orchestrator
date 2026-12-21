@@ -5,13 +5,10 @@ import type {
   PullRequestState,
   ReviewState,
 } from '@app/protocol';
-import { useRef, useState } from 'react';
 import { formatRelativeTime } from '../lib/format';
-import { useIsMobile } from '../shell/use-is-mobile';
 import { cx } from './cx';
-import { HoverCard } from './HoverCard';
 import { Icon } from './Icon';
-import { Popover } from './Popover';
+import { RepositoryDocumentChip } from './RepositoryDocumentChip';
 import { StatusDot } from './StatusDot';
 import { type StatusTone, TONE_TEXT_CLASS } from './tone';
 
@@ -36,16 +33,11 @@ const REVIEWS: Record<ReviewState, string> = {
   changes_requested: 'Changes requested',
 };
 
-const CHIP =
-  'hov inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-chip border-0 bg-surface-2 px-1.5 py-px align-baseline text-secondary text-ink no-underline';
-
-function RequestCard({
-  href,
+function RequestSummary({
   repo,
   number,
   preview,
 }: {
-  href: string;
   repo: string;
   number: string;
   preview: PullRequestPreview | null;
@@ -53,7 +45,7 @@ function RequestCard({
   const state = preview === null ? null : STATES[preview.state];
   const checks = preview?.checks;
   return (
-    <div className="flex min-w-0 flex-col gap-2 text-secondary text-ink-2">
+    <>
       <div>
         <div className="flex items-start gap-2">
           <p className="m-0 flex-1 text-ui font-semibold text-ink [overflow-wrap:anywhere]">
@@ -114,15 +106,7 @@ function RequestCard({
           </dd>
         </dl>
       )}
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="self-start text-code-ink underline underline-offset-2"
-      >
-        Open pull request <Icon name="external" size={12} className="inline" />
-      </a>
-    </div>
+    </>
   );
 }
 
@@ -135,14 +119,13 @@ export function PullRequestChip({
   href,
   link,
   preview = null,
+  onOpen,
 }: {
   href: string;
   link: PullRequestLink;
   preview?: PullRequestPreview | null;
+  onOpen?: () => void;
 }) {
-  const mobile = useIsMobile();
-  const anchor = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
   const number = `#${link.number}`;
   const repo = `${link.repository.owner}/${link.repository.name}`;
   const state = preview === null ? null : STATES[preview.state];
@@ -150,10 +133,17 @@ export function PullRequestChip({
     preview?.checks == null || preview.checks.state === 'none'
       ? null
       : CHECKS[preview.checks.state];
-  const card = <RequestCard href={href} repo={repo} number={number} preview={preview} />;
   const label = `${number} ${preview?.title || repo}${state === null ? '' : `, ${state.label}`}${ci === null ? '' : `, ${ci.label}`}`;
-  const content = (
-    <>
+  return (
+    <RepositoryDocumentChip
+      href={href}
+      label={label}
+      previewLabel={`Pull request ${number}`}
+      externalLabel="Open pull request"
+      hostLabel={link.provider === 'gitlab' ? 'GitLab' : 'GitHub'}
+      summary={<RequestSummary repo={repo} number={number} preview={preview} />}
+      onOpen={onOpen}
+    >
       <Icon
         name="pull-request"
         size={13}
@@ -162,53 +152,6 @@ export function PullRequestChip({
       <span className="num shrink-0">{number}</span>
       <span className="clip">{preview?.title || repo}</span>
       {ci !== null && <StatusDot tone={ci.tone} size={7} />}
-    </>
-  );
-
-  if (mobile) {
-    return (
-      <>
-        <button
-          type="button"
-          ref={anchor}
-          aria-label={label}
-          aria-expanded={open}
-          aria-haspopup="dialog"
-          className={CHIP}
-          onClick={() => {
-            setOpen(!open);
-          }}
-        >
-          {content}
-        </button>
-        <Popover
-          open={open}
-          anchorRef={anchor}
-          label={`Pull request ${number}`}
-          className="w-[300px] px-4 py-3.5"
-          onClose={() => {
-            setOpen(false);
-          }}
-        >
-          {card}
-        </Popover>
-      </>
-    );
-  }
-  return (
-    <HoverCard content={card}>
-      {(trigger) => (
-        <a
-          {...trigger}
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={label}
-          className={CHIP}
-        >
-          {content}
-        </a>
-      )}
-    </HoverCard>
+    </RepositoryDocumentChip>
   );
 }

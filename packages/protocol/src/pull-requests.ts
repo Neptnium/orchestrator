@@ -563,6 +563,34 @@ export interface PullRequestLink {
 }
 
 /**
+ * Compares a repository web link with the session's configured repository.
+ * @param link - Parsed document link identity.
+ * @param repoUrl - Session repository URL.
+ * @returns Whether both links refer to the same host and repository.
+ */
+export function repositoryDocumentMatches(
+  link: Pick<PullRequestLink, 'provider' | 'origin' | 'repository'>,
+  repoUrl: string,
+): boolean {
+  const url = URL.parse(repoUrl);
+  if (url === null || url.origin !== link.origin) return false;
+  const repository = sourceControlRepositoryOf(link.provider, url.host, repoUrl);
+  return (
+    repository !== null &&
+    repository.owner.toLowerCase() === link.repository.owner.toLowerCase() &&
+    repository.name.toLowerCase() === link.repository.name.toLowerCase()
+  );
+}
+
+/** Requested PR number, omitted to read the session's own pull request. */
+export const PullRequestDocumentNumberSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .transform(Number)
+  .pipe(z.int().positive())
+  .optional();
+
+/**
  * Parses the web page of a pull or merge request, including self-hosted providers.
  * The page still has to match a readable project's repository before lookup.
  * @param href - A link from chat.
@@ -873,6 +901,8 @@ export const PullRequestDocumentSchema = z.object({
   filesTruncated: z.boolean(),
   /** When the server read it from the host. */
   readAt: TimestampSchema,
+  /** Live summary for a repository PR that is not tracked by the session. */
+  detail: PullRequestDetailSchema.optional(),
 });
 
 /** Description and changed files of a session's pull request. */

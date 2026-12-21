@@ -1,14 +1,27 @@
 import {
   PullRequestDocumentSchema,
   SessionIssueDocumentSchema,
+  type SessionDetail,
   type PullRequestDocument,
   type SessionIssueDocument,
 } from '@app/protocol';
 import { FIXTURE_NOW, fixtureTime } from '../../shared/ids.ts';
-import { workerBySlug } from '../../shared/sessions.ts';
+import { sessionDetail, workerBySlug } from '../../shared/sessions.ts';
 
 /** The session started from an issue: the christmas-bauble worker. */
 export const ISSUE_SESSION_SLUG = 'christmas-bauble';
+
+/** GitHub repository in the owner’s adjacent PR and issue link example. */
+export const BEAM_VOICE_REPO = 'https://github.com/Beam-Voice/BeamVoice-Server';
+
+/**
+ * Session snapshot for the BeamVoice link-preview example.
+ * @returns The same repository and replay boundary for REST and SSE.
+ */
+export function beamVoiceSessionDetail(): SessionDetail {
+  const worker = workerBySlug(ISSUE_SESSION_SLUG);
+  return { ...sessionDetail(worker), repoUrl: BEAM_VOICE_REPO, lastSeq: 2 };
+}
 
 /** Its issue, as `GET /api/sessions/:id/issue` answers. */
 export const sampleIssue: SessionIssueDocument = SessionIssueDocumentSchema.parse({
