@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EgressRuleTextSchema } from './egress.js';
+import { type EgressRule, isIpAddress, normalizeEgressHost } from './egress.js';
 import { SandboxComputeLimitsSchema } from './resource-requests.js';
 import { SandboxIdleMinutesSchema } from './sandbox-idle.js';
 import { SandboxRegistrySchema } from './sandbox-image.js';
@@ -79,13 +79,35 @@ const UpstreamBaseUrlSchema = z.string().refine((value) => {
 }, 'Expected an http(s) URL without credentials, query, fragment or trailing slash');
 
 /**
+ * An egress rule as `parseEgressRule` returns it: a normalized host, whether
+ * the rule covers its subdomains, and its port (null for the default ports).
+ *
+ * @remarks
+ * Stored as data, not as text: normalizing a host can make it longer than
+ * what was written (IDNA), so the text of a parsed rule may exceed the
+ * length the rule parser accepts, while the rule itself is valid.
+ */
+export const InstallationEgressRuleSchema: z.ZodType<EgressRule> = z
+  .strictObject({
+    host: z.string().min(1).max(253),
+    wildcard: z.boolean(),
+    port: z.int().min(1).max(65_535).nullable(),
+  })
+  .refine(
+    ({ host, wildcard }) =>
+      normalizeEgressHost(host) === host &&
+      (!wildcard || (!isIpAddress(host) && host.includes('.'))),
+    'Expected a normalized host; a wildcard needs a name of two labels or more',
+  );
+
+/**
  * Hosts sandboxes may reach in restricted egress mode: the built-in list
- * (package registries, the git hosts, the model APIs) and the hosts an
- * administrator adds, each written as an egress rule.
+ * (package registries, the git hosts, the model APIs) and the rules an
+ * administrator adds.
  */
 export const InstallationAllowedHostsSchema = z.strictObject({
   builtIn: z.boolean(),
-  hosts: z.array(EgressRuleTextSchema),
+  rules: z.array(InstallationEgressRuleSchema),
 });
 
 /** The installation's allowed hosts, see {@link InstallationAllowedHostsSchema}. */
@@ -188,7 +210,7 @@ export const INSTALLATION_SETTINGS = {
   'network.allowedHosts': define({
     area: 'network',
     schema: InstallationAllowedHostsSchema,
-    defaultValue: { builtIn: true, hosts: [] },
+    defaultValue: { builtIn: true, rules: [] },
     legacyVariable: 'ORCH_EGRESS_ALLOWLIST',
     page: 'Network › Allowed hosts',
     summary: 'Hosts sandboxes may reach in restricted egress mode.',

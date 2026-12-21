@@ -150,7 +150,10 @@ describe('start-up', () => {
         'signIn.sessionHours': 12,
         'sandboxes.defaultCpus': 4,
         'sandboxes.resourceMax': { cpus: 8, memoryBytes: 17_179_869_184 },
-        'network.allowedHosts': { builtIn: true, hosts: ['pkgs.example.com:8443'] },
+        'network.allowedHosts': {
+          builtIn: true,
+          rules: [{ host: 'pkgs.example.com', wildcard: false, port: 8443 }],
+        },
         'data.auditRetentionDays': 90,
       });
       // Only what differs from a default has a row, and the environment still decides it.
@@ -428,6 +431,23 @@ describe('an area that has moved', () => {
     expect(await importAudits()).toHaveLength(1);
   });
 
+  it('keeps a reset value through a rollback to a build that reads the configuration', async () => {
+    const operator = config({ ORCH_SESSION_TTL_HOURS: '12' });
+    await importEnvironmentSettings(db, operator, served);
+    await resetInstallationSetting(db, 'signIn.sessionHours');
+    // The rollback: same migrations, the area is read from the configuration.
+    const rollback = await importEnvironmentSettings(db, operator, { served: new Set() });
+    expect(rollback).toMatchObject({ mirrored: [], imported: [], cleared: [] });
+    // Nothing of the moved area is written; the harness's sandbox limit, in
+    // an area that has not moved, keeps its copy.
+    expect(Object.keys(await rows())).toEqual(['sandboxes.maxRunning']);
+    // Moving forward again does not import the variable a second time.
+    const forward = await importEnvironmentSettings(db, operator, served);
+    expect(forward).toMatchObject({ imported: [], ignored: ['signIn.sessionHours'] });
+    expect((await readInstallationSettings(db)).values['signIn.sessionHours']).toBe(720);
+    expect(await importAudits()).toHaveLength(1);
+  });
+
   it('records the move in its own table, apart from the settings', async () => {
     await importEnvironmentSettings(db, config(), served);
     expect(
@@ -454,11 +474,11 @@ describe('the store', () => {
     await writeInstallationSetting(
       db,
       'network.allowedHosts',
-      { builtIn: false, hosts: [] },
+      { builtIn: false, rules: [] },
       admin.id,
     );
     const snapshot = await readInstallationSettings(db);
-    expect(snapshot.values['network.allowedHosts']).toEqual({ builtIn: false, hosts: [] });
+    expect(snapshot.values['network.allowedHosts']).toEqual({ builtIn: false, rules: [] });
     expect(snapshot.stored.get('network.allowedHosts')).toMatchObject({
       source: 'user',
       updatedBy: admin.id,

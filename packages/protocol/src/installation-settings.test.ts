@@ -56,7 +56,7 @@ describe('installation settings', () => {
       'sandboxes.isolation': 'standard',
       'sandboxes.imageRegistries': [],
       'sandboxes.dockerfileBuilds': false,
-      'network.allowedHosts': { builtIn: true, hosts: [] },
+      'network.allowedHosts': { builtIn: true, rules: [] },
       'data.sessionHistoryBytes': 64 * 1024 ** 2,
       'data.sessionFileBytes': 512 * 1024 ** 2,
       'data.fileStoreBytes': 8 * 1024 ** 3,
@@ -74,9 +74,13 @@ describe('installation settings', () => {
   it('returns defaults a caller can change without changing the registry', () => {
     const settings = defaultInstallationSettings();
     settings['sandboxes.imageRegistries'].push('registry.example.com');
-    settings['network.allowedHosts'].hosts.push('pkgs.example.com');
+    settings['network.allowedHosts'].rules.push({
+      host: 'pkgs.example.com',
+      wildcard: false,
+      port: null,
+    });
     expect(defaultInstallationSettings()['sandboxes.imageRegistries']).toEqual([]);
-    expect(INSTALLATION_SETTINGS['network.allowedHosts'].defaultValue.hosts).toEqual([]);
+    expect(INSTALLATION_SETTINGS['network.allowedHosts'].defaultValue.rules).toEqual([]);
   });
 
   it('accepts what the environment variables accepted', () => {
@@ -91,10 +95,23 @@ describe('installation settings', () => {
     expect(accepts('sandboxes.resourceMax', { cpus: 8 })).toBe(false);
     expect(accepts('sandboxes.isolation', 'hardened')).toBe(true);
     expect(accepts('sandboxes.imageRegistries', ['registry.example.com', 'docker.io'])).toBe(true);
-    expect(accepts('network.allowedHosts', { builtIn: false, hosts: ['*.example.com:8443'] })).toBe(
-      true,
-    );
-    expect(accepts('network.allowedHosts', { builtIn: true, hosts: ['not a host'] })).toBe(false);
+    const hosts = (rule: unknown) =>
+      accepts('network.allowedHosts', { builtIn: false, rules: [rule] });
+    expect(hosts({ host: 'example.com', wildcard: true, port: 8443 })).toBe(true);
+    expect(hosts({ host: '2001:db8::1', wildcard: false, port: null })).toBe(true);
+    expect(
+      hosts({
+        host: `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(47)}.xn--bcher-kva`,
+        wildcard: true,
+        port: 65_535,
+      }),
+    ).toBe(true);
+    expect(hosts({ host: 'Example.COM', wildcard: false, port: null })).toBe(false);
+    expect(hosts({ host: 'not a host', wildcard: false, port: null })).toBe(false);
+    expect(hosts({ host: '10.0.0.5', wildcard: true, port: null })).toBe(false);
+    expect(hosts({ host: 'com', wildcard: true, port: null })).toBe(false);
+    expect(hosts({ host: 'example.com', wildcard: false, port: 0 })).toBe(false);
+    expect(hosts('example.com')).toBe(false);
     expect(accepts('data.auditRetentionDays', 36_501)).toBe(false);
     expect(accepts('agents.anthropicBaseUrl', 'https://gateway.example.com/anthropic')).toBe(true);
     expect(accepts('agents.anthropicBaseUrl', 'https://user:secret@example.com')).toBe(false);

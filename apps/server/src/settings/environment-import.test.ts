@@ -129,11 +129,19 @@ describe('planEnvironmentImport', () => {
       });
     });
 
-    it('still takes a copy made while the area was read from the configuration again', () => {
-      const rows = { 'sandboxes.defaultCpus': { value: 4, source: 'environment' as const } };
-      expect(plan({ 'sandboxes.defaultCpus': 4 }, rows, served, served).writes).toEqual([
-        { key: 'sandboxes.defaultCpus', value: 4, source: 'imported' },
-      ]);
+    it('writes nothing for a moved area when a build that reads the configuration starts', () => {
+      // A rollback: the area is marked, this build does not read the store.
+      // Copying the variable again would bring it back at the next move.
+      expect(plan({ 'sandboxes.defaultCpus': 4 }, {}, [], ['sandboxes'])).toEqual(NOTHING);
+      const reset = { 'sandboxes.maxRunning': { value: 9, source: 'user' as const } };
+      expect(plan({ 'sandboxes.defaultCpus': 4 }, reset, [], ['sandboxes'])).toEqual(NOTHING);
+      // Whatever row a moved area holds is the store's: never removed either.
+      const stale = { 'sandboxes.defaultCpus': { value: 4, source: 'environment' as const } };
+      expect(plan({}, stale, [], ['sandboxes'])).toEqual(NOTHING);
+      expect(plan({ 'sandboxes.defaultCpus': 6 }, stale, ['sandboxes'], ['sandboxes'])).toEqual({
+        ...NOTHING,
+        ignored: ['sandboxes.defaultCpus'],
+      });
     });
 
     it('ignores a variable that says otherwise than the stored value, and reports it', () => {

@@ -5,13 +5,11 @@ import {
   INSTALLATION_SETTINGS,
   defaultInstallationSettings,
   installationSettingDefinition,
-  parseEgressRule,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../config/config.js';
 import { parseEgressAllowlist } from '../../egress/egress-allowlist.js';
 import { INSTALLATION_SETTINGS_AREAS, areasServedFromStore, environmentSettings } from './index.js';
-import { egressRuleText } from './network.js';
 
 const BASE = { ORCH_DATABASE_URL: 'postgres://unused', NODE_ENV: 'production' };
 
@@ -39,7 +37,7 @@ const SAMPLES: { [Key in InstallationSettingKey]: [string, InstallationSettings[
   'sandboxes.dockerfileBuilds': ['true', true],
   'network.allowedHosts': [
     'default, pkgs.example.com:8443',
-    { builtIn: true, hosts: ['pkgs.example.com:8443'] },
+    { builtIn: true, rules: [{ host: 'pkgs.example.com', wildcard: false, port: 8443 }] },
   ],
   'data.sessionHistoryBytes': ['1048576', 1_048_576],
   'data.sessionFileBytes': ['2097152', 2_097_152],
@@ -92,7 +90,19 @@ describe('values the configuration accepts', () => {
   it('are accepted for a long list of allowed hosts', () => {
     const hosts = Array.from({ length: 1001 }, (_, index) => `h${String(index)}.example.com`);
     const env = { ORCH_EGRESS_ALLOWLIST: hosts.join(',') };
-    expect(settings(env)['network.allowedHosts'].hosts).toHaveLength(1001);
+    expect(settings(env)['network.allowedHosts'].rules).toHaveLength(1001);
+    expect(accepted(env, 'network.allowedHosts')).toBe(true);
+  });
+
+  it('are accepted for a rule that grows when its host is normalized', () => {
+    // 260 characters as written, the parser's limit; IDNA turns `bücher`
+    // into `xn--bcher-kva`, so the rule's canonical text has 261.
+    const labels = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(47), 'bücher'];
+    const env = { ORCH_EGRESS_ALLOWLIST: `default,*.${labels.join('.')}:65535` };
+    expect(loadConfig({ ...BASE, ...env }).egress.allowlist.at(-1)).toMatchObject({
+      wildcard: true,
+      port: 65_535,
+    });
     expect(accepted(env, 'network.allowedHosts')).toBe(true);
   });
 
@@ -133,22 +143,24 @@ describe('values the configuration accepts', () => {
 describe('allowed hosts from ORCH_EGRESS_ALLOWLIST', () => {
   const allowedHosts = (text: string) =>
     settings({ ORCH_EGRESS_ALLOWLIST: text })['network.allowedHosts'];
-  const rules = (value: InstallationSettings['network.allowedHosts']) =>
-    parseEgressAllowlist([...(value.builtIn ? ['default'] : []), ...value.hosts].join(','))
-      .map(egressRuleText)
-      .sort();
+  const rule = (host: string, wildcard = false, port: number | null = null) => ({
+    host,
+    wildcard,
+    port,
+  });
+  const sorted = (rules: readonly unknown[]) => rules.map((entry) => JSON.stringify(entry)).sort();
 
-  it('keeps the built-in list apart from the added hosts', () => {
+  it('keeps the built-in list apart from the added rules', () => {
     expect(allowedHosts('pkgs.example.com default *.corp.example.com')).toEqual({
       builtIn: true,
-      hosts: ['pkgs.example.com', '*.corp.example.com'],
+      rules: [rule('pkgs.example.com'), rule('corp.example.com', true)],
     });
   });
 
-  it('lists every host when the built-in list is not included', () => {
+  it('lists every rule when the built-in list is not included', () => {
     expect(allowedHosts('pkgs.example.com, registry.npmjs.org')).toEqual({
       builtIn: false,
-      hosts: ['pkgs.example.com', 'registry.npmjs.org'],
+      rules: [rule('pkgs.example.com'), rule('registry.npmjs.org')],
     });
   });
 
@@ -158,22 +170,10 @@ describe('allowed hosts from ORCH_EGRESS_ALLOWLIST', () => {
     'registry.npmjs.org,*.githubusercontent.com',
   ])('allows exactly the hosts the configuration allows for %s', (text) => {
     const config = loadConfig({ ...BASE, ORCH_EGRESS_ALLOWLIST: text });
-    expect(rules(environmentSettings(config)['network.allowedHosts'])).toEqual(
-      config.egress.allowlist.map(egressRuleText).sort(),
+    const { builtIn, rules } = environmentSettings(config)['network.allowedHosts'];
+    expect(sorted([...(builtIn ? parseEgressAllowlist(undefined) : []), ...rules])).toEqual(
+      sorted(config.egress.allowlist),
     );
-  });
-
-  it('writes a rule the way it is parsed', () => {
-    for (const text of [
-      'pkgs.example.com',
-      '*.example.com:8443',
-      '[2001:db8::1]:443',
-      '2001:db8::2',
-    ]) {
-      const rule = parseEgressRule(text);
-      expect(rule).not.toBeNull();
-      if (rule !== null) expect(parseEgressRule(egressRuleText(rule))).toEqual(rule);
-    }
   });
 });
 

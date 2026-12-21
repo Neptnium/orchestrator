@@ -44,10 +44,11 @@ export interface EnvironmentImportPlan {
  * Decides what the import does for each setting.
  *
  * @remarks
- * A setting is settled once it was saved in the app (`user`) or imported for
- * good (`imported`): its row is never touched again, and a variable that
- * says otherwise is ignored once the setting's area is read from the store.
- * Until then:
+ * A setting is settled once it was saved in the app (`user`), imported for
+ * good (`imported`), or once its area is marked as imported: the store
+ * decides it, nothing is written or removed for it any more, and a variable
+ * that says otherwise is ignored (and reported by a build that reads the
+ * store). Until then:
  *
  * - while the area's readers still read the configuration, the store
  *   mirrors the environment: a value that differs from the default is
@@ -57,8 +58,10 @@ export interface EnvironmentImportPlan {
  *   with the source `imported`, and the area is marked as imported. The mark
  *   is what ends the import: a setting that moved at its default, or whose
  *   imported value was reset in the app, has no row, and a variable set (or
- *   still set) afterwards must not come back. Only a copy made while the
- *   area was read from the configuration again is still taken.
+ *   still set) afterwards must not come back. The mark holds for every
+ *   build: one that still reads the configuration (a rollback, the older
+ *   servers of a rolling update) neither copies nor removes anything in a
+ *   marked area, or the next start of a newer build would import again.
  *
  * A value equal to the default is never stored. Compose passes every
  * variable with its default, so this is also what tells "set by the
@@ -84,23 +87,22 @@ export function planEnvironmentImport(input: {
     const definition = installationSettingDefinition(key);
     const served = input.served.has(definition.area);
     const row = input.stored.get(key);
+    const settled =
+      input.imported.has(definition.area) || (row !== undefined && row.source !== 'environment');
     const parsed = definition.schema.safeParse(input.environment[key]);
     if (!parsed.success) {
-      plan.invalid.push(key);
+      if (!settled) plan.invalid.push(key);
       continue;
     }
     const value: unknown = parsed.data;
     const isDefault = sameSettingValue(value, definition.defaultValue);
-    if (row !== undefined && row.source !== 'environment') {
-      if (served && !isDefault && !sameSettingValue(value, row.value)) plan.ignored.push(key);
+    if (settled) {
+      const inEffect = row === undefined ? definition.defaultValue : row.value;
+      if (served && !isDefault && !sameSettingValue(value, inEffect)) plan.ignored.push(key);
       continue;
     }
     if (isDefault) {
       if (row !== undefined) plan.deletes.push(key);
-      continue;
-    }
-    if (row === undefined && served && input.imported.has(definition.area)) {
-      plan.ignored.push(key);
       continue;
     }
     const source: InstallationSettingSource = served ? 'imported' : 'environment';

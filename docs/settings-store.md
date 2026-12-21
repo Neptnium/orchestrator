@@ -27,9 +27,11 @@ Two values differ in shape from their variable:
 
 - `sandboxes.resourceMax` is `null` when the largest sandbox is the starting
   size, which is what an unset `ORCH_SANDBOX_RESOURCE_MAX` means.
-- `network.allowedHosts` is `{ builtIn, hosts }`: whether the built-in list is
-  included (the word `default` of `ORCH_EGRESS_ALLOWLIST`), and the hosts
-  added to it.
+- `network.allowedHosts` is `{ builtIn, rules }`: whether the built-in list is
+  included (the word `default` of `ORCH_EGRESS_ALLOWLIST`), and the rules
+  added to it. A rule is stored as data (`host`, `wildcard`, `port`), as
+  `parseEgressRule` returns it, not as text: a normalized host can be longer
+  than what was written.
 
 ## The table
 
@@ -80,6 +82,11 @@ compares the value the environment gives with the stored row:
    a row: a setting that moved at its default, or whose imported value was
    reset in the app, keeps its default. If a variable is still set to another
    value than the one in effect, each start logs a warning that names it.
+5. The mark holds for every build. A server that still reads the
+   configuration for a marked area (a rollback, the older servers of a
+   rolling update) writes nothing for it: it runs with its environment, and
+   the store keeps what the administrators decided for the next start of a
+   newer build.
 
 A value equal to the default is never stored. Compose passes every variable
 with its default, so comparing with the default is also what tells a value
