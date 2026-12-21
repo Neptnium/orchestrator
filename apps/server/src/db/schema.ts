@@ -86,6 +86,7 @@ import type {
   ProjectMemoryReceiptsTable,
   ProjectMemorySettingsTable,
 } from '../memory/memory-tables.js';
+import type { InstallationSettingsTable } from '../settings/installation-settings-store.js';
 import type {
   OrchestratorRequestsTable,
   OrchestratorWorkerCursorsTable,
@@ -1510,6 +1511,7 @@ export interface Database extends NotificationTables {
   users: UsersTable;
   organizations: OrganizationsTable;
   instance_policy_defaults: { singleton: Generated<boolean>; policy: Generated<unknown> };
+  installation_settings: InstallationSettingsTable;
   organization_members: OrganizationMembersTable;
   teams: TeamsTable;
   team_members: TeamMembersTable;

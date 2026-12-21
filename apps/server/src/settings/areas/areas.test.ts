@@ -1,0 +1,148 @@
+import {
+  type InstallationSettingKey,
+  type InstallationSettings,
+  INSTALLATION_SETTING_KEYS,
+  INSTALLATION_SETTINGS,
+  defaultInstallationSettings,
+  installationSettingDefinition,
+  parseEgressRule,
+} from '@app/protocol';
+import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../../config/config.js';
+import { parseEgressAllowlist } from '../../egress/egress-allowlist.js';
+import { INSTALLATION_SETTINGS_AREAS, areasServedFromStore, environmentSettings } from './index.js';
+import { egressRuleText } from './network.js';
+
+const BASE = { ORCH_DATABASE_URL: 'postgres://unused', NODE_ENV: 'production' };
+
+function settings(env: Record<string, string> = {}): InstallationSettings {
+  return environmentSettings(loadConfig({ ...BASE, ...env }));
+}
+
+/** One value per variable that is not its default, and the setting value it must give. */
+const SAMPLES: { [Key in InstallationSettingKey]: [string, InstallationSettings[Key]] } = {
+  'signIn.sessionHours': ['12', 12],
+  'sandboxes.defaultCpus': ['4', 4],
+  'sandboxes.defaultMemoryBytes': ['4096', 4096 * 1024 ** 2],
+  'sandboxes.resourceMax': [
+    '{"cpus":8,"memoryBytes":17179869184}',
+    { cpus: 8, memoryBytes: 17_179_869_184 },
+  ],
+  'sandboxes.pidsLimit': ['1024', 1024],
+  'sandboxes.maxRunning': ['12', 12],
+  'sandboxes.idleStopMinutes': ['30', 30],
+  'sandboxes.isolation': ['hardened', 'hardened'],
+  'sandboxes.imageRegistries': [
+    'registry.example.com, docker.io',
+    ['docker.io', 'registry.example.com'],
+  ],
+  'sandboxes.dockerfileBuilds': ['true', true],
+  'network.allowedHosts': [
+    'default, pkgs.example.com:8443',
+    { builtIn: true, hosts: ['pkgs.example.com:8443'] },
+  ],
+  'data.sessionHistoryBytes': ['1048576', 1_048_576],
+  'data.sessionFileBytes': ['2097152', 2_097_152],
+  'data.fileStoreBytes': ['3145728', 3_145_728],
+  'data.attachmentBytesPerUser': ['4194304', 4_194_304],
+  'data.attachmentRetentionHours': ['48', 48],
+  'data.auditRetentionDays': ['90', 90],
+  'data.usageRetentionDays': ['30', 30],
+  'agents.gatewayOnly': ['true', true],
+  'agents.anthropicBaseUrl': [
+    'https://gateway.example.com/anthropic/',
+    'https://gateway.example.com/anthropic',
+  ],
+  'agents.openaiBaseUrl': [
+    'https://gateway.example.com/openai',
+    'https://gateway.example.com/openai',
+  ],
+};
+
+describe('settings the environment gives', () => {
+  it('are the registry defaults when no variable is set', () => {
+    expect(settings()).toEqual(defaultInstallationSettings());
+  });
+
+  it.each(INSTALLATION_SETTING_KEYS)('reads %s from its variable and nothing else', (key) => {
+    const { legacyVariable, schema } = installationSettingDefinition(key);
+    const [text, expected] = SAMPLES[key];
+    const result = settings({ [legacyVariable]: text });
+    expect(result).toEqual({ ...defaultInstallationSettings(), [key]: expected });
+    expect(schema.safeParse(result[key]).success).toBe(true);
+  });
+
+  it('gives null for a ceiling equal to the starting size', () => {
+    const env = { ORCH_SANDBOX_CPUS: '4', ORCH_SANDBOX_MEMORY_MB: '4096' };
+    expect(settings(env)['sandboxes.resourceMax']).toBeNull();
+    expect(
+      settings({ ...env, ORCH_SANDBOX_RESOURCE_MAX: '{"cpus":4,"memoryBytes":4294967296}' })[
+        'sandboxes.resourceMax'
+      ],
+    ).toBeNull();
+  });
+});
+
+describe('allowed hosts from ORCH_EGRESS_ALLOWLIST', () => {
+  const allowedHosts = (text: string) =>
+    settings({ ORCH_EGRESS_ALLOWLIST: text })['network.allowedHosts'];
+  const rules = (value: InstallationSettings['network.allowedHosts']) =>
+    parseEgressAllowlist([...(value.builtIn ? ['default'] : []), ...value.hosts].join(','))
+      .map(egressRuleText)
+      .sort();
+
+  it('keeps the built-in list apart from the added hosts', () => {
+    expect(allowedHosts('pkgs.example.com default *.corp.example.com')).toEqual({
+      builtIn: true,
+      hosts: ['pkgs.example.com', '*.corp.example.com'],
+    });
+  });
+
+  it('lists every host when the built-in list is not included', () => {
+    expect(allowedHosts('pkgs.example.com, registry.npmjs.org')).toEqual({
+      builtIn: false,
+      hosts: ['pkgs.example.com', 'registry.npmjs.org'],
+    });
+  });
+
+  it.each([
+    'default',
+    'default,pkgs.example.com:8443,[2001:db8::1]:443,2001:db8::2,10.0.0.5',
+    'registry.npmjs.org,*.githubusercontent.com',
+  ])('allows exactly the hosts the configuration allows for %s', (text) => {
+    const config = loadConfig({ ...BASE, ORCH_EGRESS_ALLOWLIST: text });
+    expect(rules(environmentSettings(config)['network.allowedHosts'])).toEqual(
+      config.egress.allowlist.map(egressRuleText).sort(),
+    );
+  });
+
+  it('writes a rule the way it is parsed', () => {
+    for (const text of [
+      'pkgs.example.com',
+      '*.example.com:8443',
+      '[2001:db8::1]:443',
+      '2001:db8::2',
+    ]) {
+      const rule = parseEgressRule(text);
+      expect(rule).not.toBeNull();
+      if (rule !== null) expect(parseEgressRule(egressRuleText(rule))).toEqual(rule);
+    }
+  });
+});
+
+describe('areas', () => {
+  it('cover every setting exactly once', () => {
+    const config = loadConfig(BASE);
+    const keys = Object.values(INSTALLATION_SETTINGS_AREAS).flatMap((area) =>
+      Object.keys(area.fromConfig(config)).map((key) => {
+        expect(INSTALLATION_SETTINGS[key as InstallationSettingKey].area).toBe(area.area);
+        return key;
+      }),
+    );
+    expect(keys.sort()).toEqual([...INSTALLATION_SETTING_KEYS].sort());
+  });
+
+  it('are all still read from the configuration: nothing reads the store yet', () => {
+    expect(areasServedFromStore()).toEqual(new Set());
+  });
+});

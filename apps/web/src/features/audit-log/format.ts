@@ -183,6 +183,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'context.update': 'Context document edited',
   'context.restore': 'Context document version restored',
   'context.delete': 'Context document deleted',
+  'settings.environment_import': 'Settings imported from the environment',
+  'settings.update': 'Installation setting changed',
 };
 
 /** The actions by group, as the action filter lists them. */

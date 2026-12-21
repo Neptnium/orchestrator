@@ -8168,6 +8168,8 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `attachment.delete`                     | user               | attachment                  |                                                                                                                                                              |
 | `audit.export`                          | user               | audit_log                   | `format` and the filters                                                                                                                                     |
 | `audit.prune`                           | system             | audit_log                   | `deleted`, `retentionDays`, `newestDeleted`                                                                                                                  |
+| `settings.environment_import`           | system             | instance                    | `settings` (keys), `variables` (the environment variables they were taken from); never a value                                                               |
+| `settings.update`                       | user               | instance                    | recorded by the route that saves an installation setting                                                                                                     |
 
 ### Merge train route coverage
 

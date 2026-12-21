@@ -63,6 +63,27 @@ replacing the next one. Once a new migration commits, a previously serving old
 replica can keep running, but a fresh process of that version will refuse to
 start. Plan enough capacity to finish the rollout on the new version.
 
+## Settings copied from the environment
+
+Sandbox sizes, limits, retention periods and similar behaviour are moving
+from the server's environment to settings stored in Postgres, one area at a
+time (see [Installation settings](settings-store.md)). Nothing changes for an
+operator at this step: the server still runs with the values of its
+environment.
+
+At each start the server copies the variables that differ from their default
+to the table `installation_settings`, and keeps the copy in step with the
+environment. Keep your `.env` as it is. When a later version starts reading
+an area from the table, it imports these values once, logs a warning that
+names the variables it took and the settings page that now holds them, and
+records an audit event. From then on those variables are ignored and can be
+removed.
+
+If the copy fails, the server logs
+`settings could not be imported from the environment` and starts anyway; the
+next start tries again. With several servers, give each the same environment,
+as before.
+
 ## Upgrading to one organization per deployment
 
 Schedule a maintenance window, stop all old server replicas, and take a

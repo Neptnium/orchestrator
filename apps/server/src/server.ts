@@ -40,6 +40,7 @@ import { DataRetentionWorker } from './data-lifecycle/data-retention.js';
 import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { SessionHandoffService } from './sessions/session-handoff.service.js';
+import { runEnvironmentImport } from './settings/environment-import.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { ChatDeliveryService } from './notifications/chat-delivery.service.js';
@@ -100,8 +101,9 @@ export interface RunningServer {
  * Creates, migrates and starts the server.
  *
  * @remarks
- * Start order: database migrations, this server's registration (several
- * servers can share the database), admin seed (or first-run setup token),
+ * Start order: database migrations, settings copied from the environment
+ * (`runEnvironmentImport`), this server's registration (several servers
+ * can share the database), admin seed (or first-run setup token),
  * environment values (re-sealed, registered for redaction), background
  * jobs, sandbox monitor, metrics listener, HTTP listener, runner WebSocket.
  * Shared by `main.ts` and the integration tests (which pass a test sandbox
@@ -233,6 +235,8 @@ export async function startServer(
     await db.destroy().catch(() => undefined);
     throw error;
   }
+  // Never stops the start: a failed import is logged and tried again next time.
+  await runEnvironmentImport(db, config, logger.child('settings'));
   const servers = app.get(ServerInstances);
   await servers.register();
   await app.get(AuthService).seedAdmin();
