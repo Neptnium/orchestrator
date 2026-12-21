@@ -19,239 +19,245 @@ import { meQuery } from '../auth/queries';
 import { actionReason, organizationActor, useOrganizationAccess } from '../organizations/access';
 import { ACCOUNT_SETTINGS_PATH } from './paths';
 
+/**
+ * The settings navigation's groups, in display order: the user's own
+ * settings, the current organization's, then the instance's.
+ */
+export const SETTINGS_GROUPS = [
+  { id: 'personal', label: 'Personal' },
+  { id: 'organization', label: 'Organization' },
+  { id: 'instance', label: 'Instance' },
+] as const;
+
+/** The group a settings section is listed under ({@link SETTINGS_GROUPS}). */
+export type SettingsGroupId = (typeof SETTINGS_GROUPS)[number]['id'];
+
 /** A settings section and the labels of its configurable rows. */
 export interface SettingsSection {
   path: string;
   label: string;
   icon: IconName;
   rows: readonly string[];
+  /** The navigation group it is listed under. */
+  group: SettingsGroupId;
 }
 
-const personal: readonly SettingsSection[] = [
-  { path: ACCOUNT_SETTINGS_PATH, label: 'Account', icon: 'gear', rows: ['Log out'] },
-  {
-    path: AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
-    label: 'Agent accounts',
-    icon: 'key',
-    rows: [
-      'Claude Code',
-      'Codex',
-      'Default account',
-      'Sign in with the CLI',
-      'Paste a key or token',
-    ],
-  },
-  {
-    path: PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
-    label: 'Tokens',
-    icon: 'terminal',
-    rows: ['Create a token', 'Name', 'Expiry', 'Scopes', 'Your tokens'],
-  },
-  {
-    path: '/settings/notifications',
-    label: 'Notifications',
-    icon: 'bell',
-    rows: ['Web Push', 'Slack', 'Microsoft Teams'],
-  },
-  {
-    path: ACCOUNT_DATA_SETTINGS_PATH,
-    label: 'Data',
-    icon: 'file',
-    rows: ['Export data', 'Delete account'],
-  },
+const personal: readonly SettingsSection[] = (
+  [
+    { path: ACCOUNT_SETTINGS_PATH, label: 'Account', icon: 'gear', rows: ['Log out'] },
+    {
+      path: AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
+      label: 'Agent accounts',
+      icon: 'key',
+      rows: [
+        'Claude Code',
+        'Codex',
+        'Default account',
+        'Sign in with the CLI',
+        'Paste a key or token',
+      ],
+    },
+    {
+      path: PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
+      label: 'Tokens',
+      icon: 'terminal',
+      rows: ['Create a token', 'Name', 'Expiry', 'Scopes', 'Your tokens'],
+    },
+    {
+      path: '/settings/notifications',
+      label: 'Notifications',
+      icon: 'bell',
+      rows: ['Web Push', 'Slack', 'Microsoft Teams'],
+    },
+    {
+      path: ACCOUNT_DATA_SETTINGS_PATH,
+      label: 'Data',
+      icon: 'file',
+      rows: ['Export data', 'Delete account'],
+    },
+  ] satisfies Definition[]
+).map((section): SettingsSection => ({ ...section, group: 'personal' }));
+
+/** A section definition before it is given its group. */
+type Definition = Omit<SettingsSection, 'group'>;
+
+const POLICY_ROWS = [
+  'Allowed agents',
+  'Agent execution modes',
+  'Allowed models',
+  'Extra egress hosts',
+  'Custom image registries',
+  'Allowed MCP servers',
 ];
-const modelRouting: SettingsSection = {
-  path: MODEL_ROUTING_SETTINGS_PAGE_PATH,
-  label: 'Model routing',
-  icon: 'globe',
-  rows: [
-    'Data residency',
-    'Allowed regions',
-    'Claude Code',
-    'Codex',
-    'Restrict model requests to allowed processing regions',
-    'Provider',
-    'Processing regions',
-    'Model ID mapping',
-  ],
-};
-const audit: SettingsSection = {
-  path: AUDIT_LOG_SETTINGS_PAGE_PATH,
-  label: 'Audit log',
-  icon: 'shield',
-  rows: ['Filters', 'Export CSV'],
-};
 
 /**
  * The settings navigation and search index share the same visibility rules.
- * @returns Personal and organization sections available to the current account.
+ *
+ * @remarks
+ * Each organization or instance section keeps the icon it has had since the
+ * admin pages got their own (no two share a glyph), and the order is the
+ * settings navigation's. A section the user may not open is left out.
+ *
+ * @returns The personal sections, and in `organization` every organization
+ * section followed by every instance section available to the current
+ * account (each tagged with its {@link SettingsSection.group}).
  */
 export function useSettingsSections() {
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
   const access = useOrganizationAccess(undefined);
   const instance = organizationActor(me, null);
-  const organization: SettingsSection[] = [];
+  const inOrganization = current != null;
+  const manager = inOrganization && access('members.manage') === null;
+  const can = (action: Parameters<typeof access>[0]) => access(action) === null;
+  const instanceCan = (action: Parameters<typeof actionReason>[1]) =>
+    actionReason(instance, action) === null;
 
-  // Admins edit the organization's context documents; members read them.
-  if (current != null && access('organization.context.read') === null) {
-    organization.push({
-      path: CONTEXT_SETTINGS_PAGE_PATH,
-      label: 'Context',
-      icon: 'file',
-      rows: ['New document', 'Version history', 'Always include in new sessions'],
-    });
-  }
-  if (current != null && access('members.manage') === null) {
-    organization.push(
-      {
-        path: '/settings/organization',
-        label: 'Overview',
-        icon: 'gear',
-        rows: ['Organization name', 'Agent accounts', 'Allow sandbox credential sharing'],
-      },
-      { path: '/settings/organization/members', label: 'Members', icon: 'list', rows: ['Role'] },
-      {
-        path: '/settings/organization/teams',
-        label: 'Teams',
-        icon: 'list',
-        rows: ['Members', 'Grants'],
-      },
-    );
-    if (access('invitations.read') === null) {
-      organization.push({
-        path: '/settings/organization/invitations',
-        label: 'Invitations',
-        icon: 'message',
-        rows: ['Invite by email'],
-      });
-    }
-    organization.push({
-      path: '/settings/organization/policies',
-      label: 'Policies',
-      icon: 'shield',
-      rows: [
-        'Allowed agents',
-        'Agent execution modes',
-        'Allowed models',
-        'Extra egress hosts',
-        'Custom image registries',
-        'Allowed MCP servers',
-      ],
-    });
-    if (access('organization.agent_instructions.read') === null) {
-      organization.push({
-        path: AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
-        label: 'Agent instructions',
-        icon: 'file',
-        rows: ['Organization instructions', 'Built-in instructions'],
-      });
-    }
-    if (access('provisioning.manage') === null) {
-      organization.push({
-        path: '/settings/organization/provisioning',
-        label: 'Provisioning',
-        icon: 'key',
-        rows: ['SCIM connection', 'Group role mappings'],
-      });
-    }
-    if (access('organization.data.read') === null) {
-      organization.push({
-        path: ORGANIZATION_DATA_SETTINGS_PATH,
-        label: 'Data',
-        icon: 'file',
-        rows: ['Retention', 'Export data'],
-      });
-    }
-    if (access('organization.secrets.read') === null) {
-      organization.push({
-        path: '/settings/organization/secrets',
-        label: 'Secrets',
-        icon: 'key',
-        rows: ['Add variable'],
-      });
-    }
-    if (access('budgets.read') === null) {
-      organization.push({
-        path: BUDGETS_SETTINGS_PAGE_PATH,
-        label: 'Usage and budgets',
-        icon: 'list',
-        rows: [
-          'Usage by member',
-          'Agent account usage',
-          'Daily limits',
-          'Monthly tokens',
-          'Monthly cost',
-          'Concurrent sessions',
-        ],
-      });
-    }
-  }
+  const organization: Definition[] = [];
+  const add = (visible: boolean, section: Definition) => {
+    if (visible) organization.push(section);
+  };
+  add(manager, {
+    path: '/settings/organization',
+    label: 'Overview',
+    icon: 'gear',
+    rows: ['Organization name', 'Agent accounts', 'Allow sandbox credential sharing'],
+  });
+  add(manager, {
+    path: '/settings/organization/members',
+    label: 'Members',
+    icon: 'users',
+    rows: ['Role'],
+  });
+  add(manager, {
+    path: '/settings/organization/teams',
+    label: 'Teams',
+    icon: 'teams',
+    rows: ['Members', 'Grants'],
+  });
+  add(manager && can('invitations.read'), {
+    path: '/settings/organization/invitations',
+    label: 'Invitations',
+    icon: 'mail',
+    rows: ['Invite by email'],
+  });
+  add(manager, {
+    path: '/settings/organization/policies',
+    label: 'Policies',
+    icon: 'shield',
+    rows: POLICY_ROWS,
+  });
+  add(manager && can('budgets.read'), {
+    path: BUDGETS_SETTINGS_PAGE_PATH,
+    label: 'Usage and budgets',
+    icon: 'chart',
+    rows: [
+      'Usage by member',
+      'Agent account usage',
+      'Daily limits',
+      'Monthly tokens',
+      'Monthly cost',
+      'Concurrent sessions',
+    ],
+  });
+  add(instanceCan('sandboxes.read') || (inOrganization && can('sandboxes.read')), {
+    path: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+    label: 'Sandboxes',
+    icon: 'monitor',
+    rows: ['Running', 'Paused', 'Location', 'CPU and memory'],
+  });
   // Members reach their projects' memory from each project's settings (Memory tab).
-  if (
-    current != null &&
-    access('members.manage') === null &&
-    access('project.memory.read') === null
-  ) {
-    organization.push({
-      path: MEMORY_SETTINGS_PAGE_PATH,
-      label: 'Memory',
-      icon: 'pin',
-      rows: ['Organization policy', 'Proposals to review', 'Search memory'],
-    });
-  }
-  if (actionReason(instance, 'source_control.read') === null) {
-    organization.push({
-      path: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
-      label: 'Source control',
-      icon: 'branch',
-      rows: ['Connections', 'GitHub', 'GitLab'],
-    });
-  }
-  if (
-    actionReason(instance, 'audit_log.read') === null ||
-    (current != null && access('members.manage') === null && access('audit_log.read') === null)
-  ) {
-    organization.push(audit);
-  }
-  if (
-    actionReason(instance, 'sandboxes.read') === null ||
-    (current != null && access('sandboxes.read') === null)
-  ) {
-    organization.push({
-      path: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
-      label: 'Sandboxes',
-      icon: 'monitor',
-      rows: ['Running', 'Paused', 'Location', 'CPU and memory'],
-    });
-  }
-  if (actionReason(instance, 'instance.sso.read') === null) {
-    organization.push({
-      path: SSO_SETTINGS_PAGE_PATH,
-      label: 'Single sign-on',
-      icon: 'shield',
-      rows: ['Identity providers', 'OpenID Connect', 'SAML'],
-    });
-  }
-  if (actionReason(instance, 'instance.policies.read') === null) {
-    organization.push({
-      path: '/settings/policy-defaults',
-      label: 'Policy defaults',
-      icon: 'shield',
-      rows: [
-        'Allowed agents',
-        'Agent execution modes',
-        'Allowed models',
-        'Extra egress hosts',
-        'Custom image registries',
-        'Allowed MCP servers',
-      ],
-    });
-  }
-  if (actionReason(instance, 'instance.model_routing.read') === null) {
-    organization.push(modelRouting);
-  }
-  return { personal, organization };
+  add(manager && can('project.memory.read'), {
+    path: MEMORY_SETTINGS_PAGE_PATH,
+    label: 'Memory',
+    icon: 'pin',
+    rows: ['Organization policy', 'Proposals to review', 'Search memory'],
+  });
+  // Admins edit the organization's context documents; members read them.
+  add(inOrganization && can('organization.context.read'), {
+    path: CONTEXT_SETTINGS_PAGE_PATH,
+    label: 'Context',
+    icon: 'book',
+    rows: ['New document', 'Version history', 'Always include in new sessions'],
+  });
+  add(manager && can('organization.agent_instructions.read'), {
+    path: AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
+    label: 'Agent instructions',
+    icon: 'file',
+    rows: ['Organization instructions', 'Built-in instructions'],
+  });
+  add(manager && can('organization.secrets.read'), {
+    path: '/settings/organization/secrets',
+    label: 'Secrets',
+    icon: 'key',
+    rows: ['Add variable'],
+  });
+  add(instanceCan('audit_log.read') || (manager && can('audit_log.read')), {
+    path: AUDIT_LOG_SETTINGS_PAGE_PATH,
+    label: 'Audit log',
+    icon: 'scan',
+    rows: ['Filters', 'Export CSV'],
+  });
+  add(manager && can('organization.data.read'), {
+    path: ORGANIZATION_DATA_SETTINGS_PATH,
+    label: 'Data',
+    icon: 'database',
+    rows: ['Retention', 'Export data'],
+  });
+
+  const instanceSections: Definition[] = [];
+  const addInstance = (visible: boolean, section: Definition) => {
+    if (visible) instanceSections.push(section);
+  };
+  addInstance(instanceCan('instance.policies.read'), {
+    path: '/settings/policy-defaults',
+    label: 'Policy defaults',
+    icon: 'sliders',
+    rows: POLICY_ROWS,
+  });
+  addInstance(instanceCan('source_control.read'), {
+    path: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+    label: 'Source control',
+    icon: 'branch',
+    rows: ['Connections', 'GitHub', 'GitLab'],
+  });
+  addInstance(instanceCan('instance.sso.read'), {
+    path: SSO_SETTINGS_PAGE_PATH,
+    label: 'Single sign-on',
+    icon: 'sign-in',
+    rows: ['Identity providers', 'OpenID Connect', 'SAML'],
+  });
+  // SCIM provisioning is set per organization, but it configures the
+  // instance's identity provider link: it sits with single sign-on.
+  addInstance(manager && can('provisioning.manage'), {
+    path: '/settings/organization/provisioning',
+    label: 'Provisioning',
+    icon: 'refresh',
+    rows: ['SCIM connection', 'Group role mappings'],
+  });
+  addInstance(instanceCan('instance.model_routing.read'), {
+    path: MODEL_ROUTING_SETTINGS_PAGE_PATH,
+    label: 'Model routing',
+    icon: 'route',
+    rows: [
+      'Data residency',
+      'Allowed regions',
+      'Claude Code',
+      'Codex',
+      'Restrict model requests to allowed processing regions',
+      'Provider',
+      'Processing regions',
+      'Model ID mapping',
+    ],
+  });
+
+  return {
+    personal,
+    organization: [
+      ...organization.map((section): SettingsSection => ({ ...section, group: 'organization' })),
+      ...instanceSections.map((section): SettingsSection => ({ ...section, group: 'instance' })),
+    ],
+  };
 }
 
 /**

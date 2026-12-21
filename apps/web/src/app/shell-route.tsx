@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { createRoute, useLocation } from '@tanstack/react-router';
-import { isAdminPath, useAdminSections } from '../features/admin-nav/admin-sections';
 import { meQuery } from '../features/auth/queries';
 import { requireLogin } from '../features/auth/require-login';
 import { isSettingsPath } from '../features/instance-settings/paths';
@@ -19,20 +18,17 @@ import { useShellExtensions } from '../shell/extensions';
  */
 function SignedInLayout() {
   const { dialogs } = useShellExtensions();
-  // The settings screen: settings pages except the Admin pages, which keep the
-  // main sidebar (its Admin group). Shared by the chrome and the settings
-  // search and Back state, so both draw the same boundary.
-  const adminSections = useAdminSections();
-  const isSettingsScreen = (pathname: string) =>
-    isSettingsPath(pathname) && !isAdminPath(adminSections, pathname);
-  const settings = isSettingsScreen(useLocation({ select: ({ pathname }) => pathname }));
+  // Every settings page (personal, organization, instance) is the settings
+  // screen: the settings navigation replaces the main sidebar, so moving
+  // between sections never swaps the layout.
+  const settings = useLocation({ select: ({ pathname }) => isSettingsPath(pathname) });
   useQuery({
     ...meQuery(),
     refetchInterval: (query) => (query.state.data?.currentOrganization == null ? false : 30_000),
   });
   return (
     <>
-      <SettingsNavigationProvider isSettingsScreen={isSettingsScreen}>
+      <SettingsNavigationProvider>
         <AppShell navigation={settings ? <SettingsNav /> : undefined} />
       </SettingsNavigationProvider>
       {dialogs?.map(({ id, Component }) => (
