@@ -115,8 +115,8 @@ describe('project settings modal', () => {
   });
 
   it('gives each tab a URL, so a link or a reload opens it', async () => {
-    const app = await open({ route: settingsUrl('scripts', '/') });
-    await waitFor(() => title() === 'Scripts');
+    const app = await open({ route: settingsUrl('sandbox', '/') });
+    await waitFor(() => title() === 'Sandbox');
     expect(navLink('Agents').getAttribute('href')).toBe(
       `/?settings=${project.id}&settingsTab=agents`,
     );
@@ -159,10 +159,10 @@ describe('project settings modal', () => {
     expect(dialog()).not.toBeNull();
     expect(dialog()?.querySelector<HTMLInputElement>('form input')?.value).toBe('cctf-3');
 
-    click(navLink('Cues'));
+    click(navLink('Sandbox'));
     await waitFor(() => hasText('Discard unsaved changes?'));
     click(named<HTMLButtonElement>('button', 'Discard changes')!);
-    await waitFor(() => title() === 'Cues');
+    await waitFor(() => title() === 'Sandbox');
   });
 
   it('closes at once when nothing is pending, and Escape in an editor only cancels it', async () => {
@@ -221,5 +221,104 @@ describe('project settings modal', () => {
           : undefined,
     });
     await waitFor(() => hasText('This project does not exist.'));
+  });
+});
+
+/** The part of a rendered app {@link writtenTab} reads. */
+interface RoutedApp {
+  /** The app's router. */
+  router: { state: { location: { search: object } } };
+}
+
+/**
+ * The `settingsTab` parameter of the current URL.
+ *
+ * @param app - The rendered app.
+ * @returns The parameter.
+ */
+function writtenTab(app: RoutedApp): unknown {
+  return (app.router.state.location.search as Readonly<Record<string, unknown>>).settingsTab;
+}
+
+describe('project settings tabs (ST9: twelve tabs regrouped into eight)', () => {
+  it('lists eight tabs with plain names', async () => {
+    await open({ route: settingsUrl('general', '/') });
+    await waitFor(() => title() === 'General');
+    const names = Array.from(
+      dialog()!.querySelectorAll('nav[aria-label="Project settings sections"] a'),
+      (link) => link.textContent.trim(),
+    );
+    expect(names).toEqual([
+      'General',
+      'Repositories',
+      'Access',
+      'Agents',
+      'Sandbox',
+      'Environment',
+      'Memory',
+      'Integrations',
+    ]);
+  });
+
+  it.each([
+    ['scripts', 'sandbox', 'Sandbox'],
+    ['mcp', 'agents', 'Agents'],
+    ['cues', 'agents', 'Agents'],
+    ['notifications', 'integrations', 'Integrations'],
+    ['issue-tracker', 'integrations', 'Integrations'],
+    ['webhooks', 'integrations', 'Integrations'],
+  ] as const)('opens an old %s link on the tab that now holds it (%s)', async (old, tab, label) => {
+    const app = await open({ route: `/?settings=${project.id}&settingsTab=${old}` });
+    await waitFor(() => title() === label);
+    expect(navLink(label).getAttribute('aria-current')).toBe('page');
+    await waitFor(() => writtenTab(app) === tab);
+    expect(app.router.state.location.search).toMatchObject({ settings: project.id });
+  });
+
+  it('opens an old link on the tab that holds it on phones too', async () => {
+    const app = await open({
+      route: `/?settings=${project.id}&settingsTab=cues`,
+      mobile: true,
+    });
+    await waitFor(() => title() === 'Agents');
+    await waitFor(() => writtenTab(app) === 'agents');
+  });
+
+  it.each([
+    [
+      'general',
+      'General',
+      ['Project name', 'Repository', "Use the repository owner's avatar", 'Session prefix'],
+    ],
+    [
+      'repositories',
+      'Repositories',
+      ['Default branch', 'Auto review PRs', 'Default merge method', 'Approvals to merge'],
+    ],
+    ['agents', 'Agents', ['MCP servers', 'No MCP servers configured.', 'Cues']],
+    [
+      'sandbox',
+      'Sandbox',
+      [
+        'Sandbox image',
+        'Image source',
+        'A new sandbox starts with',
+        'An agent may grow it without asking, up to',
+        "With a person's approval, up to",
+        'Disk (GiB)',
+        'Processes (PIDs)',
+        'Stop idle sandboxes',
+        'Extra egress hosts',
+        'Share the orchestrator sandbox',
+        'Agent execution',
+        'Setup and cleanup scripts',
+      ],
+    ],
+    ['memory', 'Memory', ['Agent memory']],
+    ['integrations', 'Integrations', ['Issue tracker', 'Chat notifications', 'Outgoing webhooks']],
+  ] as const)('keeps every setting of the %s tab reachable', async (tab, label, texts) => {
+    await open({ route: settingsUrl(tab, '/') });
+    await waitFor(() => title() === label);
+    for (const text of texts) await waitFor(() => hasText(text, dialog()!));
   });
 });

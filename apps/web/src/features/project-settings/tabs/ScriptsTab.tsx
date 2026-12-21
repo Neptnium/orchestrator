@@ -18,7 +18,7 @@ import { Icon } from '../../../ui/Icon';
 import { IconButton } from '../../../ui/IconButton';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
 import { Toggle } from '../../../ui/Toggle';
-import { FieldMessage, TabScroll } from '../layout';
+import { FieldMessage, TabScroll, useInsideTabScroll } from '../layout';
 import { useProjectPatch } from '../project-patch';
 import {
   checkDraft,
@@ -474,6 +474,7 @@ export function ScriptsTab({ project }: { project: Project }) {
     );
   };
 
+  const nested = useInsideTabScroll();
   let status: string;
   if (patch.isPending) status = 'Saving…';
   else if (dirty.length > 0) status = `Unsaved changes to ${phaseNames(dirty)}`;
@@ -535,7 +536,14 @@ export function ScriptsTab({ project }: { project: Project }) {
           />
         </div>
       </TabScroll>
-      <div className="flex flex-none flex-wrap items-center gap-3 border-t border-line bg-surface/60 py-3.5 pr-[22px] pl-7 mobile:px-4">
+      <div
+        className={cx(
+          'flex flex-none flex-wrap items-center gap-3 border-t border-line',
+          // Inside the Sandbox tab the bar closes the scripts section; alone
+          // it was pinned under the tab's scroll area.
+          nested ? 'py-3' : 'bg-surface/60 py-3.5 pr-[22px] pl-7 mobile:px-4',
+        )}
+      >
         <span className="text-secondary text-ink-3" role="status">
           {status}
         </span>

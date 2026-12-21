@@ -102,7 +102,7 @@ describe('settings that pick one value', () => {
   });
 
   it('draws Agent merges as a radio group', async () => {
-    await renderApp({ route: `/?settings=${project.id}&settingsTab=general` });
+    await renderApp({ route: `/?settings=${project.id}&settingsTab=repositories` });
     await waitFor(() => document.querySelector('[role="radiogroup"][aria-label="Agent merges"]'));
   });
 });

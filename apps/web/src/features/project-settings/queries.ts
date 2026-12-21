@@ -1,6 +1,7 @@
-import type { Project } from '@app/protocol';
+import { PolicySettingsSchema, type Project } from '@app/protocol';
 import { organizationKeys } from '../organizations/access';
 import { queryOptions } from '@tanstack/react-query';
+import { apiJson } from '../../lib/http';
 import { fetchCues, fetchEnvironment, fetchInheritedEnvironment } from './api';
 
 /*
@@ -54,5 +55,22 @@ export function inheritedEnvironmentQuery(project: Project) {
     queryKey: [...organizationKeys.secrets(project.organizationId ?? ''), 'inherited', project.id],
     enabled: project.organizationId !== undefined,
     queryFn: () => fetchInheritedEnvironment(project.id),
+  });
+}
+
+/**
+ * Query of an organization's policy, which a project inherits its sandbox
+ * size from. Any member may read it (`organization.read`). The key is the
+ * one the Policies page uses, so a change saved there shows here.
+ *
+ * @param organizationId - The project's organization.
+ * @returns Query options for `GET /api/organizations/:id/policies`.
+ */
+export function organizationPolicyQuery(organizationId: string) {
+  return queryOptions({
+    queryKey: ['policies', organizationId] as const,
+    queryFn: () =>
+      apiJson('GET', `/api/organizations/${organizationId}/policies`, PolicySettingsSchema),
+    retry: false,
   });
 }

@@ -16,7 +16,7 @@ import { useDismiss } from '../../ui/use-dismiss';
 import { useFocusReturn } from '../../ui/use-focus-return';
 import { ChatSettings } from '../notifications/ChatSettings';
 import { ProjectMemoryTab } from '../memory/ProjectMemoryTab';
-import { TabScroll } from './layout';
+import { SectionTitle, TabScroll } from './layout';
 import { projectQuery, useProjectAccess } from '../projects/queries';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
 import { SettingsIcon } from './SettingsIcon';
@@ -28,9 +28,10 @@ import { EnvironmentTab } from './tabs/EnvironmentTab';
 import { McpTab } from './tabs/McpTab';
 import { GeneralTab } from './tabs/GeneralTab';
 import { RepositoriesTab } from './tabs/RepositoriesTab';
+import { BranchAndPullRequestSections } from './tabs/BranchAndPullRequestSections';
+import { SandboxTab } from './tabs/SandboxTab';
 import { IssueTrackerTab } from './tabs/IssueTrackerTab';
 import { WebhooksTab } from './tabs/WebhooksTab';
-import { ScriptsTab } from './tabs/ScriptsTab';
 
 /** Icon of each tab in the navigation, as the mockups draw them. */
 const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
@@ -38,23 +39,29 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   repositories: <Icon name="list" />,
   access: <Icon name="lock" />,
   agents: <SettingsIcon name="bot" />,
-  scripts: <Icon name="wrench" />,
+  sandbox: <Icon name="terminal" />,
   environment: <Icon name="key" />,
-  mcp: <Icon name="wrench" />,
-  cues: <Icon name="cue" />,
   memory: <Icon name="pin" />,
-  notifications: <Icon name="bell" />,
-  'issue-tracker': <Icon name="list" />,
-  webhooks: <Icon name="globe" />,
+  integrations: <Icon name="globe" />,
+};
+
+/** Parts of the Integrations tab, each with its own read permission. */
+const INTEGRATION_PARTS = ['issue-tracker', 'notifications', 'webhooks'] as const;
+
+/** A part of the Integrations tab. */
+type IntegrationPart = (typeof INTEGRATION_PARTS)[number];
+
+/** Read permission of each part of the Integrations tab. */
+const INTEGRATION_PART_PERMISSIONS: Readonly<Record<IntegrationPart, AuthorizationAction>> = {
+  'issue-tracker': 'project.integration.read',
+  notifications: 'project.integration.read',
+  webhooks: 'project.webhooks.read',
 };
 
 /** Tabs whose underlying data has a separate read permission. */
 const INTEGRATION_PERMISSIONS: Partial<Record<SettingsTab, AuthorizationAction>> = {
   environment: 'project.environment.read',
   memory: 'project.memory.read',
-  notifications: 'project.integration.read',
-  'issue-tracker': 'project.integration.read',
-  webhooks: 'project.webhooks.read',
 };
 
 /** Props of {@link SettingsModal}. */
@@ -112,7 +119,14 @@ export function SettingsModal({
   const projectState = useQuery(projectQuery(projectId));
   const project = projectState.data;
   const access = useProjectAccess(projectId);
+  const readableParts = INTEGRATION_PARTS.filter(
+    (part) => access(INTEGRATION_PART_PERMISSIONS[part]) === null,
+  );
   const integrationReason = (entry: SettingsTab) => {
+    if (entry === 'integrations') {
+      // Shown when any of its parts can be read; each part checks its own.
+      return readableParts.length > 0 ? null : access('project.integration.read');
+    }
     const action = INTEGRATION_PERMISSIONS[entry];
     return action === undefined ? null : access(action);
   };
@@ -307,17 +321,22 @@ export function SettingsModal({
                   }}
                 />
               ) : tab === 'repositories' ? (
-                <RepositoriesTab
-                  key={project.id}
-                  project={project}
-                  canManage={editReason === null}
-                />
+                <TabScroll>
+                  <RepositoriesTab
+                    key={project.id}
+                    project={project}
+                    canManage={editReason === null}
+                  />
+                  {editReason === null && <BranchAndPullRequestSections project={project} />}
+                </TabScroll>
               ) : editReason === null || tab === 'access' ? (
                 tab === 'environment' ? (
                   <EnvironmentTab
                     project={project}
                     canManage={access('project.environment.manage') === null}
                   />
+                ) : tab === 'integrations' ? (
+                  <IntegrationsTab project={project} parts={readableParts} />
                 ) : (
                   <TabContent tab={tab} project={project} />
                 )
@@ -342,9 +361,25 @@ export function SettingsModal({
 /** Props of {@link TabContent}. */
 interface TabContentProps {
   /** The tab. */
-  tab: Exclude<SettingsTab, 'environment' | 'repositories'>;
+  tab: Exclude<SettingsTab, 'environment' | 'repositories' | 'integrations'>;
   /** The project, loaded. */
   project: Project;
+}
+
+/**
+ * A part of a merged tab under its own heading (MCP servers and Cues on
+ * Agents, the parts of Integrations).
+ *
+ * @param props - Heading and content.
+ * @returns The section.
+ */
+function TabPart({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="flex flex-col">
+      <SectionTitle>{title}</SectionTitle>
+      {children}
+    </section>
+  );
 }
 
 /**
@@ -360,30 +395,71 @@ function TabContent({ tab, project }: TabContentProps) {
     case 'access':
       return <AccessTab key={project.id} project={project} />;
     case 'agents':
-      return <AgentsTab project={project} />;
-    case 'scripts':
-      return <ScriptsTab project={project} />;
-    case 'mcp':
-      return <McpTab key={project.id} project={project} />;
-    case 'cues':
-      return <CuesTab project={project} />;
+      return (
+        <TabScroll>
+          <AgentsTab project={project} />
+          <TabPart title="MCP servers">
+            <McpTab key={project.id} project={project} />
+          </TabPart>
+          <TabPart title="Cues">
+            <CuesTab project={project} />
+          </TabPart>
+        </TabScroll>
+      );
+    case 'sandbox':
+      return <SandboxTab project={project} />;
     case 'memory':
       return (
         <TabScroll>
           <ProjectMemoryTab projectId={project.id} />
         </TabScroll>
       );
-    case 'notifications':
-      return (
-        <TabScroll>
-          <ChatSettings projectId={project.id} />
-        </TabScroll>
-      );
-    case 'issue-tracker':
-      return <IssueTrackerTab projectId={project.id} />;
-    case 'webhooks':
-      return <WebhooksTab key={project.id} projectId={project.id} />;
   }
+}
+
+/** Props of {@link IntegrationsTab}. */
+interface IntegrationsTabProps {
+  /** The project, loaded. */
+  project: Project;
+  /** The parts the caller may read, in order. */
+  parts: readonly IntegrationPart[];
+}
+
+/**
+ * The Integrations tab: issue tracker, chat notifications and webhooks, each
+ * shown only to those who may read it.
+ *
+ * @param props - Project and readable parts.
+ * @returns The tab's content.
+ */
+function IntegrationsTab({ project, parts }: IntegrationsTabProps) {
+  return (
+    <TabScroll>
+      {parts.map((part) => {
+        switch (part) {
+          case 'issue-tracker':
+            return (
+              <TabPart key={part} title="Issue tracker">
+                <IssueTrackerTab projectId={project.id} />
+              </TabPart>
+            );
+          case 'notifications':
+            return (
+              <TabPart key={part} title="Chat notifications">
+                <ChatSettings projectId={project.id} />
+              </TabPart>
+            );
+          case 'webhooks':
+            return (
+              // Its own "Outgoing webhooks" heading names it.
+              <div key={part} className="pt-3">
+                <WebhooksTab key={project.id} projectId={project.id} />
+              </div>
+            );
+        }
+      })}
+    </TabScroll>
+  );
 }
 
 /** Props of {@link ProjectState}. */

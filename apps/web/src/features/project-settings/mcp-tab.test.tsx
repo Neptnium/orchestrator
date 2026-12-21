@@ -19,8 +19,8 @@ afterEach(() => {
 
 it('adds a remote MCP server by reference, edits it and removes it', async () => {
   const server = settingsServer();
-  const app = await renderApp({ route: settingsUrl('mcp', '/'), respond: server.respond });
-  await waitFor(() => settingsTitle() === 'MCP servers');
+  const app = await renderApp({ route: settingsUrl('agents', '/'), respond: server.respond });
+  await waitFor(() => settingsTitle() === 'Agents');
   click(buttonNamed('Add MCP server'));
   const dialog = settingsDialog()!;
   const select = dialog.querySelector('select')!;

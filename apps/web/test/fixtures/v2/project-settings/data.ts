@@ -1,5 +1,11 @@
 import {
   AgentSettingsApiErrorSchema,
+  ChatNotificationSettingsSchema,
+  GIB,
+  IssueTrackerSettingsSchema,
+  PolicySettingsSchema,
+  ProjectRepositoryListSchema,
+  ProjectWebhookListSchema,
   CueApiErrorSchema,
   CueListSchema,
   EnvironmentApiErrorSchema,
@@ -11,12 +17,21 @@ import {
   type Cue,
   type CueApiError,
   type EnvironmentApiError,
+  type ChatNotificationSettings,
   type EnvironmentVariable,
+  type IssueTrackerSettings,
+  type PolicySettings,
+  type ProjectRepository,
   type Project,
 } from '@app/protocol';
 import { fixtureId, fixtureTime } from '../shared/ids.ts';
 import { project, projectRecord } from '../shared/project.ts';
 import { fixtureSessionPath } from '../shared/sessions.ts';
+import type {
+  LegacySettingsTab,
+  SettingsTab,
+} from '../../../../src/features/project-settings/settings-url';
+import { team } from '../organizations/data.ts';
 
 /*
  * Sample content of the project settings modal (SPEC.md's cctf-2 project):
@@ -25,8 +40,8 @@ import { fixtureSessionPath } from '../shared/sessions.ts';
  * Values are built through the protocol schemas.
  */
 
-/** The settings tabs a URL can open. */
-export type SettingsTabFixture = 'general' | 'agents' | 'scripts' | 'environment' | 'mcp' | 'cues';
+/** The settings tabs a URL can open, old ids included (they open the tab that holds them). */
+export type SettingsTabFixture = SettingsTab | LegacySettingsTab;
 
 /**
  * URL of a page with cctf-2's settings open, as the mockups draw them (over
@@ -232,3 +247,74 @@ export const cueScriptRunning: CueApiError = CueApiErrorSchema.parse({
   message: 'Another command cue is running',
   code: 'script_running',
 });
+
+/**
+ * The policy of cctf-2's organization (ST9): it sets the starting size and
+ * the process cap; the other tiers come from the instance and the disk cap
+ * from the instance defaults.
+ */
+export const settingsOrganizationPolicy: PolicySettings = PolicySettingsSchema.parse({
+  policy: {
+    sandboxResources: { default: { cpus: 2, memoryBytes: 4 * GIB }, pidsLimit: 4096 },
+  },
+  instanceDefaults: { sandboxResources: { diskBytes: 20 * GIB } },
+  sandboxResourceBounds: {
+    ceiling: { cpus: 16, memoryBytes: 32 * GIB },
+    inherited: {
+      default: { cpus: 1, memoryBytes: 2 * GIB },
+      autoApproveMax: { cpus: 4, memoryBytes: 8 * GIB },
+      approvalMax: { cpus: 8, memoryBytes: 16 * GIB },
+    },
+  },
+  affectedProjects: [],
+});
+
+/**
+ * cctf-2 in an organization, with two inherited values overridden: sandboxes
+ * start with 1 vCPU, and stop after 30 idle minutes.
+ */
+export const settingsProjectInOrganization: Project = ProjectSchema.parse({
+  ...settingsProject,
+  organizationId: team.id,
+  settings: {
+    ...settingsProject.settings,
+    sandboxIdleStopMinutes: 30,
+    sandboxResources: { default: { cpus: 1 } },
+  },
+});
+
+/** cctf-2's repositories (Repositories tab): its one primary repository. */
+export const settingsRepositories: ProjectRepository[] = ProjectRepositoryListSchema.parse([
+  {
+    id: fixtureId(21, 1),
+    connectionId: null,
+    repoUrl: settingsProject.repoUrl,
+    fullName: 'you/cctf-2',
+    defaultBranch: settingsProject.defaultBranch,
+    defaultBranchAuto: true,
+    folderName: 'cctf-2',
+    primary: true,
+  },
+]);
+
+/** No issue tracker linked yet (Integrations tab). */
+export const settingsIssueTracker: IssueTrackerSettings = IssueTrackerSettingsSchema.parse({
+  encryptionAvailable: true,
+  tracker: null,
+});
+
+/** Chat notifications not set up for the project (Integrations tab). */
+export const settingsChatNotifications: ChatNotificationSettings =
+  ChatNotificationSettingsSchema.parse({
+    available: true,
+    interactionUrl: null,
+    slack: 'unconfigured',
+    teams: 'unconfigured',
+  });
+
+/** No outgoing webhook yet (Integrations tab). */
+export const settingsWebhooks: ReturnType<typeof ProjectWebhookListSchema.parse> =
+  ProjectWebhookListSchema.parse({
+    webhooks: [],
+    encryptionAvailable: true,
+  });

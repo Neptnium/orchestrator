@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { cx } from '../../ui/cx';
 
 /*
@@ -15,20 +15,42 @@ export interface TabScrollProps {
   className?: string;
 }
 
+/** Whether the content is already inside a tab's scroll area (a merged tab). */
+const InsideTabScroll = createContext(false);
+
+/**
+ * Tells whether a component renders inside a tab's scroll area: a part of a
+ * merged tab (Scripts in Sandbox, Cues in Agents) rather than a tab of its own.
+ *
+ * @returns True inside another {@link TabScroll}.
+ */
+export function useInsideTabScroll(): boolean {
+  return useContext(InsideTabScroll);
+}
+
 /**
  * The scrolling content of a tab, under its title row: 28px side padding
- * (16px on phones), as the mockups draw it.
+ * (16px on phones), as the mockups draw it. Inside another one (a part of a
+ * merged tab) it is a plain block with the given classes, so the tab keeps a
+ * single scroll area.
  *
  * @param props - Content and classes.
  * @returns The scroll area.
  */
 export function TabScroll({ children, className }: TabScrollProps) {
+  const nested = useContext(InsideTabScroll);
+  if (nested) return <div className={className}>{children}</div>;
   return (
-    <div
-      className={cx('min-h-0 flex-1 overflow-y-auto px-7 pb-7 mobile:px-4 mobile:pb-6', className)}
-    >
-      {children}
-    </div>
+    <InsideTabScroll value>
+      <div
+        className={cx(
+          'min-h-0 flex-1 overflow-y-auto px-7 pb-7 mobile:px-4 mobile:pb-6',
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </InsideTabScroll>
   );
 }
 

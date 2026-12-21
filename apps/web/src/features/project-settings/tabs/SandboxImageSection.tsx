@@ -9,8 +9,10 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { apiJson, apiVoid, errorMessage } from '../../../lib/http';
 import { Button } from '../../../ui/Button';
+import { InheritedField } from '../../../ui/InheritedField';
 import { Select } from '../../../ui/Select';
 import { TextField } from '../../../ui/TextField';
+import { SERVER_DEFAULT } from '../inherited';
 import { FieldMessage, SectionTitle } from '../layout';
 import { sameValue, useProjectPatch } from '../project-patch';
 import { useUnsavedChanges } from '../unsaved-changes';
@@ -103,7 +105,13 @@ function RegistryLogin({ projectId, registry }: { projectId: string; registry: s
  * @param props - Project and its saved settings.
  * @returns The Sandbox image section of project settings.
  */
-export function SandboxImageSection({ project }: { project: Project }) {
+export function SandboxImageSection({
+  project,
+  first = false,
+}: {
+  project: Project;
+  first?: boolean;
+}) {
   const saved = project.settings.sandboxImage;
   const [edit, setEdit] = useState<{ kind: SourceKind; value: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -121,7 +129,7 @@ export function SandboxImageSection({ project }: { project: Project }) {
   const registry = saved?.kind === 'image' ? sandboxImageRegistry(saved.reference) : null;
   return (
     <section aria-label="Sandbox image">
-      <SectionTitle>Sandbox image</SectionTitle>
+      <SectionTitle first={first}>Sandbox image</SectionTitle>
       <form
         className="my-3 grid gap-2"
         onSubmit={(event) => {
@@ -170,6 +178,18 @@ export function SandboxImageSection({ project }: { project: Project }) {
               setEdit({ kind, value: event.target.value });
               setError(null);
               patch.reset();
+            }}
+          />
+        )}
+        {edit === null && (
+          <InheritedField
+            source={SERVER_DEFAULT}
+            overridden={saved !== null}
+            resetting={patch.isPending}
+            resetLabel="Reset the sandbox image to inherited"
+            onReset={() => {
+              setError(null);
+              patch.mutate({ settings: { sandboxImage: null } });
             }}
           />
         )}

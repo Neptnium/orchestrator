@@ -1,11 +1,14 @@
 import {
+  useEffect,
   useId,
+  useRef,
   useState,
   type ComponentPropsWithRef,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import { Button } from '../../ui/Button';
+import { Spinner } from '../../ui/Spinner';
 import { cx } from '../../ui/cx';
 import { TextField } from '../../ui/TextField';
 import { SettingsIcon } from './SettingsIcon';
@@ -211,4 +214,39 @@ export function InlineEditor({
       </Button>
     </form>
   );
+}
+
+/** A refused attempt to show in a reopened row editor. */
+export interface RefusedEdit {
+  /** What the user tried to save. */
+  draft: string;
+  /** Why it was refused. */
+  error: string;
+}
+
+/**
+ * State of a row edited with a pencil: closed, open on a draft, or reopened
+ * after a refusal. Focus goes back to the pencil when the editor closes.
+ *
+ * @returns The state, its setter and the pencil's ref.
+ */
+export function useRowEditor() {
+  const [editing, setEditing] = useState<RefusedEdit | 'open' | null>(null);
+  const pencil = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && editing === null) pencil.current?.focus();
+    wasEditing.current = editing !== null;
+  }, [editing]);
+  return { editing, setEditing, pencil };
+}
+
+/**
+ * Saving indicator after a row's value while its change is sent.
+ *
+ * @param props - Whether a save runs.
+ * @returns The spinner, or nothing.
+ */
+export function SavingIndicator({ pending }: { pending: boolean }) {
+  return pending ? <Spinner size={12} tone="idle" label="Saving" className="mx-1" /> : null;
 }

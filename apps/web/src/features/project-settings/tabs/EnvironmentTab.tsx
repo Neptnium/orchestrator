@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { formatRelativeTime } from '../../../lib/format';
 import { errorMessage } from '../../../lib/http';
 import { useNow } from '../../../lib/use-now';
+import { InheritedField } from '../../../ui/InheritedField';
 import { Button } from '../../../ui/Button';
 import { cx } from '../../../ui/cx';
 import { IconButton } from '../../../ui/IconButton';
@@ -26,6 +27,7 @@ import {
 } from '../environment-fields';
 import { ValueForm } from '../EnvironmentValueForm';
 import { FieldMessage, TabScroll } from '../layout';
+import { useOrganizationSecretsLink } from '../inherited';
 import { environmentQuery, inheritedEnvironmentQuery, settingsKeys } from '../queries';
 import { useUnsavedChanges } from '../unsaved-changes';
 
@@ -302,6 +304,7 @@ export function EnvironmentTab({
   const queryClient = useQueryClient();
   const list = useQuery(environmentQuery(project.id));
   const inherited = useQuery(inheritedEnvironmentQuery(project));
+  const secretsLink = useOrganizationSecretsLink();
   const now = useNow();
   const [form, setForm] = useState<EnvForm>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -515,6 +518,10 @@ export function EnvironmentTab({
           <h3 id="inherited-environment-heading" className="m-0 text-[15px] font-semibold">
             Inherited from the organization
           </h3>
+          <InheritedField
+            source={{ label: 'Organization variables', link: secretsLink }}
+            overridden={false}
+          />
           <ul className="m-0 list-none overflow-hidden rounded-card border border-line bg-surface p-0">
             {inherited.data.map((variable) => (
               <li
