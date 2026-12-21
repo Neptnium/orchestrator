@@ -8,7 +8,7 @@ import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { JsonLogger } from '../src/common/logger.js';
 import { type Db, DATABASE, createDatabase, migrateToLatest } from '../src/db/database.js';
-import * as migration from '../src/db/migrations/0999-installation-settings.js';
+import * as migration from '../src/db/migrations/0936-installation-settings.js';
 import { startServer } from '../src/server.js';
 import { environmentSettings } from '../src/settings/areas/index.js';
 import {
