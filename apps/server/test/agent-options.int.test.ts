@@ -128,6 +128,15 @@ it('stores the options, carries them to the runner and projects their changes', 
     agentOptions: { fastMode: true },
   });
   expect(switchToPlain.status).toBe(400);
+  // A change that turns nothing on is never refused.
+  expect(
+    (
+      await api.request('POST', `/api/sessions/${session.id}/config`, {
+        agentOptions: { ultracode: false, autoCompactWindow: null },
+      })
+    ).status,
+  ).toBe(202);
+  await runner.nextCommand('session.configure');
 
   expect(
     (
@@ -165,6 +174,10 @@ it('keeps options off a runner without agent options', async () => {
     RUNNER_CAPABILITIES.filter((capability) => capability !== 'agent_options'),
   );
   expect(attach).not.toHaveProperty('agentOptions');
+  // The row says what runs: no options.
+  expect(
+    (await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`)).agentOptions,
+  ).toBeUndefined();
   const response = await api.request('POST', `/api/sessions/${session.id}/config`, {
     agentOptions: { fastMode: false },
   });

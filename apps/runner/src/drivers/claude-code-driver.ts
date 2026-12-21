@@ -395,6 +395,8 @@ class ClaudeCodeSession implements AgentSession {
   private canResume = false;
   /** Options asked for by the last `configure`, to tell a refusal from a choice. */
   private requestedOptions: AgentOptions = {};
+  /** Background tasks started and not ended yet (a window change would end them). */
+  private readonly openTasks = new Set<string>();
   private configuring = false;
   /** Mode last reported by the agent (session/new, then current_mode_update). */
   private currentMode: string | null = null;
@@ -647,6 +649,9 @@ class ClaudeCodeSession implements AgentSession {
       }
       this.requestedOptions = agentOptions;
     } catch (error) {
+      // A fatal error (for example another permission mode after a resume)
+      // stops the session: nothing to restore.
+      if (error instanceof FatalDriverError) throw error;
       // The effort picker is model-specific. A refusal after a successful
       // model switch must restore the previous pair before processing input.
       try {
@@ -687,21 +692,51 @@ class ClaudeCodeSession implements AgentSession {
         'This Claude Code version cannot change the auto-compact window of a running session',
       );
     }
+    if (this.openTasks.size > 0) {
+      // The resume restarts Claude Code, which ends its background tasks.
+      throw new Error(
+        'Stop the background tasks before changing the auto-compact window: the change restarts Claude Code',
+      );
+    }
+    const connection = this.connection;
     const { _meta: _previous, ...base } = request;
     const next: acp.NewSessionRequest = { ...claudeSettingsMeta(window), ...base };
+    const resume = (params: acp.NewSessionRequest) =>
+      connection.agent.request<acp.ResumeSessionResponse>(acp.methods.agent.session.resume, {
+        ...params,
+        sessionId,
+      });
     let resumed: acp.ResumeSessionResponse;
     try {
-      resumed = await this.connection.agent.request<acp.ResumeSessionResponse>(
-        acp.methods.agent.session.resume,
-        { ...next, sessionId },
-      );
+      resumed = await resume(next);
     } catch (error) {
+      // The adapter may have closed the old query before failing: reopen the
+      // session as it was, and stop for good when even that fails.
+      try {
+        this.applyResumed(await resume(request));
+      } catch (restore) {
+        if (restore instanceof FatalDriverError) throw restore;
+        throw new FatalDriverError(
+          `Claude Code could not restart after a failed auto-compact window change: ${errorText(restore)}`,
+          'agent_option_restart_failed',
+        );
+      }
       throw new Error(`Claude Code did not change the auto-compact window: ${errorText(error)}`, {
         cause: error,
       });
     }
     this.sessionRequest = next;
     this.openWindow = window;
+    this.applyResumed(resumed);
+  }
+
+  /**
+   * Takes the options and mode a `session/resume` answered with.
+   *
+   * @param resumed - The adapter's answer.
+   * @throws FatalDriverError when the resumed session is not in Manual mode.
+   */
+  private applyResumed(resumed: acp.ResumeSessionResponse): void {
     if (resumed.configOptions != null) this.updateConfigOptions(resumed.configOptions);
     if (resumed.modes != null) this.onModeReported(resumed.modes.currentModeId);
     this.throwIfFatal();
@@ -796,17 +831,19 @@ class ClaudeCodeSession implements AgentSession {
   private reportFastModeRefusal(before: string | undefined): void {
     const fast = this.toggleOption('fast');
     if (this.requestedOptions.fastMode !== true || before !== 'on') return;
-    if (fast !== undefined && fast.currentValue !== 'off') return;
-    const reason = fast?.description?.split(' — ').slice(1).join(' — ').trim();
+    // Gone with the model (the adapter keeps the intent), still pending or
+    // cooling down: not a refusal. The adapter explains a refusal in the
+    // option's description, and only then tells the user itself.
+    if (fast === undefined || fast.currentValue !== 'off') return;
+    const reason = fast.description?.split(' — ').slice(1).join(' — ').trim();
+    if (reason === undefined || reason === '') return;
     this.ctx.emit?.({
       type: 'agent.error',
       payload: {
         turnId: this.turn?.turn.turnId ?? null,
         fatal: false,
         code: 'agent_option_refused',
-        message: `Claude Code turned ${AGENT_OPTION_LABELS.fastMode.toLowerCase()} off${
-          reason === undefined || reason === '' ? '' : `: ${reason}`
-        }`,
+        message: `Claude Code turned ${AGENT_OPTION_LABELS.fastMode.toLowerCase()} off: ${reason}`,
       },
     });
   }
@@ -941,6 +978,7 @@ class ClaudeCodeSession implements AgentSession {
     const taskId = task.asyncTaskId;
     switch (task.sessionUpdate) {
       case 'async_task_spawned': {
+        this.openTasks.add(taskId);
         const tool =
           task.toolCallId === undefined ? undefined : this.recentTools.get(task.toolCallId);
         this.ctx.emit?.({
@@ -972,6 +1010,7 @@ class ClaudeCodeSession implements AgentSession {
             });
           return;
         }
+        this.openTasks.delete(taskId);
         this.ctx.emit?.({
           type: 'task.ended',
           payload: {
@@ -1360,7 +1399,7 @@ interface ClaudeToggles {
  * Models whose auto-compact window cannot be chosen: Haiku and Opus 4.5 (the
  * reference picker's rule; their window is Claude Code's own).
  */
-const FIXED_WINDOW_MODEL = /haiku|opus-4-5/i;
+const FIXED_WINDOW_MODEL = /haiku|opus[-\s.]?4[-.]5/i;
 
 /**
  * The `_meta` that gives Claude Code an auto-compact window.
@@ -1402,7 +1441,7 @@ function claudeModelOptions(
   const options: AgentModelOptions = {};
   if (toggles?.fastMode === true) options.fastMode = true;
   if (toggles?.ultracode === true) options.ultracode = true;
-  if (!FIXED_WINDOW_MODEL.test(id) && !FIXED_WINDOW_MODEL.test(label.replaceAll(' ', '-'))) {
+  if (!FIXED_WINDOW_MODEL.test(id) && !FIXED_WINDOW_MODEL.test(label)) {
     options.autoCompactWindows = [...AUTO_COMPACT_WINDOWS];
   }
   return Object.keys(options).length === 0 ? undefined : options;

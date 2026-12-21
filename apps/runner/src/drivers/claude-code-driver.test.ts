@@ -76,6 +76,13 @@ interface AgentOptions {
   fastRefusal?: string;
   /** The adapter advertises and answers `session/resume`. */
   resume?: boolean;
+  /**
+   * How `session/resume` fails: `once` refuses the new settings and accepts
+   * the old ones back, `always` refuses both, `bypass` reports another mode.
+   */
+  resumeFails?: 'once' | 'always' | 'bypass';
+  /** Name of the `reasoning` model row (default "Reasoning"). */
+  reasoningLabel?: string;
   stopWithOpenTool?: acp.StopReason;
   timeline?: boolean;
   systemPrompt?: boolean;
@@ -106,6 +113,8 @@ function scriptedAgent(options: AgentOptions = {}) {
     selected: [] as (string | null)[],
   };
   let cancelled: (() => void) | null = null;
+  /** The runner's side of the connection, once a session was opened. */
+  let notifyClient: ((update: Record<string, unknown>) => Promise<void>) | null = null;
   let model = 'default';
   let effort = 'default';
   const toggles: Record<string, string> = { fast: 'off', ultracode: 'off' };
@@ -131,7 +140,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       currentValue: model,
       options: [
         { value: 'default', name: 'Default' },
-        { value: 'reasoning', name: 'Reasoning' },
+        { value: 'reasoning', name: options.reasoningLabel ?? 'Reasoning' },
       ],
     },
     {
@@ -207,7 +216,12 @@ function scriptedAgent(options: AgentOptions = {}) {
         modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Manual' }] },
       };
     })
-    .onRequest(acp.methods.agent.session.new, ({ params }) => {
+    .onRequest(acp.methods.agent.session.new, ({ params, client }) => {
+      notifyClient = (update) =>
+        client.notify<{ sessionId: string; update: Record<string, unknown> }>('session/update', {
+          sessionId: 'acp-1',
+          update,
+        });
       if (options.failSessionNew === true) {
         throw acp.RequestError.authRequired();
       }
@@ -256,9 +270,16 @@ function scriptedAgent(options: AgentOptions = {}) {
     })
     .onRequest(acp.methods.agent.session.resume, ({ params }) => {
       seen.resumed.push(params._meta);
+      const failure = options.resumeFails;
+      if (failure === 'always' || (failure === 'once' && seen.resumed.length === 1)) {
+        throw acp.RequestError.internalError();
+      }
       return {
         configOptions: configOptions(),
-        modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Manual' }] },
+        modes: {
+          currentModeId: failure === 'bypass' ? 'bypassPermissions' : 'default',
+          availableModes: [{ id: 'default', name: 'Manual' }],
+        },
       };
     })
     .onRequest(acp.methods.agent.session.setConfigOption, ({ params, client }) => {
@@ -588,7 +609,12 @@ function scriptedAgent(options: AgentOptions = {}) {
       });
       return { stopReason: 'end_turn' as const };
     });
-  return { app, seen };
+  /** Sends a background task update outside a turn (raw wire method, as the adapter does). */
+  const taskUpdate = async (update: Record<string, unknown>) => {
+    if (notifyClient === null) throw new Error('No session yet');
+    await notifyClient(update);
+  };
+  return { app, seen, taskUpdate };
 }
 
 async function runTurn(
@@ -1139,6 +1165,129 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
           agentOptions: { autoCompactWindow: '200k' },
         }),
       ).rejects.toThrow('cannot change the auto-compact window of a running session');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('restores the toggles when a later step of the selection fails', async () => {
+    const agent = scriptedAgent({ modelSettings: true, agentOptions: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      await expect(
+        session.configure?.({ model: null, effort: 'xhigh', agentOptions: { ultracode: true } }),
+      ).rejects.toThrow('thought_level');
+      expect(agent.seen.settings).toEqual(['ultracode=on', 'ultracode=off']);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    ['once', 'Claude Code did not change the auto-compact window', false],
+    ['always', 'could not restart after a failed auto-compact window change', true],
+    ['bypass', 'permission mode', true],
+  ] as const)(
+    'reopens the session as it was when a window change fails (%s)',
+    async (resumeFails, message, fatal) => {
+      const agent = scriptedAgent({ modelSettings: true, resume: true, resumeFails });
+      const driver = new ClaudeCodeDriver({
+        connect: () => ({ target: agent.app, process: null }),
+      });
+      const session = await driver.startSession({
+        sessionId: 's',
+        workdir: '/w',
+        log: createLogger('silent'),
+      });
+      try {
+        const change = session.configure?.({
+          model: null,
+          effort: null,
+          agentOptions: { autoCompactWindow: '200k' },
+        });
+        await expect(change).rejects.toThrow(message);
+        await expect(change).rejects.toSatisfy(
+          (error) => error instanceof FatalDriverError === fatal,
+        );
+        if (resumeFails === 'once') {
+          // Retried with the settings it had: none.
+          expect(agent.seen.resumed).toHaveLength(2);
+          expect(agent.seen.resumed[1]).toBeUndefined();
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it('refuses to change the window while a background task runs', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      emit: () => undefined,
+    });
+    try {
+      await agent.taskUpdate({
+        sessionUpdate: 'async_task_spawned',
+        asyncTaskId: 'task-1',
+        name: 'watch',
+        taskType: 'shell',
+        canStop: true,
+      });
+      await expect(
+        session.configure?.({
+          model: null,
+          effort: null,
+          agentOptions: { autoCompactWindow: '200k' },
+        }),
+      ).rejects.toThrow('Stop the background tasks');
+      expect(agent.seen.resumed).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('offers no window choice on Opus 4.5 and Haiku', async () => {
+    const agent = scriptedAgent({ modelSettings: true, reasoningLabel: 'Opus 4.5' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      expect(session.modelCatalog?.()?.models[1]?.supportedOptions).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('stays quiet when fast mode goes away with the model or turns off without a reason', async () => {
+    const agent = scriptedAgent({ modelSettings: true, agentOptions: true, fastRefusal: '' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const events: DriverSessionEvent[] = [];
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      emit: (event) => events.push(event),
+    });
+    try {
+      await session.configure?.({
+        model: 'reasoning',
+        effort: null,
+        agentOptions: { fastMode: true },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events.filter((event) => event.type === 'agent.error')).toEqual([]);
     } finally {
       await session.close();
     }

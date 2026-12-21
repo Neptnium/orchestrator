@@ -64,6 +64,8 @@ class FakeAppServer {
   readonly received: Message[] = [];
   loggedIn = true;
   beforeLoginModels?: 'error' | 'empty';
+  /** `defaultServiceTier` of the default model (none when absent). */
+  defaultModelTier?: string;
   approvalDecision: unknown = null;
   accountResponse: unknown;
   loginScript?: (reply: (result: unknown) => void) => void;
@@ -196,7 +198,12 @@ class FakeAppServer {
                     additionalSpeedTiers: ['fast'],
                     defaultServiceTier: null,
                   }
-                : {}),
+                : this.defaultModelTier === undefined
+                  ? {}
+                  : {
+                      serviceTiers: [{ id: 'priority', name: 'Fast', description: '1.5x speed' }],
+                      defaultServiceTier: this.defaultModelTier,
+                    }),
             },
           ],
           nextCursor: secondPage ? null : 'next',
@@ -954,6 +961,38 @@ describe('CodexDriver (app-server, scripted)', () => {
         .map(({ params }) => (params as { serviceTier?: string }).serviceTier);
       // On, then explicitly standard speed once turned off, then Codex's own choice.
       expect(starts).toEqual(['priority', 'default', undefined]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('runs a model that is fast by default at standard speed while fast mode is off', async () => {
+    const server = new FakeAppServer();
+    server.defaultModelTier = 'priority';
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    // Default settings: the runtime never calls configure.
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    const turn = {
+      turnId: 't-1',
+      text: 'test',
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      requestPermission: () => Promise.resolve({ decision: 'deny' as const, optionId: null }),
+    };
+    try {
+      await session.runTurn(turn);
+      await session.runTurn(turn);
+      const tiers = server.received
+        .filter(({ method }) => method === 'turn/start')
+        .map(({ params }) => (params as { serviceTier?: string }).serviceTier);
+      // Sent once: Codex keeps a thread's tier for the following turns.
+      expect(tiers).toEqual(['default', undefined]);
     } finally {
       await session.close();
     }

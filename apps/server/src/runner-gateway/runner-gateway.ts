@@ -1262,8 +1262,16 @@ export class RunnerGateway {
           } else if (!supports('approval_modes')) {
             delete command.approvalMode;
           }
-          // An older runner would not apply them; the session then runs without.
-          if (!supports('agent_options')) delete command.agentOptions;
+          // An older runner would not apply them: the session runs without,
+          // and its row says so (Postgres matches what runs).
+          if (!supports('agent_options') && command.agentOptions !== undefined) {
+            delete command.agentOptions;
+            await this.db
+              .updateTable('sessions')
+              .set({ agent_options: '{}' })
+              .where('id', '=', command.sessionId)
+              .execute();
+          }
           if (!supports('git.branches')) {
             delete command.branch;
             delete command.baseBranch;

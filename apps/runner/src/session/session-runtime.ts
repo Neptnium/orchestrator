@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   AGENT_ACCOUNT_REVOKED,
+  AGENT_DRIVER_OPTIONS,
   agentOptionsProblem,
   applyAgentOptionsPatch,
   choosePermissionOption,
@@ -1997,6 +1998,8 @@ export class SessionRuntime {
       using _startupAbort = addAbortListener(startupSignal, () => {
         rejectOnAbort(new Error(errorMessage(startupSignal.reason)));
       });
+      // A new driver instance has none of the previous one's selection.
+      this.attemptedSettings = { model: null, effort: null };
       const active = await Promise.race([
         this.applySettings(agent, this.settings, null, startupSignal),
         interrupted,
@@ -2145,15 +2148,30 @@ export class SessionRuntime {
     if (isDeepStrictEqual(settings, this.attemptedSettings)) return this.agent === agent;
     try {
       if (agent.configure === undefined) throw new Error('The driver cannot change settings');
-      // Options the driver cannot apply at all are refused here, the same for
-      // every driver; the driver refuses those its current model does not take.
+      // Options the driver cannot apply at all (for example those of the
+      // driver before a handoff) are dropped with a notice, so the model and
+      // effort still apply; the driver refuses those its model does not take.
       const problem = agentOptionsProblem(
         this.store.state.session.driver,
         undefined,
         settings.agentOptions,
       );
-      if (problem !== null) throw new Error(problem);
-      await agent.configure(settings);
+      if (problem !== null) {
+        await this.emit({
+          type: 'agent.error',
+          payload: { turnId, message: truncate(problem), code: 'model_unavailable', fatal: false },
+        });
+      }
+      const applicable = AGENT_DRIVER_OPTIONS[this.store.state.session.driver];
+      const agentOptions = Object.fromEntries(
+        Object.entries(settings.agentOptions ?? {}).filter(([name]) =>
+          (applicable as readonly string[]).includes(name),
+        ),
+      );
+      const { agentOptions: _requested, ...selection } = settings;
+      await agent.configure(
+        Object.keys(agentOptions).length === 0 ? selection : { ...selection, agentOptions },
+      );
     } catch (error) {
       if (this.agent !== agent) return false;
       if (error instanceof FatalDriverError) throw error;

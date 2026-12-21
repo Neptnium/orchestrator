@@ -1767,15 +1767,17 @@ export class SessionsService {
       await this.requireCapability(session, 'approval_modes');
     if (settings.agentOptions !== undefined) {
       await this.requireCapability(session, 'agent_options');
-      // Checked against the catalog the session's own runner reported, for
-      // the model in effect after this change. A change of model alone is
-      // not: the Claude driver knows a model's options only once selected,
-      // so the runner refuses (with an `agent.error`) what the model lacks.
+      // The options this change turns on, checked against the catalog the
+      // session's own runner reported, for the model in effect after it.
+      // Options already on are not checked again, so turning one off always
+      // works; nor is a change of model alone: the Claude driver knows a
+      // model's options only once selected, so the runner refuses (with an
+      // `agent.error`) what the model lacks.
       requireAgentOptions(
         AgentDriverIdSchema.parse(session.driver),
         await sessionModelReport(this.db, sessionId),
         settings.model === undefined ? session.model : settings.model,
-        applyAgentOptionsPatch(session.agent_options, settings.agentOptions),
+        applyAgentOptionsPatch({}, settings.agentOptions),
       );
     }
     return this.send(

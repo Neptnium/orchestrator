@@ -583,6 +583,8 @@ class CodexSession implements AgentSession {
   private currentModel: string | null = null;
   private settings: AgentSettings = { model: null, effort: null };
   private appliedSettings = this.settings;
+  /** Whether a turn of this app-server already sent a service tier. */
+  private serviceTierSent = false;
   private rejectLogin: ((error: Error) => void) | null = null;
   private readonly loginWaiters = new Map<
     string,
@@ -805,7 +807,19 @@ class CodexSession implements AgentSession {
     const params = { threadId, input };
     const { model, effort } = this.settings;
     const changed = this.settings !== this.appliedSettings;
-    if (!changed) return rpc.request('turn/start', params, TurnStartResult);
+    if (!changed) {
+      // A model fast by default runs at standard speed while fast mode is off.
+      const serviceTier = this.serviceTierSent
+        ? undefined
+        : this.serviceTierOverride(this.currentModel ?? this.defaultModel ?? undefined);
+      const started = await rpc.request(
+        'turn/start',
+        serviceTier === undefined ? params : { ...params, serviceTier },
+        TurnStartResult,
+      );
+      if (serviceTier !== undefined) this.serviceTierSent = true;
+      return started;
+    }
     try {
       this.validateSettings(this.settings);
       const effectiveModel =
@@ -844,6 +858,7 @@ class CodexSession implements AgentSession {
         TurnStartResult,
       );
       this.appliedSettings = this.settings;
+      if (serviceTier !== undefined) this.serviceTierSent = true;
       if (modelOverride !== undefined) this.currentModel = modelOverride;
       this.ctx.onModelsChanged?.();
       return started;
@@ -857,7 +872,11 @@ class CodexSession implements AgentSession {
         type: 'agent.error',
         payload: {
           turnId: turn.turnId,
-          message: 'Codex could not apply the requested model settings',
+          // A local refusal says which setting; Codex's own answer does not.
+          message:
+            error instanceof RpcRequestError
+              ? 'Codex could not apply the requested model settings'
+              : `Codex could not apply the requested model settings: ${error instanceof Error ? error.message : String(error)}`,
           code: 'model_unavailable',
           fatal: false,
         },
