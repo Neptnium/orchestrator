@@ -9,6 +9,7 @@ import {
   organizationMergeRulesPath,
   type PolicySettings,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OrganizationPoliciesService } from '../src/organizations/organization-policies.service.js';
 import { ApiClient } from './harness.js';
@@ -119,6 +120,32 @@ describe('saving the merge rules', () => {
         sandboxConcurrency: { perUser },
       });
     }
+  });
+
+  it('saves when a sandbox tier it does not touch is above a ceiling lowered since', async () => {
+    // As after an operator lowered the installation ceiling: the tier saved
+    // before stays in the policy, readable, and capped when a sandbox starts.
+    const bounds = (await test.api.json<PolicySettings>('GET', policiesPath)).sandboxResourceBounds;
+    if (bounds === undefined) throw new Error('no sandbox resource bounds');
+    const above = { default: { cpus: bounds.ceiling.cpus + 1 } };
+    await sql`
+      update organizations
+      set policy = ${JSON.stringify({ sandboxResources: above, approvalsToMerge: 1 })}::jsonb
+      where id = ${organizationId}
+    `.execute(test.db);
+    expect(await stored()).toEqual({ sandboxResources: above, approvalsToMerge: 1 });
+
+    const saved = await test.api.request('PUT', rulesPath, { approvalsToMerge: 2 });
+    expect(saved.status).toBe(200);
+    expect(await stored()).toEqual({ sandboxResources: above, approvalsToMerge: 2 });
+
+    // Saving that tier again, as a change of the sandbox policy, is still refused.
+    const refused = await test.api.request('PUT', policiesPath, {
+      sandboxResources: above,
+      approvalsToMerge: 2,
+    });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ code: 'sandbox_resource_tier_above_bound' });
   });
 
   it('refuses what the policy refuses: a number out of bounds, another field, an unknown team', async () => {
