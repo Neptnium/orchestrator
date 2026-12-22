@@ -97,12 +97,14 @@ function projectStartingSize(
  * (`projectStartingSize`), read against the workspace's starting size
  * now: the organization's policy, else the installation's.
  *
- * The rows are locked before they are read, so a server of the previous
- * version saving a project during a rolling upgrade waits and then writes
- * from the rewritten row. A removed field it writes afterwards is ignored
- * when read (`RETIRED_PROJECT_SANDBOX_FIELDS`) and left out of the next
- * save. The policies and installation settings read are locked against
- * changes until the migration commits.
+ * The project rows are locked before they are read, so a server of the
+ * previous version saving a project during a rolling upgrade waits and then
+ * writes from the rewritten row. A removed field it writes afterwards is
+ * ignored when read (`RETIRED_PROJECT_SANDBOX_FIELDS`) and left out of the
+ * next save. The policies and installation settings are read from a
+ * snapshot, without row locks: the previous version locks an organization
+ * before a project, and the opposite order here could deadlock. A starting
+ * size saved in the workspace while the migration runs is not seen by it.
  * @param db - Database in the migration transaction.
  */
 export async function up(db: Db): Promise<void> {
@@ -119,20 +121,33 @@ export async function up(db: Db): Promise<void> {
   `.execute(db);
   if (projects.length === 0) return;
 
+  // Read without row locks: a request of the previous version locks an
+  // organization row, then a project row (PATCH /api/projects/:id/access);
+  // locking the organization here, after the projects, could deadlock it.
   const { rows: organizations } = await sql<{ id: string; policy: unknown }>`
-    select id, policy from organizations order by id for share
+    select id, policy from organizations
   `.execute(db);
-  const { rows: settings } = await sql<{ key: string; value: unknown; source: string }>`
-    select key, value, source from installation_settings
-    where key in (${SETTING_KEYS.cpus}, ${SETTING_KEYS.memoryBytes})
-    for share
+  // One statement, one snapshot: the import writes its rows and its mark in
+  // one transaction, so the mark and the rows read here agree.
+  const { rows: snapshot } = await sql<{ imported: boolean; settings: unknown }>`
+    select
+      exists (select 1 from installation_settings_imports where area = 'sandboxes') as imported,
+      coalesce(
+        (select jsonb_agg(jsonb_build_object('key', key, 'value', value, 'source', source))
+          from installation_settings
+          where key in (${SETTING_KEYS.cpus}, ${SETTING_KEYS.memoryBytes})),
+        '[]'::jsonb
+      ) as settings
   `.execute(db);
-  const { rows: imports } = await sql<{ area: string }>`
-    select area from installation_settings_imports where area = 'sandboxes' for share
-  `.execute(db);
+  const imported = snapshot[0]?.imported === true;
+  const settings = (Array.isArray(snapshot[0]?.settings) ? snapshot[0].settings : []) as {
+    key: string;
+    value: unknown;
+    source: string;
+  }[];
   const rows = new Map(settings.map(({ key, value, source }) => [key, { value, source }]));
   const installation = Object.fromEntries(
-    RESOURCES.map((resource) => [resource, installationStart(resource, imports.length > 0, rows)]),
+    RESOURCES.map((resource) => [resource, installationStart(resource, imported, rows)]),
   ) as Record<Resource, number>;
   const policies = new Map(organizations.map(({ id, policy }) => [id, record(policy)]));
 

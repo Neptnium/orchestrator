@@ -235,6 +235,93 @@ it('keeps the starting size each project had and drops its other sandbox caps', 
         .rows[0]?.settings;
     expect(await read(below)).toEqual({ sandboxResources: { default: { cpus: 2.5 } } });
     expect(await read(at)).toEqual({});
+
+    // A copy of the environment decides nothing until the sandboxes area is
+    // imported (the variable, unset here, does: 2 vCPU); the import's mark
+    // and rows are read together, and the row then decides (4 vCPU).
+    await sql`update installation_settings set value = '4'::jsonb, source = 'environment'
+      where key = 'sandboxes.defaultCpus'`.execute(db);
+    const copied = await insert('copied', { sandboxResources: { default: { cpus: 3 } } });
+    await up(db);
+    expect(await read(copied)).toEqual({});
+    await sql`insert into installation_settings_imports (area) values ('sandboxes')`.execute(db);
+    const imported = await insert('imported', { sandboxResources: { default: { cpus: 3 } } });
+    await up(db);
+    expect(await read(imported)).toEqual({ sandboxResources: { default: { cpus: 3 } } });
+  } finally {
+    await db.destroy();
+    await database.drop();
+  }
+});
+
+it('takes no organization lock after the project locks, so a request locking both in the other order does not deadlock', async () => {
+  const database = await createTestDatabase();
+  const db = createDatabase(database.url);
+  try {
+    const migrations = await migrationProvider.getMigrations();
+    const prior = Object.fromEntries(
+      Object.entries(migrations).filter(([name]) => name < migration),
+    );
+    const migrator = new Migrator({
+      db,
+      provider: { getMigrations: () => Promise.resolve(prior) },
+    });
+    expect((await migrator.migrateToLatest()).error).toBeUndefined();
+    const ownerId = randomUUID();
+    const organizationId = randomUUID();
+    const projectId = randomUUID();
+    await sql`insert into organizations (id, name, slug, is_default, policy)
+      values (${organizationId}, 'Locks', 'locks', true, ${JSON.stringify(workspace)}::jsonb)`.execute(
+      db,
+    );
+    await sql`insert into users (id, email, password_hash, current_organization_id)
+      values (${ownerId}, 'starting-size-locks@example.com', 'x', ${organizationId})`.execute(db);
+    await sql`insert into projects
+      (id, organization_id, owner_id, name, repo_url, default_branch, branch_prefix, color,
+        initial, settings)
+      values (${projectId}, ${organizationId}, ${ownerId}, 'locks', 'https://example.com/a.git',
+        'main', 'orch', '#7b61ff', 'p',
+        ${JSON.stringify({ sandboxResources: { pidsLimit: 64 } })}::jsonb)`.execute(db);
+
+    // A request of the previous version (PATCH /api/projects/:id/access):
+    // the organization row first, then the project row.
+    let organizationHeld!: () => void;
+    const held = new Promise<void>((resolve) => (organizationHeld = resolve));
+    let proceed!: () => void;
+    const go = new Promise<void>((resolve) => (proceed = resolve));
+    const request = db.transaction().execute(async (tx) => {
+      await sql`select id from organizations where id = ${organizationId} for no key update`.execute(
+        tx,
+      );
+      organizationHeld();
+      await go;
+      await sql`select id from projects where id = ${projectId} for update`.execute(tx);
+    });
+    await held;
+    let done = false;
+    const migrated = db
+      .transaction()
+      .execute((tx) => up(tx))
+      .finally(() => {
+        done = true;
+      });
+    // Set by the migration's callback, which the loop cannot see.
+    const finished = () => done;
+    // Wait until the migration is done or blocked on a lock the request holds.
+    for (let tries = 0; tries < 200 && !finished(); tries++) {
+      const { rows } = await sql<{ waiting: number }>`
+        select count(*)::int as waiting from pg_stat_activity
+        where wait_event_type = 'Lock' and query ilike '%from organizations%'
+      `.execute(db);
+      if ((rows[0]?.waiting ?? 0) > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    proceed();
+    const results = await Promise.allSettled([request, migrated]);
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
+    const { rows } = await sql<{ settings: unknown }>`
+      select settings from projects where id = ${projectId}`.execute(db);
+    expect(rows[0]?.settings).toEqual({});
   } finally {
     await db.destroy();
     await database.drop();

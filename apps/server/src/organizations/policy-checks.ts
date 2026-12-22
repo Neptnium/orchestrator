@@ -3,6 +3,7 @@ import {
   effectiveApprovalsToMerge,
   agentAllowlistViolation,
   formatSandboxMemory,
+  formatSandboxMemoryLimit,
   SANDBOX_RESOURCE_TIER_LABELS,
   SANDBOX_RESOURCE_TIERS,
   SANDBOX_TIER_RESOURCES,
@@ -401,8 +402,11 @@ export function projectStartingSizeRefusals(
     if (value <= maximum[resource]) return [];
     const shown = (amount: number) =>
       resource === 'cpus' ? `${String(amount)} vCPU` : formatSandboxMemory(amount);
+    // The limit as the GiB field can save it, not rounded above it.
+    const limit =
+      resource === 'cpus' ? shown(maximum[resource]) : formatSandboxMemoryLimit(maximum[resource]);
     return [
-      `A project's sandboxes can start with ${shown(maximum[resource])} of ${resource === 'cpus' ? 'CPU' : 'memory'} at most (requested ${shown(value)}): the automatic approval maximum, set in Settings › Sandboxes › Size.`,
+      `A project's sandboxes can start with ${limit} of ${resource === 'cpus' ? 'CPU' : 'memory'} at most (requested ${shown(value)}): the automatic approval maximum, set in Settings › Sandboxes › Size.`,
     ];
   });
 }

@@ -1,5 +1,6 @@
 import {
   formatSandboxMemory,
+  formatSandboxMemoryLimit,
   GIB,
   ProjectSettingsPatchSchema,
   SANDBOX_TIER_RESOURCES,
@@ -232,6 +233,18 @@ function shown(resource: TierResource, value: number): string {
 }
 
 /**
+ * A limit as people can type it: memory in GiB the field saves within the
+ * limit, never rounded above it.
+ *
+ * @param resource - CPU or memory.
+ * @param value - Cores, or bytes.
+ * @returns "4 vCPU" or "1.236 GiB".
+ */
+function shownLimit(resource: TierResource, value: number): string {
+  return resource === 'cpus' ? `${String(value)} vCPU` : formatSandboxMemoryLimit(value);
+}
+
+/**
  * A stored amount as the field shows it: vCPU as is, bytes in GiB.
  *
  * @param resource - CPU or memory.
@@ -397,7 +410,7 @@ function SizeSource({
       . Type a value to use another starting size in this project, up to{' '}
       {cpus !== undefined && memoryBytes !== undefined ? (
         <span className="font-medium text-ink-2">
-          {shown('cpus', cpus)} and {shown('memoryBytes', memoryBytes)}
+          {shownLimit('cpus', cpus)} and {shownLimit('memoryBytes', memoryBytes)}
         </span>
       ) : (
         "the workspace's automatic approval maximum"
@@ -408,35 +421,10 @@ function SizeSource({
 }
 
 /**
- * Refuses typed amounts above the workspace's automatic approval maximum,
- * as the server does (a stored value unchanged is accepted: the server
- * clamps it).
- *
- * @param size - The starting size typed.
- * @param saved - The stored starting size.
- * @param maximum - The workspace's automatic approval maximum, where known.
- * @returns The first refusal, or null.
- */
-function aboveMaximum(
-  size: SandboxComputeTier,
-  saved: SandboxComputeTier | undefined,
-  maximum: Partial<Record<TierResource, number>>,
-): string | null {
-  for (const resource of SANDBOX_TIER_RESOURCES) {
-    const value = size[resource];
-    const limit = maximum[resource];
-    if (value === undefined || limit === undefined || value === saved?.[resource]) continue;
-    if (value > limit) {
-      return `A project's sandboxes can start with ${shown(resource, limit)} of ${resource === 'cpus' ? 'CPU' : 'memory'} at most: the automatic approval maximum, set in Settings › Sandboxes › Size.`;
-    }
-  }
-  return null;
-}
-
-/**
  * The "Size" section: the starting CPU and memory of the project's
  * sandboxes. A field left empty uses the workspace's starting size; a value
- * may be lower or higher, up to the workspace's automatic approval maximum.
+ * may be lower or higher, up to the workspace's automatic approval maximum,
+ * which the server checks (a refusal rereads the maximum shown).
  * When the workspace lowered that maximum below a stored value, the
  * section says which size applies. The section holds the draft, the save
  * and its error: the optimistic update of a save changes the saved size,
@@ -476,17 +464,18 @@ function SandboxSizeSection({ project }: RowProps) {
       setInvalid(result.error.issues[0]?.message ?? 'Check the sandbox size.');
       return;
     }
-    const refusal = aboveMaximum(size, saved, maximum);
-    if (refusal !== null) {
-      setInvalid(refusal);
-      return;
-    }
+    // The server checks the value against the current maximum, which may
+    // have changed since the policy was read: no local refusal.
     setInvalid(null);
     patch.mutate(
       { settings: result.data },
       {
         onSuccess: () => {
           setDraft(null);
+        },
+        onError: () => {
+          // A refusal names the maximum; show the current one next to it.
+          if (organizationId !== undefined) void policy.refetch();
         },
       },
     );
@@ -537,7 +526,7 @@ function SandboxSizeSection({ project }: RowProps) {
         <SizeSource link={link} maximum={maximum} />
         {clamped.map(({ resource, value, limit }) => (
           <FieldMessage key={resource} tone="note">
-            {`The workspace's automatic approval maximum is now ${shown(resource, limit)}: new sandboxes start with ${shown(resource, limit)}, not the ${shown(resource, value)} saved here.`}
+            {`The workspace's automatic approval maximum is now ${shownLimit(resource, limit)}: new sandboxes start with ${shownLimit(resource, limit)}, not the ${shown(resource, value)} saved here.`}
           </FieldMessage>
         ))}
         {changed && (

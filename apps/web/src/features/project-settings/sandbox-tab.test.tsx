@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { GIB } from '@app/protocol';
+import { GIB, type PolicySettings } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
@@ -36,9 +36,13 @@ afterEach(() => {
  * Opens the Sandbox tab of a project in an organization.
  *
  * @param initial - The project as the server holds it.
+ * @param policy - The organization's policy response.
  * @returns The app and the server.
  */
-async function openSandbox(initial = settingsProjectInOrganization) {
+async function openSandbox(
+  initial = settingsProjectInOrganization,
+  policy: PolicySettings = settingsOrganizationPolicy,
+) {
   const server = settingsServer(initial);
   // The artifacts fixture owns the policies route with an empty policy.
   const policyPath = `/api/organizations/${initial.organizationId ?? ''}/policies`;
@@ -46,7 +50,7 @@ async function openSandbox(initial = settingsProjectInOrganization) {
     route: settingsUrl('sandbox', `/projects/${project.id}/board`),
     respond: async (request) =>
       request.method === 'GET' && request.pathname === policyPath
-        ? json(200, settingsOrganizationPolicy)
+        ? json(200, policy)
         : server.respond(request),
     mock: {
       sampleProject: server.project(),
@@ -166,21 +170,47 @@ describe('Sandbox tab inherited fields', () => {
     expect(patches(app.requests)[1]).toEqual({ settings: { sandboxResources: null } });
   });
 
-  it("refuses a starting size above the workspace's automatic maximum, naming it", async () => {
-    const { app } = await openSandbox();
+  it('lets the server decide a value above the cached maximum, and rereads the maximum', async () => {
+    // Another administrator may have raised the maximum since the tab read it.
+    const { app, server } = await openSandbox();
     const cpu = await waitFor(() => {
       const field = sizeField(CPU);
       return field.placeholder === '2' ? field : null;
     });
+    const policyReads = () => app.requests.filter(({ path }) => path.endsWith('/policies')).length;
+    const before = policyReads();
+    const refusal =
+      "A project's sandboxes can start with 4 vCPU of CPU at most (requested 5 vCPU): the automatic approval maximum, set in Settings › Sandboxes › Size.";
+    server.refuseNext(error(400, 'Bad Request', refusal));
     typeInto(cpu, '5');
     click(buttonNamed('Save sandbox size'));
-    await waitFor(() =>
-      sizeText().includes(
-        "A project's sandboxes can start with 4 vCPU of CPU at most: the automatic approval maximum, set in Settings › Sandboxes › Size.",
-      ),
-    );
-    expect(patches(app.requests)).toEqual([]);
+    await waitFor(() => sizeText().includes(refusal));
+    expect(patches(app.requests)).toEqual([
+      { settings: { sandboxResources: { default: { cpus: 5 } } } },
+    ]);
     expect(sizeField(CPU).value).toBe('5');
+    await waitFor(() => policyReads() > before);
+    // Accepted when the server allows it.
+    click(buttonNamed('Save sandbox size'));
+    await waitFor(() => server.project().settings.sandboxResources?.default?.cpus === 5);
+  });
+
+  it('shows a memory maximum the GiB field can save', async () => {
+    const odd = Math.round(1.236 * GIB);
+    const { app, server } = await openSandbox(settingsProjectInOrganization, {
+      ...settingsOrganizationPolicy,
+      policy: {
+        sandboxResources: {
+          default: { cpus: 2, memoryBytes: GIB },
+          autoApproveMax: { cpus: 4, memoryBytes: odd },
+        },
+      },
+    });
+    await waitFor(() => sizeText().includes('up to 4 vCPU and 1.236 GiB.'));
+    typeInto(sizeField(MEMORY), '1.236');
+    click(buttonNamed('Save sandbox size'));
+    await waitFor(() => patches(app.requests).length === 1);
+    await waitFor(() => server.project().settings.sandboxResources?.default?.memoryBytes === odd);
   });
 
   it('says which size applies when the workspace lowered its maximum below the saved one', async () => {
