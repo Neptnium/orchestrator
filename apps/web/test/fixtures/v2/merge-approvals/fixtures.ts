@@ -1,12 +1,10 @@
 import { PolicySettingsSchema } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
-import { teamDirectory } from '../organizations/teams.ts';
 
 /*
- * The "approvals to merge" policy layers: an organization asking for 1
- * approval, its first team for 2, over instance defaults asking for none.
- * The organization policies route (artifacts fixture) answers them under
- * `approvalsPolicy`.
+ * The "approvals to merge" policy: an organization asking for 1 approval. A
+ * project can ask for more in its own settings. The organization policies
+ * route (artifacts fixture) answers it under `approvalsPolicy`.
  */
 
 declare module '../contracts.ts' {
@@ -16,9 +14,9 @@ declare module '../contracts.ts' {
   }
 }
 
-/** Policy settings with approvals to merge on the organization and a team. */
+/** Policy settings with approvals to merge on the organization. */
 export const approvalsPolicySettings = PolicySettingsSchema.parse({
-  policy: { approvalsToMerge: 1, teamApprovalsToMerge: { [teamDirectory.teams[0]!.id]: 2 } },
+  policy: { approvalsToMerge: 1 },
   instanceDefaults: {},
   affectedProjects: [],
 });
