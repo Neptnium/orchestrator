@@ -151,7 +151,19 @@ What GitLab offers, and what the server uses, is in
 a sandbox only gets a credential that GitLab itself confines to the
 session's checkout, for reads too.
 
-Run `glab` from the checkout you want to inspect. The wrapper can authenticate
+Run `glab` from the checkout you want to inspect, or pass `-R <group>/<project>`
+from the workspace root of a session with several repositories (without it,
+the command lists the checkouts). `glab mr create` opens the session's merge
+request through the app, as `orch-pr` does, and `glab mr update` changes its
+title, description or draft state (the `Draft:` prefix of the title), for the
+session's own merge request only; `glab mr merge` points to `orch-merge`, and
+other writes are refused. A public project no connection serves opens in the
+session's views without a credential, read-only (its issue without comments,
+its merge request without the file list), on gitlab.com and the hosts of the
+installation's connections. See [protocol.md](protocol.md), "Provider CLIs in
+the sandbox".
+
+The wrapper can authenticate
 read-only API commands when the connection can already issue a confined
 project access token for that repository. It requests a Reporter token with
 `read_api` and `read_repository` and supplies it to that invocation only.
