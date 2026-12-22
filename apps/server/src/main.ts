@@ -1,5 +1,5 @@
 import { JsonLogger } from './common/logger.js';
-import { loadConfig } from './config/config.js';
+import { loadConfig, retiredAgentHostVariables } from './config/config.js';
 import { tracingLogFields } from './observability/observability-config.js';
 import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
@@ -25,6 +25,12 @@ const TRACE_FLUSH_BUDGET_MS = 3_000;
 
 const config = loadConfig(process.env);
 const logger = new JsonLogger(config.logLevel);
+const retired = retiredAgentHostVariables(process.env);
+if (retired.length > 0) {
+  logger.warn('the agent host execution mode was removed: these variables are ignored', {
+    variables: retired,
+  });
+}
 let tracing: TracingHandle | null = null;
 if (config.tracing !== null) {
   // Loaded only when configured: without an endpoint the SDK is never imported.

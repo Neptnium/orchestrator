@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { AgentExecutionModeSchema } from './agent-host.js';
 import { ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AgentDriverIdSchema, IdSchema } from './common.js';
 import { EgressRuleTextSchema } from './egress.js';
@@ -175,7 +174,6 @@ export const ApprovalsToMergeSchema = z.int().min(0).max(MAX_APPROVALS_TO_MERGE)
  * {@link effectiveApprovalsToMerge}.
  */
 export const OrganizationPolicySchema = z.strictObject({
-  allowedAgentExecutionModes: z.array(AgentExecutionModeSchema).max(2).optional(),
   allowedAgents: z.array(AgentDriverIdSchema).max(20).optional(),
   allowedModels: z.partialRecord(AgentDriverIdSchema, z.array(ModelIdSchema).max(100)).optional(),
   maxApprovalMode: ApprovalModeSchema.optional(),
@@ -201,6 +199,26 @@ export const OrganizationPolicySchema = z.strictObject({
 
 /** The organization's policy, the one policy layer of an installation. */
 export type OrganizationPolicy = z.infer<typeof OrganizationPolicySchema>;
+
+/**
+ * Fields an earlier version kept in a policy, dropped when a stored one is
+ * read: `allowedAgentExecutionModes` (the removed agent host mode), which a
+ * server of the previous version can still write during a rolling upgrade.
+ */
+export const RETIRED_POLICY_FIELDS = ['allowedAgentExecutionModes'] as const;
+
+/**
+ * Reads a policy as stored, by this version or an earlier one: like
+ * {@link OrganizationPolicySchema}, after dropping the
+ * {@link RETIRED_POLICY_FIELDS}. Requests still use the strict schema.
+ */
+export const StoredOrganizationPolicySchema = z.preprocess((value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  const retired = new Set<string>(RETIRED_POLICY_FIELDS);
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(([field]) => !retired.has(field)),
+  );
+}, OrganizationPolicySchema);
 
 /**
  * A project setting that prevents new sessions under the current policy.

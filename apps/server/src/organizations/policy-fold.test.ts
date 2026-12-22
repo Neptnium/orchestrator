@@ -135,32 +135,6 @@ describe('maxApprovalMode', () => {
   );
 });
 
-describe('allowedAgentExecutionModes', () => {
-  const modes = ['in_sandbox', 'agent_host'] as const;
-  it.each(
-    pairs<(typeof modes)[number][]>([
-      [],
-      ['in_sandbox'],
-      ['agent_host'],
-      ['in_sandbox', 'agent_host'],
-    ]),
-  )('instance %j, organization %j', (instance, organization) => {
-    const layers = [
-      withField('allowedAgentExecutionModes', instance),
-      withField('allowedAgentExecutionModes', organization),
-    ];
-    for (const mode of modes) {
-      expect(
-        refused(projectPolicyViolations(after(layers[0]!, layers[1]!), settings(), config(), mode)),
-      ).toEqual(
-        refused(
-          projectPolicyViolations(before(layers[0]!, layers[1]!), settings(), config(), mode),
-        ),
-      );
-    }
-  });
-});
-
 describe.each(['requireRestrictedEgress', 'requireHardenedSandbox'] as const)('%s', (field) => {
   it.each(pairs([true, false]))('instance %s, organization %s', (instance, organization) => {
     const layers = [withField(field, instance), withField(field, organization)];

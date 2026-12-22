@@ -265,6 +265,38 @@ Check release notes for session changes beyond protocol compatibility, such as
 the earlier [real-agent credential changes](real-agents.md#upgrading). Update
 custom sandbox images to the target release's base for new provisioning.
 
+## Agent host mode removed
+
+The agent host execution mode, which ran the agent process in a separate
+service outside the sandbox, is removed. Every session runs its agent in its
+sandbox. If your installation never set `ORCH_AGENT_EXECUTION_MODE` or
+enabled the `agent-host` Compose profile or Helm's `agentHost`, nothing
+changes. Otherwise:
+
+1. Before the upgrade, let the sessions that run on the agent host finish
+   their turn, then stop the agent host service
+   (`docker compose --profile agent-host stop agent-host`). A session that
+   was in hosted mode must be recreated after the upgrade: its sandbox keeps
+   the runner it was started with, which still expects the agent host.
+2. Upgrade. The migration removes the mode from stored sessions, settings,
+   commands and policies. It only changes data, so the rolling update above
+   works: the mode's column and tables stay for the previous version's
+   replicas, unused by this one,
+   until a later release removes them. With Compose,
+   `docker compose up -d --remove-orphans` removes the stopped `agent-host`
+   container, which the new Compose file no longer defines. Helm removes the
+   agent host Deployment; delete its Secret if nothing else uses it.
+3. Remove `ORCH_AGENT_EXECUTION_MODE` and the `ORCH_AGENT_HOST_*` variables
+   from your environment, and the `agentHost` block from your Helm values.
+   Until then they are ignored, whatever their value, and the server logs
+   one warning at startup that names those still set.
+
+The organization policy "Limit agent execution modes"
+(`allowedAgentExecutionModes`) goes with the mode: the migration removes it
+from stored policies, the policies API refuses it like any unknown field, and
+a stored policy that still has it (written by a replica of the previous
+version during the update) is read without it.
+
 ## Docker Compose
 
 1. Back up the installation. Use the target release's Compose files in the

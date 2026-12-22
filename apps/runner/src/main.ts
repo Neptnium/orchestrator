@@ -6,15 +6,11 @@
  * @packageDocumentation
  */
 import { rm } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import {
   SANDBOX_SUSPENDED_EXIT_CODE,
   SandboxOrphanStopMinutesSchema,
   SHARED_AGENT_HOME_FILE_ENV,
 } from '@app/protocol';
-import { runHostedClaudeProcess } from './agent-host/claude-process.js';
-import { runAgentHost } from './agent-host/host.js';
-import { runHostedFakeProcess } from './agent-host/fake-process.js';
 import { ConfigError, loadConfigFromEnv, type RunnerConfig } from './config.js';
 import { configureRunnerTls } from './connection/runner-tls.js';
 import { createLogger, errorMessage, LOG_LEVELS } from './log.js';
@@ -157,16 +153,4 @@ async function main(): Promise<void> {
   }
 }
 
-switch (process.env.ORCH_AGENT_HOST_ROLE) {
-  case 'host':
-    await runAgentHost(fileURLToPath(import.meta.url));
-    break;
-  case 'claude-child':
-    await runHostedClaudeProcess();
-    break;
-  case 'child':
-    await runHostedFakeProcess();
-    break;
-  default:
-    await main();
-}
+await main();

@@ -426,7 +426,7 @@ Popover anchored under the bell, `width: 440px`, max-height with scroll. Header 
 
 - Access labels organization-wide visibility “Everyone in the organization” and limited visibility “Private”.
 - Project settings fill the content pane on desktop and the screen on phones, with tab navigation on the left on desktop and as a separate screen on phones.
-- Eight tabs, in this order: General (name, avatar, session prefix, danger zone), Repositories (repositories, default branch, merge rules, auto review), Access, Agents (roles, then MCP servers and Cues sections), Sandbox (image, size, idle stop, extra hosts, shared orchestrator sandbox, agent execution, setup and cleanup scripts), Environment, Memory, Integrations (issue tracker, chat notifications, webhooks). An old `settingsTab` id (scripts, mcp, cues, notifications, issue-tracker, webhooks) opens the tab that now holds it, and the URL is rewritten to it.
+- Eight tabs, in this order: General (name, avatar, session prefix, danger zone), Repositories (repositories, default branch, merge rules, auto review), Access, Agents (roles, then MCP servers and Cues sections), Sandbox (image, size, idle stop, extra hosts, shared orchestrator sandbox, setup and cleanup scripts), Environment, Memory, Integrations (issue tracker, chat notifications, webhooks). An old `settingsTab` id (scripts, mcp, cues, notifications, issue-tracker, webhooks) opens the tab that now holds it, and the URL is rewritten to it.
 - The active tab scrolls below its title as one scroll area; a merged part keeps its own section heading. The scripts' Save changes bar closes the scripts section of Sandbox.
 - General ends with a Danger zone row and a red Archive project button that opens a confirmation with a secondary Cancel.
 

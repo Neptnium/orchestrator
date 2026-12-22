@@ -169,27 +169,27 @@ describe('Sandbox tab inherited fields', () => {
     await waitFor(() => hasText('Server default.Set by the server administrator.', dialog));
   });
 
-  it('resets the image and where agents run to the server default', async () => {
+  it('resets the image to the server default', async () => {
     const { app, server } = await openSandbox({
       ...settingsProjectInOrganization,
       settings: {
         ...settingsProjectInOrganization.settings,
-        agentExecutionMode: 'in_sandbox',
         sandboxImage: { kind: 'dockerfile', path: 'Dockerfile' },
       },
     });
-    click(buttonNamed('Reset agent execution to inherited'));
-    await waitFor(() => server.project().settings.agentExecutionMode === undefined);
     click(await waitFor(() => buttonNamed('Reset the sandbox image to inherited')));
     await waitFor(() => server.project().settings.sandboxImage === null);
-    expect(patches(app.requests)).toEqual([
-      { settings: { agentExecutionMode: null } },
-      { settings: { sandboxImage: null } },
-    ]);
-    const select = settingsDialog()!.querySelector<HTMLSelectElement>(
-      'select[aria-label="Agent execution"]',
-    )!;
-    expect(select.value).toBe('');
+    expect(patches(app.requests)).toEqual([{ settings: { sandboxImage: null } }]);
+  });
+
+  it('no longer offers where agents run, even for a project that stored the removed mode', async () => {
+    // As an older server could still send it.
+    const legacy = { ...settingsProjectInOrganization.settings, agentExecutionMode: 'agent_host' };
+    await openSandbox({ ...settingsProjectInOrganization, settings: legacy });
+    const dialog = settingsDialog()!;
+    expect(hasText('Share the orchestrator sandbox', dialog)).toBe(true);
+    expect(dialog.querySelector('select[aria-label="Agent execution"]')).toBeNull();
+    expect(hasText('Agent execution', dialog)).toBe(false);
   });
 
   it('follows the link to the Policies page, closing the settings', async () => {

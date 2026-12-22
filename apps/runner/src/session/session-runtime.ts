@@ -2100,7 +2100,6 @@ export class SessionRuntime {
    */
   private async prepareAgentCredential(): Promise<boolean> {
     this.agentCredential = null;
-    if (this.store.state.session.agentExecutionMode === 'agent_host') return true;
     const endpoint = this.deps.environmentEndpoint;
     if (endpoint === undefined) {
       this.agentCredential = { variables: {}, modelGateway: null };

@@ -474,15 +474,9 @@ export class SandboxesService {
           .execute();
       }
       const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
-      const hosted = await tx
-        .selectFrom('sessions')
-        .select('id')
-        .where('sandbox_id', '=', sandboxId)
-        .where('agent_execution_mode', '=', 'agent_host')
-        .executeTakeFirst();
       // The agent credential is sealed to this key's public half when the
       // runner asks for it; the private half never leaves the container env.
-      const credentialKey = hosted === undefined ? createSandboxCredentialKey() : null;
+      const credentialKey = createSandboxCredentialKey();
       // A runner suspended before its first attach can start on the retained
       // volume with the ordinary attach path. There is no driver to restore yet.
       const initialAttach =
@@ -496,9 +490,7 @@ export class SandboxesService {
               .executeTakeFirst()
           : undefined;
       const wakeAttemptId = resume && initialAttach === undefined ? randomUUID() : null;
-      const agentHome = await (
-        hosted === undefined ? this.agentHomeFor(tx, sandbox) : Promise.resolve(null)
-      ).catch(async (error: unknown) => {
+      const agentHome = await this.agentHomeFor(tx, sandbox).catch(async (error: unknown) => {
         if (!(error instanceof CatalogProbeInProgress)) throw error;
         await this.jobs.complete(tx, job, signal);
         await this.jobs.send(
@@ -523,7 +515,7 @@ export class SandboxesService {
         ...(resume && sandbox.has_shared_sessions && sandbox.wake_session_id !== null
           ? { [SANDBOX_WAKE_SESSION_ENV]: sandbox.wake_session_id }
           : {}),
-        ...(credentialKey === null ? {} : { [AGENT_CREDENTIAL_KEY_ENV]: credentialKey.privateKey }),
+        [AGENT_CREDENTIAL_KEY_ENV]: credentialKey.privateKey,
         ...(agentHome === null ? {} : { [AGENT_HOME_ENV]: AGENT_HOME_DIR }),
         ...(agentHome?.sharedFile === undefined
           ? {}
@@ -616,7 +608,7 @@ export class SandboxesService {
           resource_memory_bytes: provision.resources.memoryBytes,
           volume_ref: handle.volumeRef,
           generation: nextGeneration(),
-          agent_credential_key: credentialKey?.publicKey ?? null,
+          agent_credential_key: credentialKey.publicKey,
           agent_home_account_id: agentHomeAccountId,
           updated_at: sql<Date>`clock_timestamp()`,
         })
@@ -629,9 +621,7 @@ export class SandboxesService {
           token_hash: hashToken(token),
           sandbox_id: sandboxId,
           generation,
-          scopes: [...RUNNER_TOKEN_SCOPES].filter((scope) =>
-            hosted === undefined ? scope !== 'agent_host' : scope !== 'agent_credential',
-          ),
+          scopes: [...RUNNER_TOKEN_SCOPES],
         })
         .execute();
       if (agentHomeAccountId !== null) {
@@ -681,7 +671,7 @@ export class SandboxesService {
   ) {
     const { layers, settings, session } = await this.policies.forSandbox(db, sandbox.id, lock);
     const violations = [
-      ...projectPolicyViolations(layers, settings, this.config, session?.agent_execution_mode),
+      ...projectPolicyViolations(layers, settings, this.config),
       ...imagePolicyViolations(layers, sandbox.image_source),
       ...(session === undefined
         ? []

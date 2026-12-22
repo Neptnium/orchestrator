@@ -83,7 +83,6 @@ type Definition = Omit<SettingsSection, 'group'>;
 
 const POLICY_ROWS = [
   'Allowed agents',
-  'Agent execution modes',
   'Allowed models',
   'Extra egress hosts',
   'Custom image registries',

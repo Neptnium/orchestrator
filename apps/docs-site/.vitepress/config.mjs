@@ -143,7 +143,6 @@ export default defineConfig({
           { text: 'GitHub', link: '/docs/github.html' },
           { text: 'GitLab', link: '/docs/gitlab.html' },
           { text: 'Agents and accounts', link: '/docs/real-agents.html' },
-          { text: 'Agent host execution', link: '/docs/agent-host.html' },
           { text: 'Models', link: '/configure.html#models' },
           { text: 'Sandbox images', link: '/docs/sandbox-images.html' },
         ],

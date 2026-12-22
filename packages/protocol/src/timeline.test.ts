@@ -420,7 +420,6 @@ describe('capabilities', () => {
       'network.denied',
       'workspace.seed',
       'session.recovery',
-      'agent_host',
       'git.repositories',
     ]);
   });

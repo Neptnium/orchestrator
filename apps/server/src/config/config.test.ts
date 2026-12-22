@@ -6,7 +6,7 @@ import { parseEnv } from 'node:util';
 import { APP_SLUG, MAX_BROWSER_FRAME_RATE } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { LARGEST_BROWSER_FRAME_BYTES } from '../browser/frame-rate-limiter.js';
-import { DEFAULT_GITHUB_API_URL, loadConfig } from './config.js';
+import { DEFAULT_GITHUB_API_URL, loadConfig, retiredAgentHostVariables } from './config.js';
 
 const base = {
   ORCH_DATABASE_URL: 'postgres://x',
@@ -15,6 +15,24 @@ const base = {
 };
 
 describe('config', () => {
+  it('ignores the variables of the removed agent host mode, even invalid ones, and names them', () => {
+    const retired = {
+      ORCH_AGENT_EXECUTION_MODE: 'agent_host',
+      ORCH_AGENT_HOST_TOKEN: 'short',
+      ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: 'not-a-boolean',
+      ORCH_AGENT_HOST_URL: 'wss://server.example.com/api/runner/agent-host',
+    };
+    expect(() => loadConfig({ ...base, ...retired })).not.toThrow();
+    expect(retiredAgentHostVariables({ ...base, ...retired })).toEqual([
+      'ORCH_AGENT_EXECUTION_MODE',
+      'ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE',
+      'ORCH_AGENT_HOST_TOKEN',
+      'ORCH_AGENT_HOST_URL',
+    ]);
+    expect(retiredAgentHostVariables({ ...base, ORCH_AGENT_EXECUTION_MODES: 'x' })).toEqual([]);
+    expect(retiredAgentHostVariables(base)).toEqual([]);
+  });
+
   it('enables the fake agent in development and allows deployments to override the default', () => {
     expect(loadConfig({ ...base, NODE_ENV: 'development' }).fakeAgentEnabled).toBe(true);
     expect(loadConfig({ ...base, NODE_ENV: 'production' }).fakeAgentEnabled).toBe(false);

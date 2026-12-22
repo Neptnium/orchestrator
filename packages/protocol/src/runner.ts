@@ -1,13 +1,5 @@
 import { z } from 'zod';
 import {
-  AGENT_HOST_CAPABILITY,
-  AgentExecutionModeSchema,
-  HostedHostFrameSchema,
-  HostedHostReplySchema,
-  HostedSandboxFrameSchema,
-  HostedSandboxReplySchema,
-} from './agent-host.js';
-import {
   PreviewAbortMessageSchema,
   PreviewAckMessageSchema,
   PreviewDataMessageSchema,
@@ -219,7 +211,6 @@ export const RUNNER_CAPABILITIES = [
   'network.denied',
   WORKSPACE_SEED_CAPABILITY,
   SESSION_RECOVERY_CAPABILITY,
-  AGENT_HOST_CAPABILITY,
   'git.repositories',
 ] as const;
 
@@ -262,7 +253,6 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     handoffPauseId: IdSchema.optional(),
     name: z.string(),
     driver: AgentDriverIdSchema,
-    agentExecutionMode: AgentExecutionModeSchema.optional(),
     repoUrl: z.string().nullable(),
     /** Frozen project repositories. Absent for sessions with only a legacy URL. */
     repositories: RunnerRepositorySnapshotSchema.optional(),
@@ -536,8 +526,6 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     message: z.string(),
   }),
   WorkspaceResponseMessageSchema,
-  HostedSandboxFrameSchema,
-  HostedHostFrameSchema,
   OrchestratorRequestMessageSchema,
   BrowserResponseMessageSchema,
   PreviewPortsMessageSchema,
@@ -597,8 +585,6 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('error'), code: z.string(), message: z.string() }),
   WorkspaceRequestMessageSchema,
-  HostedSandboxReplySchema,
-  HostedHostReplySchema,
   OrchestratorResponseMessageSchema,
   BrowserRequestMessageSchema,
   PreviewOpenMessageSchema,
