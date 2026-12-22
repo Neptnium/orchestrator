@@ -865,58 +865,106 @@ export async function checkQuotas(
   }
 
   const limits = await readRunningLimits(tx);
-  const sessions = opensSession
-    ? { total: transfers ? null : limits.sessionsTotal, person: limits.sessionsPerPerson }
-    : { total: null, person: null };
-  const sandboxes = allocatesSandbox
-    ? {
-        total: transfers ? null : limits.runningTotal,
-        person: limits.runningPerPerson,
-        project: transfers || projectId === null ? null : limits.runningPerProject,
-      }
-    : { total: null, person: null, project: null };
-  if (
-    sessions.total === null &&
-    sessions.person === null &&
-    sandboxes.total === null &&
-    sandboxes.person === null &&
-    sandboxes.project === null
-  ) {
-    return;
+  const sessionsTotal = opensSession && !transfers ? limits.sessionsTotal : null;
+  const sessionsPerson = opensSession ? limits.sessionsPerPerson : null;
+  const sandboxesTotal = allocatesSandbox && !transfers ? limits.runningTotal : null;
+  const sandboxesPerson = allocatesSandbox ? limits.runningPerPerson : null;
+  const sandboxesProject =
+    allocatesSandbox && !transfers && projectId !== null ? limits.runningPerProject : null;
+  // Each count runs only when its own limit applies.
+  if (sessionsTotal !== null || sessionsPerson !== null) {
+    // Counted across the installation: a leaf lock serializes the session
+    // checks, which no capacity lock covers (a join opens a session only).
+    // Sandbox admissions already hold the capacity lock.
+    await sql`select pg_advisory_xact_lock(hashtext('orch.running-at-once'))`.execute(tx);
+    if (sessionsTotal !== null) {
+      checkRunningLimit(
+        'organization',
+        'session',
+        await runningCounts.sessions(tx, null),
+        sessionsTotal,
+      );
+    }
+    if (sessionsPerson !== null) {
+      checkRunningLimit(
+        'member',
+        'session',
+        await runningCounts.sessions(tx, userId),
+        sessionsPerson,
+      );
+    }
   }
-  // Counted across the installation: one leaf lock serializes the checks a
-  // capacity lock does not cover (a join opens a session only).
-  await sql`select pg_advisory_xact_lock(hashtext('orch.running-at-once'))`.execute(tx);
-  const {
-    rows: [counts],
-  } = await sql<{
-    sessions: number;
-    member_sessions: number;
-    sandboxes: number;
-    member_sandboxes: number;
-    project_sandboxes: number;
-  }>`
-    select
-      (select count(*) from sessions where status not in (${sql.join(TERMINAL_SESSION_STATUSES)}))::int
-        as sessions,
-      (select count(*) from sessions where owner_id = ${userId}
-        and status not in (${sql.join(TERMINAL_SESSION_STATUSES)}))::int as member_sessions,
-      count(*)::int as sandboxes,
-      count(*) filter (where owner_id = ${userId})::int as member_sandboxes,
-      count(*) filter (where project_id = ${projectId})::int as project_sandboxes
-    from (
-      select owner_id, project_id from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
-      union all
-      select user_id, null from agent_logins where model_probe and cleaned_at is null
-    ) slots
-  `.execute(tx);
-  if (counts === undefined) throw new Error('Missing running counts');
-  checkRunningLimit('organization', 'session', counts.sessions, sessions.total);
-  checkRunningLimit('member', 'session', counts.member_sessions, sessions.person);
-  checkRunningLimit('organization', 'sandbox', counts.sandboxes, sandboxes.total);
-  checkRunningLimit('member', 'sandbox', counts.member_sandboxes, sandboxes.person);
-  checkRunningLimit('project', 'sandbox', counts.project_sandboxes, sandboxes.project);
+  if (sandboxesTotal !== null || sandboxesPerson !== null || sandboxesProject !== null) {
+    const counts = await runningCounts.sandboxes(tx, userId, projectId);
+    checkRunningLimit('organization', 'sandbox', counts.total, sandboxesTotal);
+    checkRunningLimit('member', 'sandbox', counts.person, sandboxesPerson);
+    checkRunningLimit('project', 'sandbox', counts.project, sandboxesProject);
+  }
 }
+
+/** Sandboxes running at once: in total, of one person, of one project. */
+export interface RunningSandboxCounts {
+  /** Every active sandbox and model probe of the installation. */
+  total: number;
+  /** Those the person owns. */
+  person: number;
+  /** Those of the project. */
+  project: number;
+}
+
+/**
+ * The counts behind the limits of Settings › Sandboxes › Running at once,
+ * across the installation. `checkQuotas` runs each one only when its limit
+ * is set; they are methods of one object so a test can watch which ran.
+ */
+export const runningCounts = {
+  /**
+   * Counts the sessions open at once (not terminal).
+   *
+   * @remarks
+   * Without an owner it reads every session that is not terminal: no index
+   * covers that filter, so it scans the table. It only runs when the total
+   * session limit is set.
+   * @param db - Database or transaction.
+   * @param ownerId - The person, or null for every session.
+   * @returns The count.
+   */
+  async sessions(db: DbOrTx, ownerId: string | null): Promise<number> {
+    const { rows } = await sql<{ count: number }>`
+      select count(*)::int as count from sessions
+      where status not in (${sql.join(TERMINAL_SESSION_STATUSES)})
+        ${ownerId === null ? sql`` : sql`and owner_id = ${ownerId}`}
+    `.execute(db);
+    return rows[0]?.count ?? 0;
+  },
+
+  /**
+   * Counts the sandboxes running at once (active sandboxes and model probes):
+   * in total, of one person, of one project.
+   * @param db - Database or transaction.
+   * @param userId - The person.
+   * @param projectId - The project, or null.
+   * @returns The three counts.
+   */
+  async sandboxes(
+    db: DbOrTx,
+    userId: string,
+    projectId: string | null,
+  ): Promise<RunningSandboxCounts> {
+    const { rows } = await sql<RunningSandboxCounts>`
+      select
+        count(*)::int as total,
+        count(*) filter (where owner_id = ${userId})::int as person,
+        count(*) filter (where project_id = ${projectId})::int as project
+      from (
+        select owner_id, project_id from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
+        union all
+        select user_id, null from agent_logins where model_probe and cleaned_at is null
+      ) slots
+    `.execute(db);
+    return rows[0] ?? { total: 0, person: 0, project: 0 };
+  },
+};
 
 /** The limits of Settings › Sandboxes › Running at once; null sets none. */
 export interface RunningLimits {
