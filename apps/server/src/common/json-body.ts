@@ -1,4 +1,4 @@
-import { SAML_PROVIDERS_PATH } from '@app/protocol';
+import { NETWORK_SETTINGS_PATH, SAML_PROVIDERS_PATH } from '@app/protocol';
 import { SCIM_MEDIA_TYPE, SCIM_SCHEMA } from '../scim/scim-protocol.js';
 import { STATUS_CODES } from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -55,6 +55,8 @@ export function jsonBodyParser(): (
   // 50 KiB with every byte escaped (6 bytes), plus the title, tags and scope.
   const parseContext = express.json({ limit: '320kb' });
   const parseScim = express.json({ limit: '512kb', type: [SCIM_MEDIA_TYPE, 'application/json'] });
+  // 1,000 allowed-host rules of up to 261 characters, JSON-escaped.
+  const parseNetwork = express.json({ limit: '1mb' });
   return (request, response, next) => {
     const large =
       ENVIRONMENT_PATH.test(request.path) ||
@@ -67,6 +69,8 @@ export function jsonBodyParser(): (
     const context =
       (request.method === 'POST' || request.method === 'PUT') &&
       CONTEXT_WRITE_PATH.test(request.path);
+    const network =
+      request.method === 'PUT' && request.path.toLowerCase() === NETWORK_SETTINGS_PATH;
     const parser = scim
       ? parseScim
       : metadata
@@ -77,7 +81,9 @@ export function jsonBodyParser(): (
             ? parseAgentInstructions
             : context
               ? parseContext
-              : parse;
+              : network
+                ? parseNetwork
+                : parse;
     parser(request, response, (error?: unknown) => {
       if (error === undefined || error === null) {
         next();
