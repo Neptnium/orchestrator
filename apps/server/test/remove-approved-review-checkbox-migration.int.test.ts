@@ -11,7 +11,7 @@ import { createDatabase, type Db } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
 import { createTestDatabase } from './harness.js';
 
-const NAME = '0945-remove-approved-review-checkbox';
+const NAME = '0947-remove-approved-review-checkbox';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let db: Db;
