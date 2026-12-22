@@ -661,7 +661,9 @@ describe('orchestrator home', () => {
     });
     expect(created.status).toBe(201);
     expect(created.session).toMatchObject({ model: 'fake-reasoning', agentOptions });
-    expect((await attach(created.session)).command).toMatchObject({
+    // A runner that takes agent options gets them in its first configuration.
+    const withOptions = [...CAPABILITIES, 'agent_options'];
+    expect((await attach(created.session, withOptions)).command).toMatchObject({
       role: 'orchestrator',
       model: 'fake-reasoning',
       agentOptions,
@@ -674,7 +676,7 @@ describe('orchestrator home', () => {
     const started = await ensure(project.id, { model: 'fake-reasoning', agentOptions });
     expect(started.status).toBe(200);
     expect(started.session).toMatchObject({ model: 'fake-reasoning', agentOptions });
-    const lead = await attach(started.session);
+    const lead = await attach(started.session, withOptions);
     expect(lead.command).toMatchObject({ model: 'fake-reasoning', agentOptions });
     const history = await api.json<EventsPage>('GET', `/api/sessions/${started.session.id}/events`);
     expect(history.events[0]).toMatchObject({
