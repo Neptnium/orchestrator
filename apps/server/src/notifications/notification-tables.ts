@@ -67,7 +67,7 @@ export interface NotificationTables {
     id: number;
     public_key: string;
     private_key_ciphertext: Buffer;
-    /** Which key sealed `private_key_ciphertext` (migration 0999-push-key-derivation). */
+    /** Which key sealed `private_key_ciphertext` (migration 0939-push-key-derivation). */
     sealed_with: ColumnType<VapidSealingKey, VapidSealingKey | undefined, VapidSealingKey>;
   };
 }
