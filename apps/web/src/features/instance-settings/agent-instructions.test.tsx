@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
+  CONTEXT_SETTINGS_PAGE_PATH,
   organizationAgentInstructionsPath,
 } from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -22,7 +23,10 @@ it('hides the Organization page from members and guards direct visits', async ()
     route: page,
     mock: { organizationAccount: organizationAccount('member') },
   });
-  expect(named('nav[aria-label="Settings sections"] a', 'Agent instructions')).toBeNull();
+  // Knowledge opens on the Context tab: the instructions are not theirs.
+  expect(named('nav[aria-label="Settings sections"] a', 'Knowledge')?.getAttribute('href')).toBe(
+    CONTEXT_SETTINGS_PAGE_PATH,
+  );
   expect(
     named('main p[role="status"]', 'Organization administrator access is required.'),
   ).not.toBeNull();
@@ -30,7 +34,7 @@ it('hides the Organization page from members and guards direct visits', async ()
   expect(app.requests.some((request) => request.path === path)).toBe(false);
 });
 
-it('opens from the Organization group, shows built-in rules and saves Markdown', async () => {
+it('opens from Knowledge in the Organization group, shows built-in rules and saves Markdown', async () => {
   const app = await renderApp({
     route: '/settings',
     mock: { organizationAccount: organizationAccount('admin') },
@@ -39,7 +43,10 @@ it('opens from the Organization group, shows built-in rules and saves Markdown',
       return json(200, request.method === 'PUT' ? request.body : { markdown: 'Existing rules' });
     },
   });
-  click(named('nav [aria-label="Organization"] a', 'Agent instructions')!);
+  click(named('nav [aria-label="Organization"] a', 'Knowledge')!);
+  await waitFor(() =>
+    named('main nav[aria-label="Knowledge tabs"] a[aria-current="page"]', 'Instructions'),
+  );
   const editor = await waitFor(() =>
     field<HTMLTextAreaElement>('Organization instructions (Markdown)'),
   );

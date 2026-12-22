@@ -331,17 +331,31 @@ export function usePaletteItems(): PaletteItems {
       ['Organization settings', sections.organization],
     ] as const) {
       for (const section of entries) {
-        list.push({
-          id: `settings:${section.path}`,
-          group: 'settings',
-          title: section.label,
-          subtitle: scope,
-          keywords: [...section.rows, 'settings'],
-          icon: section.icon,
-          run: () => {
-            void navigate({ to: section.path });
-          },
-        });
+        // A section with tabs gives one item per tab the user may open, so a
+        // match on a tab's name or rows opens that tab, not the first one.
+        const pages =
+          section.tabs.length === 0
+            ? [{ path: section.path, title: section.label, rows: section.rows }]
+            : section.tabs.map((tab) => ({
+                path: tab.path,
+                title: `${section.label} › ${tab.label}`,
+                rows: section.entries
+                  .filter((entry) => entry.path === tab.path)
+                  .map((entry) => entry.label),
+              }));
+        for (const page of pages) {
+          list.push({
+            id: `settings:${page.path}`,
+            group: 'settings',
+            title: page.title,
+            subtitle: scope,
+            keywords: [section.label, ...page.rows, 'settings'],
+            icon: section.icon,
+            run: () => {
+              void navigate({ to: page.path });
+            },
+          });
+        }
       }
     }
 

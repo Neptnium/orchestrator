@@ -295,6 +295,35 @@ async function desktop() {
     settingsMain.getByRole('cell', { name: 'Login', exact: true }).first(),
   ).toBeVisible();
 
+  step('open People, switch to its Teams tab, and find a former page name');
+  await settingsNav
+    .getByRole('group', { name: 'Organization', exact: true })
+    .getByRole('link', { name: 'People', exact: true })
+    .click();
+  await expect(page).toHaveURL(new URL('/settings/organization/members', baseUrl).href);
+  await expect(settingsMain.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
+  // Members, Teams and Invitations are tabs of one section.
+  const peopleTabs = settingsMain.getByRole('navigation', { name: 'People tabs', exact: true });
+  await expect(peopleTabs.getByRole('link', { name: 'Members', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  await peopleTabs.getByRole('link', { name: 'Teams', exact: true }).click();
+  await expect(page).toHaveURL(new URL('/settings/organization/teams', baseUrl).href);
+  await expect(settingsNav.getByRole('link', { name: 'People', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  // A former page name still finds its settings, now on Agents and models.
+  await settingsNav
+    .getByRole('searchbox', { name: 'Search settings', exact: true })
+    .fill('model routing');
+  await settingsMain.getByRole('link', { name: /^Model routing/ }).click();
+  await expect(page).toHaveURL(new URL('/settings/agents', baseUrl).href);
+  await expect(
+    settingsNav.getByRole('link', { name: 'Agents and models', exact: true }),
+  ).toHaveAttribute('aria-current', 'page');
+
   step('log out and visit a protected URL');
   await button(settingsNav, 'Back').click();
   // Back leaves Settings for the page it was opened from.

@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { SSO_PROVIDERS_PATH, SSO_SETTINGS_PAGE_PATH, ssoProviderPath } from '@app/protocol';
+import {
+  SIGN_IN_SETTINGS_PAGE_PATH,
+  SSO_PROVIDERS_PATH,
+  SSO_SETTINGS_PAGE_PATH,
+  ssoProviderPath,
+} from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
@@ -35,6 +40,12 @@ function card(name: string): HTMLElement {
   return item;
 }
 
+/**
+ * The new provider form. Sign-in also has the login lifetime form, above it,
+ * which is not labelled by a heading.
+ */
+const PROVIDER_FORM = 'form[aria-labelledby]';
+
 /** Opens the page and waits for the list. */
 async function openPage(
   options: Parameters<typeof renderApp>[0] = { route: SSO_SETTINGS_PAGE_PATH },
@@ -66,12 +77,18 @@ function inputValues(): string[] {
 }
 
 describe('the single sign-on page', () => {
-  it('is a section of the instance settings', async () => {
-    await openPage();
+  it('is the Single sign-on tab of Sign-in, in the instance settings', async () => {
+    // The former address opens Sign-in.
+    const { router } = await openPage();
+    expect(router.state.location.pathname).toBe(SIGN_IN_SETTINGS_PAGE_PATH);
     const sections = document.querySelector('nav[aria-label="Settings sections"]');
-    expect(sections?.querySelector('a[aria-current="page"]')?.textContent).toBe('Single sign-on');
+    expect(sections?.querySelector('a[aria-current="page"]')?.textContent).toBe('Sign-in');
     expect(named('nav[aria-label="Settings sections"] a', 'Source control')).not.toBeNull();
-    expect(document.querySelector('main h2')?.textContent).toBe('Single sign-on');
+    expect(document.querySelector('main h2')?.textContent).toBe('Sign-in');
+    expect(
+      document.querySelector('main nav[aria-label="Sign-in tabs"] a[aria-current="page"]')
+        ?.textContent,
+    ).toBe('Single sign-on');
   });
 
   it('lists the providers with what an admin needs to set them up', async () => {
@@ -100,11 +117,11 @@ describe('the single sign-on page', () => {
     typeInto(field<HTMLInputElement>('Client ID')!, 'client-123.apps.googleusercontent.com');
     typeInto(field<HTMLInputElement>('Client secret')!, 'fake-client-secret-for-tests');
     typeInto(field<HTMLInputElement>('Allowed email domains')!, 'Example.com, @acme.io acme.io');
-    const toggle = document.querySelector<HTMLButtonElement>('form [role="switch"]');
+    const toggle = document.querySelector<HTMLButtonElement>(`${PROVIDER_FORM} [role="switch"]`);
     if (toggle === null) throw new Error('No switch');
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     click(toggle);
-    click(buttonIn('form', 'Add provider'));
+    click(buttonIn(PROVIDER_FORM, 'Add provider'));
 
     await waitFor(() => cardNames().includes('Google Workspace'));
     expect(
@@ -119,7 +136,7 @@ describe('the single sign-on page', () => {
       allowedDomains: ['example.com', 'acme.io'],
       passwordLogin: false,
     });
-    expect(document.querySelector('form')).toBeNull();
+    expect(document.querySelector(PROVIDER_FORM)).toBeNull();
     expect(inputValues()).not.toContain('fake-client-secret-for-tests');
     expect(card('Google Workspace').textContent).toContain('Created for example.com, acme.io');
     expect(document.activeElement?.textContent).toBe('Identity providers');
@@ -133,7 +150,7 @@ describe('the single sign-on page', () => {
     await waitFor(() => field('Display name'));
     typeInto(field<HTMLInputElement>('Issuer URL')!, 'http://idp.example.com');
     typeInto(field<HTMLInputElement>('Allowed email domains')!, 'example.com, *.acme.io');
-    click(buttonIn('form', 'Add provider'));
+    click(buttonIn(PROVIDER_FORM, 'Add provider'));
     await waitFor(() => hasText('Enter the name the login page shows'));
     expect(hasText('Use lower-case letters, digits and hyphens, starting with a letter')).toBe(
       true,
@@ -162,7 +179,7 @@ describe('the single sign-on page', () => {
     typeInto(field<HTMLInputElement>('Issuer URL')!, 'https://accounts.google.com/x');
     typeInto(field<HTMLInputElement>('Client ID')!, 'client');
     typeInto(field<HTMLInputElement>('Client secret')!, 'fake-client-secret-for-tests');
-    click(buttonIn('form', 'Add provider'));
+    click(buttonIn(PROVIDER_FORM, 'Add provider'));
     await waitFor(() => hasText('Enter the client secret again to retry.'));
     expect(
       hasText(
