@@ -159,8 +159,14 @@ it('allows Blob media only on the exact publication viewer document route', asyn
   for (const appRoute of ['/', '/login', `${PUBLISHED_ARTIFACT_VIEW_PATH}-other`]) {
     const response = await anonymous.request('GET', appRoute);
     expect(response.status).toBe(200);
+    // The application's pages: images of provider documents from GitHub's
+    // image hosts and map tiles, and still no Blob.
     expect(response.headers.get('content-security-policy')).toBe(
-      `${baseline}; frame-src 'self' ${frames}`,
+      `${baseline}; img-src 'self' https://camo.githubusercontent.com ` +
+        'https://private-user-images.githubusercontent.com ' +
+        'https://user-images.githubusercontent.com https://github.com/user-attachments/ ' +
+        'https://github-production-user-asset-6210df.s3.amazonaws.com ' +
+        `https://tile.openstreetmap.org; frame-src 'self' ${frames}`,
     );
     await response.body?.cancel();
   }

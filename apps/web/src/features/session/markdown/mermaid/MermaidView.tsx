@@ -9,6 +9,49 @@ export const DIAGRAM_TIMEOUT_MS = 20_000;
 /** Largest size believed from the frame, in pixels either way. */
 const MAX_DIAGRAM_SIDE = 20_000;
 
+/**
+ * Design tokens a diagram is drawn with (`--color-<name>` of theme.css), so
+ * that it reads in both themes: surfaces and inks for shapes and text, the
+ * status hues for the slices of a pie.
+ */
+export const DIAGRAM_TOKENS = [
+  'panel',
+  'surface',
+  'surface-2',
+  'surface-3',
+  'ink',
+  'ink-2',
+  'ink-3',
+  'on-light',
+  'blue',
+  'green',
+  'orange',
+  'violet',
+  'pink',
+  'red',
+] as const;
+
+/** A colour as theme.css writes one: hexadecimal, or `rgb()` / `rgba()` of numbers. */
+const PLAIN_COLOR = /^(?:#[0-9a-f]{3,8}|rgba?\([\d\s.,%/]{1,40}\))$/i;
+
+/**
+ * The colours sent to the diagram frame: the value of each token, kept only
+ * when it is a plain colour (the frame checks again). Nothing of a
+ * diagram's text is in them.
+ *
+ * @param read - Gives the value of a custom property (`--color-ink`).
+ * @returns Token name to colour; a token without a plain colour is left out,
+ *   and the frame then keeps the library's own palette.
+ */
+export function diagramColors(read: (property: string) => string): Record<string, string> {
+  const colors: Record<string, string> = {};
+  for (const token of DIAGRAM_TOKENS) {
+    const value = read(`--color-${token}`).trim();
+    if (PLAIN_COLOR.test(value)) colors[token] = value;
+  }
+  return colors;
+}
+
 /** The size of a drawn diagram, as its frame says. */
 interface DiagramSize {
   width: number;
@@ -99,6 +142,8 @@ function DiagramFrame({ source, onState, dark }: DiagramFrameProps) {
     const element = frame.current;
     if (!loaded || element === null) return;
     const settle = setTimeout(() => {
+      // The application's tokens, as the theme in force computes them.
+      const tokens = getComputedStyle(element);
       request.current += 1;
       clearTimeout(timer.current);
       timer.current = setTimeout(() => {
@@ -114,6 +159,7 @@ function DiagramFrame({ source, onState, dark }: DiagramFrameProps) {
           text: source,
           script: new URL(mermaidScript, window.location.href).href,
           dark,
+          colors: diagramColors((property) => tokens.getPropertyValue(property)),
         },
         '*',
       );

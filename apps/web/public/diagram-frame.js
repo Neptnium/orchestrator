@@ -20,6 +20,95 @@
   const MAX_EDGES = 400;
   const root = document.getElementById('diagram');
   let library = null;
+  /** A colour as the application's tokens write one, and nothing else. */
+  const PLAIN_COLOR = /^(?:#[0-9a-f]{3,8}|rgba?\([\d\s.,%/]{1,40}\))$/i;
+  /** The tokens a palette needs; without one of them the library's own theme is used. */
+  const TOKENS = [
+    'panel',
+    'surface',
+    'surface-2',
+    'surface-3',
+    'ink',
+    'ink-2',
+    'ink-3',
+    'on-light',
+    'blue',
+    'green',
+    'orange',
+    'violet',
+    'pink',
+    'red',
+  ];
+
+  /**
+   * The diagram's palette from the application's design tokens, so that
+   * shapes, text and the slices of a pie read in both themes.
+   *
+   * @param {unknown} colors - Token name to colour, as the application sent it.
+   * @param {boolean} dark - Dark theme.
+   * @returns {object | null} Theme variables, or null when a token is missing or is not a plain colour.
+   */
+  function palette(colors, dark) {
+    if (typeof colors !== 'object' || colors === null) return null;
+    const c = {};
+    for (const token of TOKENS) {
+      const value = colors[token];
+      if (typeof value !== 'string' || !PLAIN_COLOR.test(value)) return null;
+      c[token] = value;
+    }
+    const hues = [c.blue, c.green, c.orange, c.violet, c.pink, c.red];
+    const slices = {};
+    for (let index = 0; index < 12; index += 1) {
+      slices[`pie${String(index + 1)}`] = hues[index % hues.length];
+    }
+    return {
+      darkMode: dark,
+      background: c.panel,
+      textColor: c.ink,
+      titleColor: c.ink,
+      lineColor: c['ink-2'],
+      primaryColor: c['surface-2'],
+      primaryTextColor: c.ink,
+      primaryBorderColor: c['ink-3'],
+      secondaryColor: c['surface-3'],
+      secondaryTextColor: c.ink,
+      secondaryBorderColor: c['ink-3'],
+      tertiaryColor: c.surface,
+      tertiaryTextColor: c.ink,
+      tertiaryBorderColor: c['ink-3'],
+      mainBkg: c['surface-2'],
+      nodeBorder: c['ink-3'],
+      clusterBkg: c.surface,
+      clusterBorder: c['ink-3'],
+      edgeLabelBackground: c.panel,
+      actorBkg: c['surface-2'],
+      actorBorder: c['ink-3'],
+      actorTextColor: c.ink,
+      actorLineColor: c['ink-3'],
+      signalColor: c['ink-2'],
+      signalTextColor: c.ink,
+      labelBoxBkgColor: c['surface-2'],
+      labelBoxBorderColor: c['ink-3'],
+      labelTextColor: c.ink,
+      loopTextColor: c.ink,
+      noteBkgColor: c['surface-3'],
+      noteTextColor: c.ink,
+      noteBorderColor: c['ink-3'],
+      activationBkgColor: c['surface-3'],
+      activationBorderColor: c['ink-3'],
+      ...slices,
+      // The hues are light in the dark theme and dark in the light one:
+      // this ink is the one that reads on them in each.
+      pieSectionTextColor: c['on-light'],
+      pieTitleTextColor: c.ink,
+      pieLegendTextColor: c.ink,
+      pieStrokeColor: c.panel,
+      pieStrokeWidth: '1px',
+      pieOuterStrokeColor: c['ink-3'],
+      pieOuterStrokeWidth: '1px',
+      pieOpacity: '1',
+    };
+  }
 
   /**
    * Loads the diagram library, once, from a file of the application.
@@ -59,17 +148,20 @@
   /**
    * Draws a diagram and answers with its size.
    *
-   * @param {{id: number, text: string, script: string, dark: boolean}} request - What the application asked.
+   * @param {{id: number, text: string, script: string, dark: boolean, colors: unknown}} request - What the application asked.
    */
   async function draw(request) {
     try {
       library ??= load(request.script);
       const mermaid = await library;
+      const variables = palette(request.colors, request.dark);
       mermaid.initialize({
         startOnLoad: false,
         // No HTML of the diagram's in labels, no click handler.
         securityLevel: 'strict',
-        theme: request.dark ? 'dark' : 'default',
+        ...(variables === null
+          ? { theme: request.dark ? 'dark' : 'default' }
+          : { theme: 'base', themeVariables: variables }),
         maxTextSize: MAX_TEXT,
         maxEdges: MAX_EDGES,
         suppressErrorRendering: true,
@@ -109,7 +201,13 @@
       typeof data.dark !== 'boolean'
     )
       return;
-    void draw({ id: data.id, text: data.text, script: data.script, dark: data.dark });
+    void draw({
+      id: data.id,
+      text: data.text,
+      script: data.script,
+      dark: data.dark,
+      colors: data.colors,
+    });
   });
 
   // Nothing in a diagram is followed.

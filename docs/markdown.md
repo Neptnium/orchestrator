@@ -112,7 +112,9 @@ style sheets from anywhere. So it does not run in the application's page:
 the text is sent to the diagram frame (`/diagram-frame.html`), a page with
 an opaque origin (no cookie, no storage, no access to the application) and
 a policy of its own with no network at all. The frame answers with the size
-of the drawing or an error, and nothing else is read from it.
+of the drawing or an error, and nothing else is read from it. It draws
+with the application's colours (surfaces, inks and the status hues of the
+theme in force), which the application sends with the text.
 
 ## The map
 
