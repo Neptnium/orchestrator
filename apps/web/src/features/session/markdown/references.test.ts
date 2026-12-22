@@ -64,9 +64,9 @@ describe('references of a provider document', () => {
       ' and ',
       { text: '@github/docs', url: 'https://github.com/orgs/github/teams/docs', kind: 'mention' },
       ' fixed it in ',
-      { text: '7fd1a60b01', url: COMMIT, kind: 'commit' },
+      { text: '7fd1a60b01', url: COMMIT, kind: 'commit', label: '7fd1a60' },
       ' (',
-      { text: '7fd1a60', url: COMMIT, kind: 'commit' },
+      { text: '7fd1a60', url: COMMIT, kind: 'commit', label: '7fd1a60' },
       ').',
     ]);
     expect(resolved?.find('@someone-else wrote 1234567 and deadbeef')).toBeNull();
@@ -137,6 +137,105 @@ describe('references of a provider document', () => {
         kind: 'document',
       },
     ]);
+  });
+
+  /*
+   * GitHub's own list of autolinked references ("Autolinked references and
+   * URLs" in its documentation), read in the repository github/docs-like
+   * example it uses: the forms it writes for an issue or pull request and
+   * for a commit, with the pages its rendering resolved.
+   */
+  describe("GitHub's other written forms", () => {
+    const SHA = 'a5c3785ed8d6a35868bc169f07e40e889087fd2e';
+    const listed = documentReferences(
+      { provider: 'github', origin: 'https://github.com', path: 'jlord/sheetsee.js' },
+      {
+        images: [],
+        links: [
+          { text: '#26', url: 'https://github.com/jlord/sheetsee.js/issues/26' },
+          { text: 'GH-26', url: 'https://github.com/jlord/sheetsee.js/issues/26' },
+          {
+            text: 'github-linguist/linguist#4039',
+            url: 'https://github.com/github-linguist/linguist/pull/4039',
+          },
+          { text: 'a5c3785', url: `https://github.com/jlord/sheetsee.js/commit/${SHA}` },
+          // A fork's commit, as `user@SHA`, and another repository's, as `owner/repo@SHA`.
+          {
+            text: 'octocat@1b2c3d4',
+            url: 'https://github.com/octocat/sheetsee.js/commit/1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e',
+          },
+          {
+            text: 'github-linguist/linguist@9f8e7d6',
+            url: 'https://github.com/github-linguist/linguist/commit/9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c',
+          },
+        ],
+      },
+    );
+    const one = (text: string) => listed?.find(text)?.find((part) => typeof part !== 'string');
+
+    it('links GH-26 like #26, whatever its case', () => {
+      for (const written of ['GH-26', 'gh-26', '#26']) {
+        expect(one(`See ${written}.`), written).toEqual({
+          text: written,
+          url: 'https://github.com/jlord/sheetsee.js/issues/26',
+          kind: 'document',
+        });
+      }
+      // A number GitHub did not link, and what only looks like the form.
+      expect(listed?.find('GH-27, GH-, GH-x, XGH-26, GH-26x and LGH-26')).toBeNull();
+    });
+
+    it('links a commit by its SHA, by user@SHA and by owner/repo@SHA, keeping the qualifier', () => {
+      expect(one(`Fixed in ${SHA}.`)).toEqual({
+        text: SHA,
+        url: `https://github.com/jlord/sheetsee.js/commit/${SHA}`,
+        kind: 'commit',
+        label: 'a5c3785',
+      });
+      // The repository's own owner, or its own full name: its own commit.
+      for (const written of [`jlord@${SHA}`, `jlord/sheetsee.js@${SHA}`, 'jlord@a5c3785']) {
+        expect(one(`Fixed in ${written}.`), written).toEqual({
+          text: written,
+          url: `https://github.com/jlord/sheetsee.js/commit/${SHA}`,
+          kind: 'commit',
+          label: 'a5c3785',
+        });
+      }
+      expect(one('From octocat@1b2c3d4e5f60 upstream')).toEqual({
+        text: 'octocat@1b2c3d4e5f60',
+        url: 'https://github.com/octocat/sheetsee.js/commit/1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e',
+        kind: 'commit',
+        label: 'octocat@1b2c3d4',
+      });
+      expect(one('See github-linguist/linguist@9f8e7d6c5b4a')).toEqual({
+        text: 'github-linguist/linguist@9f8e7d6c5b4a',
+        url: 'https://github.com/github-linguist/linguist/commit/9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c',
+        kind: 'commit',
+        label: 'github-linguist/linguist@9f8e7d6',
+      });
+    });
+
+    it('never moves a commit to another repository: the qualifier chooses', () => {
+      // The fork's commit is not the repository's own, and the reverse.
+      expect(listed?.find('1b2c3d4e5f60 and 9f8e7d6c5b4a alone')).toBeNull();
+      expect(listed?.find(`octocat@${SHA} and github-linguist/linguist@${SHA}`)).toBeNull();
+      expect(listed?.find('someone@1b2c3d4 and other/repo@9f8e7d6')).toBeNull();
+      // An address that only looks like user@SHA, and a mention before a SHA.
+      expect(listed?.find('mail jlord@a5c3785.example.org or @jlord a5c3785x')).toBeNull();
+    });
+
+    it("links none of these forms without the provider's rendering, except by the issue rule", () => {
+      const ruled = documentReferences(
+        { provider: 'github', origin: 'https://github.com', path: 'jlord/sheetsee.js' },
+        undefined,
+      );
+      expect(ruled?.find(`GH-26, jlord@${SHA} and jlord/sheetsee.js@${SHA}`)).toEqual([
+        { text: 'GH-26', url: 'https://github.com/jlord/sheetsee.js/issues/26', kind: 'document' },
+        `, jlord@${SHA} and jlord/sheetsee.js@${SHA}`,
+      ]);
+      // Not a form of GitLab.
+      expect(documentReferences(GITLAB, undefined)?.find('GH-26')).toBeNull();
+    });
   });
 
   it('finds nothing without a repository (a tracker that is not a git host)', () => {

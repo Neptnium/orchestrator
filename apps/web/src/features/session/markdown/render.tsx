@@ -291,7 +291,7 @@ function renderReference(reference: Reference, context: RenderContext): ReactNod
   if (reference.kind === 'commit') {
     return (
       <MarkdownLink href={reference.url}>
-        <span className="mono text-[0.93em]">{reference.text.slice(0, 7)}</span>
+        <span className="mono text-[0.93em]">{reference.label ?? reference.text.slice(0, 7)}</span>
       </MarkdownLink>
     );
   }

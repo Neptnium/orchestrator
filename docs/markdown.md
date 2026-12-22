@@ -44,9 +44,10 @@ switches back to it afterwards.
 
 ## References
 
-In a document of GitHub, `#12`, `owner/repo#12`, a pasted address of an
-issue or a pull request, a commit SHA and an `@mention` are links, exactly
-where GitHub links them: the application asks GitHub for its own rendering
+In a document of GitHub, `#12`, `GH-12`, `owner/repo#12`, a pasted address
+of an issue or a pull request, a commit (its SHA alone, `user@SHA` for a
+fork's, `owner/repo@SHA` for another repository's) and an `@mention` are
+links, exactly where GitHub links them: the application asks GitHub for its own rendering
 of the text and uses what it resolved (number 12 opens the pull request
 when it is one; a number that names nothing stays text). An issue or pull
 request of the session's repository opens in the application; anything else
@@ -57,8 +58,8 @@ the others show their number and repository and are resolved when pointed
 at, for their preview. Opening an issue that lists a hundred others reads
 at most thirty identities. Inline code never links: `` `@name` `` stays code.
 
-Without GitHub's rendering (GitLab, an older server): `#12` and
-`owner/repo#12` link to the issue page by rule, `!12` to the merge request
+Without GitHub's rendering (GitLab, an older server): `#12`, `GH-12` (on
+GitHub) and `owner/repo#12` link to the issue page by rule, `!12` to the merge request
 on GitLab, and commits and mentions stay text.
 
 ## Images

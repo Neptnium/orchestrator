@@ -21,6 +21,12 @@ export interface Reference {
   url: string;
   /** An issue, pull request or discussion; a commit; a person or a team. */
   kind: ReferenceKind;
+  /**
+   * What a commit is shown as, the way GitHub shortens it: the first seven
+   * characters of its SHA, behind `user@` or `owner/repo@` when the commit
+   * is another repository's.
+   */
+  label?: string;
 }
 
 /**
@@ -47,12 +53,15 @@ export interface DocumentReferences {
 const DOCUMENT_PATH = /^\/(.+?)\/(?:-\/)?(issues|pull|discussions|merge_requests)\/(\d+)\/?$/;
 
 /**
- * `#12` or `owner/repo#12` (group 1 the repository, 2 the number), `!12` on
- * GitLab (3, 4), `@login` or `@org/team` (5), a commit SHA (6). Each one
- * stands alone: not inside a word, a path or an address.
+ * The written forms of a reference, GitHub's list of autolinked references
+ * and GitLab's `!12`: `#12` or `owner/repo#12` (group 1 the repository, 2
+ * the number), `GH-12` (3), `!12` (4, 5), a commit behind its qualifier,
+ * `user@SHA` or `owner/repo@SHA` (6, 7), `@login` or `@org/team` (8), a
+ * commit SHA alone (9). Each one stands alone: not inside a word, a path,
+ * an address or a host name (`name@a5c3785.example.org` is an email).
  */
 const CANDIDATE =
-  /(?<![\w/.#@!-])(?:((?:[\w.-]+\/)+[\w.-]+)?#(\d{1,15})|((?:[\w.-]+\/)+[\w.-]+)?!(\d{1,15})|@([a-z\d][a-z\d-]{0,38}(?:\/[\w.-]+)?)|([0-9a-f]{7,40}))(?![\w/-])/gi;
+  /(?<![\w/.#@!-])(?:((?:[\w.-]+\/)+[\w.-]+)?#(\d{1,15})|GH-(\d{1,15})|((?:[\w.-]+\/)+[\w.-]+)?!(\d{1,15})|([a-z\d][\w.-]*(?:\/[\w.-]+)?)@([0-9a-f]{7,40})|@([a-z\d][a-z\d-]{0,38}(?:\/[\w.-]+)?)|([0-9a-f]{7,40}))(?![\w/-]|\.[a-z\d])/gi;
 
 /**
  * Builds the reference finder of a provider document.
@@ -60,8 +69,11 @@ const CANDIDATE =
  * @remarks
  * With the provider's own rendering (`rendered`, GitHub), a text is a
  * reference only when the provider linked it, and its page is the one the
- * provider resolved: `#12` opens the pull request when 12 is one, a number
- * that names nothing stays text, and commits and mentions are known. Without
+ * provider resolved: `#12` (or `GH-12`) opens the pull request when 12 is
+ * one, a number that names nothing stays text, and commits and mentions are
+ * known. A commit is chosen with its qualifier: a SHA alone is the
+ * repository's own, `user@SHA` a commit of that user's fork, `owner/repo@SHA`
+ * a commit of that repository; none is ever moved to another one. Without
  * it (GitLab, an older server), `#12` and `owner/repo#12` link to the issue
  * page by rule, `!12` to the merge request on GitLab, and commits and
  * mentions stay text: no cheap rule tells a SHA from a word, or a login
@@ -78,18 +90,18 @@ export function documentReferences(
   if (repository === null) return null;
   const own = repository.path.toLowerCase();
   const documents = new Map<string, string>();
-  const commits: { sha: string; url: string }[] = [];
+  const commits: { repository: string; sha: string; url: string }[] = [];
   const mentions = new Map<string, string>();
   for (const { text, url } of rendered?.links ?? []) {
     const page = URL.parse(url);
     if (page?.origin !== repository.origin) continue;
     const document = DOCUMENT_PATH.exec(page.pathname);
-    const commit = /^\/.+?\/(?:-\/)?commit\/([0-9a-f]{7,40})\/?$/.exec(page.pathname);
+    const commit = /^\/(.+?)\/(?:-\/)?commit\/([0-9a-f]{7,40})\/?$/i.exec(page.pathname);
     if (document?.[1] !== undefined) {
       const mark = document[2] === 'merge_requests' ? '!' : '#';
       documents.set(`${document[1].toLowerCase()}${mark}${document[3] ?? ''}`, url);
-    } else if (commit?.[1] !== undefined) {
-      commits.push({ sha: commit[1], url });
+    } else if (commit?.[1] !== undefined && commit[2] !== undefined) {
+      commits.push({ repository: commit[1].toLowerCase(), sha: commit[2].toLowerCase(), url });
     } else if (text.startsWith('@')) {
       mentions.set(text.toLowerCase(), url);
     }
@@ -111,28 +123,73 @@ export function documentReferences(
     return documents.get(`${document[1].toLowerCase()}${mark}${document[3] ?? ''}`) ?? href;
   };
 
+  // The commit a SHA names in a repository: the provider may have linked it
+  // by its full SHA or by a prefix, and the text may write either.
+  const commitOf = (sha: string, inRepository: (path: string) => boolean) =>
+    commits.find(
+      (candidate) =>
+        inRepository(candidate.repository) &&
+        (candidate.sha.startsWith(sha) || sha.startsWith(candidate.sha)),
+    );
+
   const find: ReferenceFinder = (text) => {
-    if (!/[#@!]/.test(text) && commits.length === 0) return null;
+    if (!/[#@!]|gh-/i.test(text) && commits.length === 0) return null;
     const parts: (string | Reference)[] = [];
     let last = 0;
     for (const match of text.matchAll(CANDIDATE)) {
-      const [written, hashRepository, hashNumber, bangRepository, bangNumber, login, sha] = match;
+      const [
+        written,
+        hashRepository,
+        hashNumber,
+        ghNumber,
+        bangRepository,
+        bangNumber,
+        qualifier,
+        qualifiedSha,
+        login,
+        sha,
+      ] = match;
       let reference: Reference | null = null;
-      const number = hashNumber ?? bangNumber;
+      const number = hashNumber ?? ghNumber ?? bangNumber;
       if (number !== undefined) {
-        const mark = hashNumber !== undefined ? '#' : '!';
+        // `GH-12` is GitHub's, and always of the document's repository.
+        if (ghNumber !== undefined && repository.provider !== 'github') continue;
+        const mark = bangNumber !== undefined ? '!' : '#';
         const path = (hashRepository ?? bangRepository ?? own).toLowerCase();
         const url = known
           ? documents.get(`${path}${mark}${String(Number(number))}`)
           : byRule(hashRepository ?? bangRepository ?? repository.path, mark, number);
         if (url != null) reference = { text: written, url, kind: 'document' };
+      } else if (qualifier !== undefined && qualifiedSha !== undefined) {
+        const where = qualifier.toLowerCase();
+        const short = qualifiedSha.slice(0, 7).toLowerCase();
+        const commit = commitOf(
+          qualifiedSha.toLowerCase(),
+          where.includes('/') ? (path) => path === where : (path) => path.split('/')[0] === where,
+        );
+        if (commit !== undefined) {
+          reference = {
+            text: written,
+            url: commit.url,
+            kind: 'commit',
+            // Its own commit is written short; another repository's keeps where it is.
+            label: commit.repository === own ? short : `${qualifier}@${short}`,
+          };
+        }
       } else if (login !== undefined) {
         const url = mentions.get(written.toLowerCase());
         if (url !== undefined) reference = { text: written, url, kind: 'mention' };
       } else if (sha !== undefined) {
-        const lower = sha.toLowerCase();
-        const commit = commits.find((candidate) => candidate.sha.startsWith(lower));
-        if (commit !== undefined) reference = { text: written, url: commit.url, kind: 'commit' };
+        // A SHA alone is a commit of the document's repository.
+        const commit = commitOf(sha.toLowerCase(), (path) => path === own);
+        if (commit !== undefined) {
+          reference = {
+            text: written,
+            url: commit.url,
+            kind: 'commit',
+            label: sha.slice(0, 7).toLowerCase(),
+          };
+        }
       }
       if (reference === null) continue;
       if (match.index > last) parts.push(text.slice(last, match.index));
