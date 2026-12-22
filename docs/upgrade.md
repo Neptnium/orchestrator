@@ -250,13 +250,19 @@ enabled the `agent-host` Compose profile or Helm's `agentHost`, nothing
 changes. Otherwise:
 
 1. Before the upgrade, let the sessions that run on the agent host finish
-   their turn, then stop the agent host service
-   (`docker compose --profile agent-host stop agent-host`). Stop their
-   sandboxes too, or let them go idle: a sandbox started for the mode keeps
-   waiting for the host until it is provisioned again.
-2. Upgrade. The migration sets every session recorded as `agent_host` back
-   to `in_sandbox`: at its next wake its sandbox starts with the agent
-   credential and its runner starts the session's own driver. With Compose,
+   their turn and their sandboxes go idle (asleep), then stop the agent host
+   service (`docker compose --profile agent-host stop agent-host`). A
+   sandbox still running then keeps a runner that waits for the host: its
+   turns fail until it goes idle and wakes again.
+2. Upgrade. The migration removes the mode from every session and marks
+   the sandboxes of the hosted ones: at its next start, such a sandbox takes
+   the image configured now (`ORCH_SANDBOX_AGENTS_IMAGE` when one of its
+   sessions runs a real agent, `ORCH_SANDBOX_IMAGE` otherwise) instead of
+   the one it was created with, whose runner still runs the mode. It starts
+   with the agent credential, and its runner starts the session's own
+   driver. A sandbox with a project image (an image reference or a
+   Dockerfile) keeps it: make sure that image is built on the current
+   sandbox image, or start new sessions. With Compose,
    `docker compose up -d --remove-orphans` removes the stopped `agent-host`
    container, which the new Compose file no longer defines. Helm removes the
    agent host Deployment; delete its Secret if nothing else uses it.
@@ -268,11 +274,6 @@ changes. Otherwise:
 The organization policy "Limit agent execution modes"
 (`allowedAgentExecutionModes`) goes with the mode: the migration removes it
 from stored policies, and the policies API refuses it like any unknown field.
-
-Sessions that ran Claude Code on the host (the experimental
-`ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE` flag) live in a sandbox built from the
-base image, which has no Claude Code: the migration logs how many there
-are. Archive them and start new sessions.
 
 ## Docker Compose
 

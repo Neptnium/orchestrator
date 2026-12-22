@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { createDatabase, migrateToLatest } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
 import { createTestDatabase } from './harness.js';
@@ -11,7 +11,6 @@ const removal = '0942-remove-agent-host';
 it('returns hosted sessions to their sandbox and drops what only the agent host mode used', async () => {
   const database = await createTestDatabase();
   const db = createDatabase(database.url);
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   try {
     const migrations = await migrationProvider.getMigrations();
     const prior = Object.fromEntries(Object.entries(migrations).filter(([name]) => name < removal));
@@ -40,20 +39,23 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
         ${JSON.stringify({ agentExecutionMode: 'agent_host', shareOrchestratorSandbox: true })}::jsonb)`.execute(
       db,
     );
-    await sql`insert into sandboxes (id, organization_id, project_id, owner_id, status, provider, image)
-      values (${sandboxId}, ${organizationId}, ${projectId}, ${ownerId}, 'sleeping', 'docker',
-        'orch-sandbox:local')`.execute(db);
-    const session = async (driver: string, mode: string) => {
+    const otherSandboxId = randomUUID();
+    for (const id of [sandboxId, otherSandboxId]) {
+      await sql`insert into sandboxes (id, organization_id, project_id, owner_id, status, provider, image)
+        values (${id}, ${organizationId}, ${projectId}, ${ownerId}, 'sleeping', 'docker',
+          'orch-sandbox:0.1.0')`.execute(db);
+    }
+    const session = async (driver: string, mode: string, sandbox = sandboxId) => {
       const id = randomUUID();
       await sql`insert into sessions
         (id, owner_id, name, driver, status, project_id, role, sandbox_id, agent_execution_mode)
         values (${id}, ${ownerId}, ${`s-${id.slice(0, 8)}`}, ${driver}, 'ready', ${projectId},
-          'worker', ${sandboxId}, ${mode})`.execute(db);
+          'worker', ${sandbox}, ${mode})`.execute(db);
       return id;
     };
     const hostedFake = await session('fake', 'agent_host');
     const hostedClaude = await session('claude-code', 'agent_host');
-    const inSandbox = await session('fake', 'in_sandbox');
+    const inSandbox = await session('fake', 'in_sandbox', otherSandboxId);
     const turnId = randomUUID();
     const hostId = randomUUID();
     await sql`insert into agent_host_turns
@@ -96,9 +98,12 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
     expect(sessions.rows.map(({ id }) => id).sort()).toEqual(
       [hostedFake, hostedClaude, inSandbox].sort(),
     );
-    // Only the real agent that ran on a host is reported: its sandbox has no CLI.
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Agent host mode removed'), {
-      sessions: 1,
+    // Only the sandbox started for hosted sessions takes the configured image at its next start.
+    const refresh = await sql<{ id: string; refresh_image: boolean }>`
+      select id, refresh_image from sandboxes`.execute(db);
+    expect(Object.fromEntries(refresh.rows.map((row) => [row.id, row.refresh_image]))).toEqual({
+      [sandboxId]: true,
+      [otherSandboxId]: false,
     });
 
     const policy = await sql<{ policy: unknown }>`
@@ -130,7 +135,6 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
     expect(leftovers.rows).toEqual([]);
     expect(await migrateToLatest(db)).toEqual([]);
   } finally {
-    warn.mockRestore();
     await db.destroy();
     await database.drop();
   }
