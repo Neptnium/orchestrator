@@ -290,6 +290,12 @@ otherwise store a requirement this version does not apply. Set "Approvals to
 merge" instead, on a server of this version. Its other saves of project
 settings work as before.
 
+As for the approvals per team above, a settings save made on a server of the
+previous version at the very moment the new server starts can fail once, or
+the new server can fail its first start and succeed at the next; nothing is
+lost either way. To avoid both, stop the servers of the previous version
+before starting the new one.
+
 Projects whose agent merges are **Ask** or **Off**, and projects in Auto with
 the switch off, keep their number. A project switched to Auto later starts
 with the number it has: with None, the agent merges without a review, and
