@@ -424,6 +424,7 @@ async function throughApp(
             tool: 'pull-request-edit',
             sessionId: io.sessionId,
             ...(command.number === undefined ? {} : { number: command.number }),
+            ...(command.url === undefined ? {} : { url: command.url }),
             ...(command.title === undefined ? {} : { title: command.title }),
             ...(body === undefined ? {} : { body }),
             ...(command.draft === undefined ? {} : { draft: command.draft }),

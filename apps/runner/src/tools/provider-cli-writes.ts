@@ -25,6 +25,8 @@ export type CliCommand =
       kind: 'edit';
       /** The pull request the command names; absent: the session's own. */
       number?: number;
+      /** The URL the command named it by, checked by the server against the session's own. */
+      url?: string;
       title?: string;
       body?: { text: string } | { file: string };
       draft?: boolean;
@@ -300,6 +302,16 @@ export function classifyCliCommand(cli: ProviderCli, args: readonly string[]): C
         ? ('glab mr update' as const)
         : null;
   if (edit !== null) {
+    // The command changes the session's own pull request: no other repository.
+    const leading = args
+      .slice(0, rest)
+      .find((arg) => LEADING_VALUE.has(arg) || arg.startsWith('--repo='));
+    if (leading !== undefined) {
+      return {
+        kind: 'refuse',
+        message: `${edit}: ${leading.split('=')[0] ?? leading} is not available in a session. The app changes the session's own pull request only: leave it out.`,
+      };
+    }
     const read = readOptions(edit, own);
     if ('error' in read) return { kind: 'refuse', message: read.error };
     if (read.positionals.length > 1) {
@@ -342,7 +354,12 @@ export function classifyCliCommand(cli: ProviderCli, args: readonly string[]): C
         message: `${edit}: nothing to change. The app changes the title, the description and the draft state of the session's pull request.`,
       };
     }
-    return { kind: 'edit', ...(number === undefined ? {} : { number }), ...changes };
+    return {
+      kind: 'edit',
+      ...(number === undefined ? {} : { number }),
+      ...(named !== undefined && /^https?:\/\//.test(named) ? { url: named } : {}),
+      ...changes,
+    };
   }
   if (group === change && sub === 'merge') {
     return {

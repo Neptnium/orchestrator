@@ -1,5 +1,5 @@
 import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
-import { APP_SLUG } from '@app/protocol';
+import { APP_SLUG, MAX_PULL_REQUEST_DOCUMENT_FILES } from '@app/protocol';
 import { z } from 'zod';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -141,7 +141,8 @@ export class PublicRepositoryReader {
    * @param target - From {@link PublicRepositoryReader.target}.
    * @param number - Its number (`iid` on GitLab).
    * @param signal - Aborts the calls.
-   * @returns The pull request, and its files (null where not read).
+   * @returns The pull request, its files (null where not read, at most
+   *   `MAX_PULL_REQUEST_DOCUMENT_FILES`) and whether there are more.
    * @throws HttpException 404 "not found or private", 429 with the time to
    *   try again, or the host's other failures as `GitHostError`.
    */
@@ -149,33 +150,53 @@ export class PublicRepositoryReader {
     target: PublicRepository,
     number: number,
     signal: AbortSignal,
-  ): Promise<{ details: PullRequestDetails; files: PullRequestFileChange[] | null }> {
+  ): Promise<{
+    details: PullRequestDetails;
+    files: PullRequestFileChange[] | null;
+    /** True when the pull request changes more files than the list holds. */
+    moreFiles: boolean;
+  }> {
     return this.answering(target, 'pull request', async () => {
       const { owner, name } = target.repository;
       if (target.provider === 'github') {
         const http = this.gitHub(target.apiUrl);
         const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${String(number)}`;
-        const [pull, files] = await Promise.all([
-          http.request({ method: 'GET', path: base, auth: GITHUB_ANONYMOUS_AUTH, signal }),
-          http.request({
+        const pull = await http.request({
+          method: 'GET',
+          path: base,
+          auth: GITHUB_ANONYMOUS_AUTH,
+          signal,
+        });
+        // Every page up to the document's limit; more pages past it are said.
+        const files: PullRequestFileChange[] = [];
+        let next: string | null = `${base}/files`;
+        let query: Record<string, number> | undefined = { per_page: 100 };
+        while (next !== null && files.length < MAX_PULL_REQUEST_DOCUMENT_FILES) {
+          const page = await http.request({
             method: 'GET',
-            path: `${base}/files`,
-            query: { per_page: 100 },
+            path: next,
+            ...(query === undefined ? {} : { query }),
             auth: GITHUB_ANONYMOUS_AUTH,
             signal,
-          }),
-        ]);
+          });
+          files.push(
+            ...parseGitHub(z.array(GitHubFileSchema), page.body, 'pull request files').map(
+              (file) => ({
+                path: file.filename,
+                previousPath: file.previous_filename ?? null,
+                status: FILE_STATUSES[file.status] ?? 'modified',
+                additions: file.additions ?? null,
+                deletions: file.deletions ?? null,
+              }),
+            ),
+          );
+          next = page.nextUrl;
+          query = undefined;
+        }
         return {
           details: gitHubDetails(parseGitHub(GitHubPullRequestSchema, pull.body, 'pull request')),
-          files: parseGitHub(z.array(GitHubFileSchema), files.body, 'pull request files').map(
-            (file) => ({
-              path: file.filename,
-              previousPath: file.previous_filename ?? null,
-              status: FILE_STATUSES[file.status] ?? 'modified',
-              additions: file.additions ?? null,
-              deletions: file.deletions ?? null,
-            }),
-          ),
+          files: files.slice(0, MAX_PULL_REQUEST_DOCUMENT_FILES),
+          moreFiles: next !== null || files.length > MAX_PULL_REQUEST_DOCUMENT_FILES,
         };
       }
       const answer = await this.gitLab(target.apiUrl).request({
@@ -192,6 +213,7 @@ export class PublicRepositoryReader {
         // GitLab's file list of a merge request needs another call per page:
         // the view shows the description without it.
         files: null,
+        moreFiles: false,
       };
     });
   }

@@ -176,6 +176,34 @@ describe('the agent edits its own pull request', () => {
     expect((await audit(session.id)).map(({ outcome }) => outcome)).toEqual(['denied']);
   });
 
+  it('checks a URL against the session pull request: the same number elsewhere is refused', async () => {
+    const { session, pull } = await withPullRequest('edit by url');
+    const other = `https://github.example/acme/other/pull/${String(pull.number)}`;
+    const refused = await edit(session, { number: pull.number, url: other, title: 'Hijacked' });
+    expect(refused.outcome).toMatchObject({ outcome: 'refused', code: 'not_own' });
+    expect(pull.title).toBe('edit by url');
+    const own = `https://github.example/acme/widgets/pull/${String(pull.number)}`;
+    expect(
+      (await edit(session, { number: pull.number, url: own, title: 'By its URL' })).outcome,
+    ).toMatchObject({ outcome: 'edited', title: 'By its URL' });
+  });
+
+  it('bounds the edits of a session before asking the git host', async () => {
+    const { session } = await withPullRequest('edit many times');
+    const before = fake.requestsTo('PATCH', /\/pulls\/\d+$/).length;
+    for (let index = 0; index < 10; index += 1) {
+      expect((await edit(session, { title: `Title ${String(index)}` })).outcome).toMatchObject({
+        outcome: 'edited',
+      });
+    }
+    const refused = await edit(session, { title: 'One too many' });
+    expect(refused.outcome).toMatchObject({ outcome: 'refused', code: 'rate_limited' });
+    expect(refused.outcome.outcome === 'refused' && refused.outcome.message).toMatch(
+      /try again after \d{4}-\d{2}-\d{2}T/,
+    );
+    expect(fake.requestsTo('PATCH', /\/pulls\/\d+$/).length - before).toBe(10);
+  });
+
   it('refuses the edit when the session may not open a pull request', async () => {
     const { session, pull } = await withPullRequest('edit under policy');
     const policy = await owner.request('PUT', `/api/organizations/${organizationId}/policies`, {

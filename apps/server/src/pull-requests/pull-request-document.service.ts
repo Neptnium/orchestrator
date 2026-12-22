@@ -152,7 +152,7 @@ export class PullRequestDocumentService {
     number: number,
     ownUrl: string | null,
   ): Promise<PullRequestDocument> {
-    const { details, files } = await this.publicReader.pullRequest(
+    const { details, files, moreFiles } = await this.publicReader.pullRequest(
       target,
       number,
       AbortSignal.timeout(READ_TIMEOUT_MS),
@@ -169,6 +169,7 @@ export class PullRequestDocumentService {
         ownUrl,
         details,
         files,
+        moreFiles,
       ),
       publicRead: true,
     };
@@ -181,6 +182,7 @@ export class PullRequestDocumentService {
    * @param ownUrl - The session's own pull request URL, when it is that one.
    * @param pull - What the host answered.
    * @param files - Its changed files, or null.
+   * @param moreFiles - Whether the host has more files than `files` holds.
    * @returns The document.
    * @throws NotFoundException when the host answered another pull request.
    */
@@ -194,6 +196,7 @@ export class PullRequestDocumentService {
     ownUrl: string | null,
     pull: PullRequestDetails,
     files: PullRequestFileChange[] | null,
+    moreFiles = false,
   ): PullRequestDocument {
     const { repository } = source;
     const link = parsePullRequestLink(pull.url);
@@ -232,7 +235,7 @@ export class PullRequestDocumentService {
           ? `${body.slice(0, MAX_PULL_REQUEST_DOCUMENT_BODY - 1)}…`
           : body,
       files: files?.slice(0, MAX_PULL_REQUEST_DOCUMENT_FILES) ?? null,
-      filesTruncated: (files?.length ?? 0) > MAX_PULL_REQUEST_DOCUMENT_FILES,
+      filesTruncated: moreFiles || (files?.length ?? 0) > MAX_PULL_REQUEST_DOCUMENT_FILES,
       readAt: readAt.toISOString(),
       detail: detail ?? undefined,
     });

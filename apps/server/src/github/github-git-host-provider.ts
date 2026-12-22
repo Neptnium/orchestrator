@@ -7,6 +7,7 @@ import {
   type CombinedStatus,
   type GitHostCallOptions,
   GitHostError,
+  GitHostPartialUpdate,
   GitHostMergeRefusal,
   type GitHostProvider,
   type MergeOutcome,
@@ -507,8 +508,20 @@ export class GitHubGitHostProvider implements GitHostProvider {
     if (input.title?.trim() === '') {
       throw new GitHostError('validation', 'A pull request needs a title');
     }
+    // Whether the draft state can change here, before anything is written.
+    const draftOnGraphql = new URL(this.apiUrl).pathname.replace(/\/+$/, '') === '';
     let pull: PullRequestDetails | null = null;
-    if (input.title !== undefined || input.body !== undefined) {
+    if (input.draft !== undefined && !draftOnGraphql) {
+      pull = await this.getPullRequest(repository, number, options);
+      if (pull.draft !== input.draft) {
+        throw new GitHostError(
+          'validation',
+          'This GitHub host does not let the app change the draft state: change it on GitHub',
+        );
+      }
+    }
+    const writesText = input.title !== undefined || input.body !== undefined;
+    if (writesText) {
       const answer = await this.call(repository, WRITE_PULL_REQUESTS, options, (auth, path) =>
         this.http.request({
           method: 'PATCH',
@@ -525,31 +538,35 @@ export class GitHubGitHostProvider implements GitHostProvider {
     if (input.draft === undefined) return pull ?? this.getPullRequest(repository, number, options);
     const current = pull ?? (await this.getPullRequest(repository, number, options));
     if (current.draft === input.draft) return current;
-    if (new URL(this.apiUrl).pathname.replace(/\/+$/, '') !== '') {
-      throw new GitHostError(
-        'validation',
-        'This GitHub host does not let the app change the draft state: change it on GitHub',
-      );
-    }
     const checked = checkedRepository(repository);
-    await this.call(repository, WRITE_PULL_REQUESTS, options, async (auth) => {
-      const found = await this.graphql(
-        auth,
-        'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }',
-        { owner: checked.owner, name: checked.name, number },
-        options?.signal,
-      );
-      const id = (found as { repository?: { pullRequest?: { id?: unknown } | null } | null })
-        .repository?.pullRequest?.id;
-      if (typeof id !== 'string') throw new GitHostError('not_found', 'Pull request not found');
-      const mutation = input.draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview';
-      await this.graphql(
-        auth,
-        `mutation($id: ID!) { ${mutation}(input: { pullRequestId: $id }) { pullRequest { id } } }`,
-        { id },
-        options?.signal,
-      );
-    });
+    const changeDraft = () =>
+      this.call(repository, WRITE_PULL_REQUESTS, options, async (auth) => {
+        const found = await this.graphql(
+          auth,
+          'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }',
+          { owner: checked.owner, name: checked.name, number },
+          options?.signal,
+        );
+        const id = (found as { repository?: { pullRequest?: { id?: unknown } | null } | null })
+          .repository?.pullRequest?.id;
+        if (typeof id !== 'string') throw new GitHostError('not_found', 'Pull request not found');
+        const mutation = input.draft
+          ? 'convertPullRequestToDraft'
+          : 'markPullRequestReadyForReview';
+        await this.graphql(
+          auth,
+          `mutation($id: ID!) { ${mutation}(input: { pullRequestId: $id }) { pullRequest { id } } }`,
+          { id },
+          options?.signal,
+        );
+      });
+    try {
+      await changeDraft();
+    } catch (error) {
+      // The text is already written: say so instead of "nothing changed".
+      if (writesText && error instanceof GitHostError) throw new GitHostPartialUpdate(error);
+      throw error;
+    }
     return this.getPullRequest(repository, number, options);
   }
 

@@ -138,6 +138,36 @@ describe('a public repository no connection serves', () => {
     expect(await read(4)).toMatchObject({ status: 'closed', closedAs: 'not_planned' });
   });
 
+  it('reads every page of a public pull request files, up to the document limit', async () => {
+    const session = await sessionOn('beam/server');
+    const files = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        filename: `src/file-${String(index)}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+      }));
+    fake.addBranch(open, 'many');
+    const many = fake.addPullRequest(open, { head: 'many', title: 'Many files' });
+    many.files = files(101);
+    const read = await owner.json<PullRequestDocument>(
+      'GET',
+      `/api/sessions/${session.id}/pull-request/document?number=${String(many.number)}`,
+    );
+    expect(read.files).toHaveLength(101);
+    expect(read.filesTruncated).toBe(false);
+
+    fake.addBranch(open, 'huge');
+    const huge = fake.addPullRequest(open, { head: 'huge', title: 'Huge' });
+    huge.files = files(301);
+    const cut = await owner.json<PullRequestDocument>(
+      'GET',
+      `/api/sessions/${session.id}/pull-request/document?number=${String(huge.number)}`,
+    );
+    expect(cut.files).toHaveLength(300);
+    expect(cut.filesTruncated).toBe(true);
+  });
+
   it('says not found or private for a private repository, and shows nothing of it', async () => {
     const session = await sessionOn('beam/secret');
     for (const path of [

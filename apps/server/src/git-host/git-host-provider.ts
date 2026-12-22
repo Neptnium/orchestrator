@@ -597,6 +597,26 @@ export class GitHostError extends Error {
 }
 
 /**
+ * A pull request edit the host made only in part: the title and
+ * description changed, then the draft change failed. The caller reports it
+ * as such, not as an edit that changed nothing.
+ */
+export class GitHostPartialUpdate extends GitHostError {
+  /**
+   * Wraps the failure of the call that came after the text was written.
+   * @param cause - The failure of the later call.
+   */
+  constructor(cause: GitHostError) {
+    super(
+      cause.kind,
+      `The title and description were changed, but not the draft state: ${cause.message}`,
+      { status: cause.status, retryAt: cause.retryAt },
+    );
+    this.name = 'GitHostPartialUpdate';
+  }
+}
+
+/**
  * A refusal of a credential request after the host had issued a token that
  * the provider could not revoke: the token is not handed out, but it still
  * works until it is revoked or expires.

@@ -385,7 +385,13 @@ describe('writes go through the app, never with a write token', () => {
     [
       'gh',
       ['pr', 'edit', 'https://github.com/acme/one/pull/12', '-t', 'T'],
-      { number: 12, title: 'T' },
+      // The URL goes along: the server checks it is the session's own.
+      { number: 12, url: 'https://github.com/acme/one/pull/12', title: 'T' },
+    ],
+    [
+      'glab',
+      ['mr', 'update', 'https://gitlab.com/acme/one/-/merge_requests/12', '--ready'],
+      { number: 12, url: 'https://gitlab.com/acme/one/-/merge_requests/12', draft: false },
     ],
     ['gh', ['pr', 'ready'], { draft: false }],
     ['gh', ['pr', 'ready', '12', '--undo'], { number: 12, draft: true }],
@@ -406,6 +412,9 @@ describe('writes go through the app, never with a write token', () => {
     ['glab', ['mr', 'create', '-t', 'T', '--target-branch', 'dev'], '--target-branch'],
     ['glab', ['mr', 'create', '-t', 'T', '--reviewer', 'ana'], '--reviewer'],
     ['gh', ['pr', 'edit', '--add-label', 'bug'], '--add-label'],
+    ['gh', ['--repo', 'other/elsewhere', 'pr', 'edit', '7', '-t', 'T'], '--repo'],
+    ['glab', ['-R', 'other/elsewhere', 'mr', 'update', '7', '--ready'], '-R'],
+    ['gh', ['pr', 'ready', '-R', 'other/elsewhere'], '-R'],
     ['gh', ['pr', 'edit', '--base', 'dev'], '--base'],
     ['glab', ['mr', 'update', '--assignee', 'ana'], '--assignee'],
     ['gh', ['pr', 'edit'], 'nothing to change'],

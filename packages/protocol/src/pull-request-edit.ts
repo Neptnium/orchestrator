@@ -28,6 +28,11 @@ export const RunnerPullRequestEditSchema = z
   .strictObject({
     /** The pull request the agent named; absent: the session's own. */
     number: z.int().min(1).optional(),
+    /**
+     * The URL the agent named it by: the server refuses it unless it is the
+     * session's own pull request's (a same number in another repository).
+     */
+    url: z.string().max(2000).optional(),
     /** New title. */
     title: z.string().trim().min(1).max(MAX_PULL_REQUEST_TITLE_LENGTH).optional(),
     /** New description (Markdown); may be empty. */
@@ -52,7 +57,10 @@ export type RunnerPullRequestEdit = z.infer<typeof RunnerPullRequestEditSchema>;
  * - `closed`: the pull request is merged or closed.
  * - `unsupported`: the connection cannot change this (a host without draft
  *   changes, for instance).
- * - `host_error`: the git host refused or failed.
+ * - `rate_limited`: the session asked the git host too often (the limit it
+ *   shares with opening one); the message says when to try again.
+ * - `host_error`: the git host refused or failed, or changed only part of
+ *   it (the message says which).
  */
 export const PullRequestEditErrorCodeSchema = z.enum([
   'no_pull_request',
@@ -60,6 +68,7 @@ export const PullRequestEditErrorCodeSchema = z.enum([
   'forbidden',
   'closed',
   'unsupported',
+  'rate_limited',
   'host_error',
 ]);
 

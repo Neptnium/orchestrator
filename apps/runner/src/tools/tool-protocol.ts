@@ -190,6 +190,8 @@ export type ToolRequest =
       sessionId: string;
       /** The pull request the command named; absent: the session's own. */
       number?: number;
+      /** The URL it was named by, checked by the server against the session's own. */
+      url?: string;
       /** New title. */
       title?: string;
       /** New description (Markdown). */

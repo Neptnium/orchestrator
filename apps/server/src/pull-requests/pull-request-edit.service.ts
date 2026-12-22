@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { sql } from 'kysely';
 import {
   cutToLength,
   isTerminalSessionStatus,
@@ -14,12 +16,17 @@ import { type AuditActorInput, type AuditOrigin } from '../audit/audit-record.js
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
-import { GitHostError } from '../git-host/git-host-provider.js';
+import { GitHostError, GitHostPartialUpdate } from '../git-host/git-host-provider.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { workerReviewRefusal } from '../organizations/review-policy.js';
 import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
-import { pullRequestFailureOf, PullRequestsService } from './pull-requests.service.js';
+import {
+  PULL_REQUEST_REQUEST_LIMIT,
+  PULL_REQUEST_REQUEST_WINDOW_MS,
+  pullRequestFailureOf,
+  PullRequestsService,
+} from './pull-requests.service.js';
 
 /** Bound of one edit on the git host. */
 const EDIT_TIMEOUT_MS = 30_000;
@@ -101,6 +108,7 @@ export class PullRequestEditService {
         'pull_requests.repo_owner',
         'pull_requests.repo_name',
         'pull_requests.base_ref',
+        'pull_requests.url',
       ])
       .where('sessions.id', '=', sessionId)
       .where('sessions.sandbox_id', '=', grant.sandboxId)
@@ -112,7 +120,7 @@ export class PullRequestEditService {
     const fields = (['title', 'body', 'draft'] as const).filter((key) => edit[key] !== undefined);
     const record = (
       outcome: 'success' | 'denied' | 'failure',
-      detail: { code?: PullRequestEditErrorCode; message?: string },
+      detail: { code?: PullRequestEditErrorCode; message?: string; partial?: true },
     ) =>
       this.audit.record({
         action: 'pull_request.edit',
@@ -128,37 +136,45 @@ export class PullRequestEditService {
           draft: edit.draft,
           code: detail.code,
           message: detail.message,
+          partial: detail.partial,
         },
       });
     try {
-      const edited = await this.apply(session, edit);
+      const edited = await this.apply(sessionId, session, edit);
       await record('success', {});
       await this.pullRequests.requestSync(this.db, [sessionId]);
       return { outcome: 'edited', ...edited };
     } catch (error) {
+      const partial = error instanceof GitHostPartialUpdate;
       const refusal =
         error instanceof EditRefusal
           ? error
-          : error instanceof GitHostError
-            ? new EditRefusal(
-                'host_error',
-                pullRequestFailureOf(
-                  error,
-                  `${session.repo_owner ?? ''}/${session.repo_name ?? ''}`,
-                ).message,
-              )
-            : null;
+          : partial
+            ? new EditRefusal('host_error', error.message)
+            : error instanceof GitHostError
+              ? new EditRefusal(
+                  'host_error',
+                  pullRequestFailureOf(
+                    error,
+                    `${session.repo_owner ?? ''}/${session.repo_name ?? ''}`,
+                  ).message,
+                )
+              : null;
       if (refusal === null) throw error;
       await record(refusal.code === 'host_error' ? 'failure' : 'denied', {
         code: refusal.code,
         message: refusal.message,
+        ...(partial ? { partial: true } : {}),
       });
+      // Part of it changed: the stored copy follows the host.
+      if (partial) await this.pullRequests.requestSync(this.db, [sessionId]);
       this.logger.info('pull request edit refused', { sessionId, code: refusal.code });
       return { outcome: 'refused', code: refusal.code, message: refusal.message };
     }
   }
 
   private async apply(
+    sessionId: string,
     session: {
       role: string;
       repo_url: string | null;
@@ -168,6 +184,7 @@ export class PullRequestEditService {
       repo_owner: string | null;
       repo_name: string | null;
       base_ref: string | null;
+      url: string | null;
     },
     edit: RunnerPullRequestEdit,
   ): Promise<{ number: number; url: string; title: string; draft: boolean }> {
@@ -190,9 +207,16 @@ export class PullRequestEditService {
         `#${String(edit.number)} is not this session's pull request (#${String(own)}): only the session's own can change.`,
       );
     }
+    if (edit.url !== undefined && !samePage(edit.url, session.url)) {
+      throw new EditRefusal(
+        'not_own',
+        `${edit.url} is not this session's pull request (${session.url ?? `#${String(own)}`}): only the session's own can change.`,
+      );
+    }
     if (session.host_state === 'closed' || session.host_state === 'merged') {
       throw new EditRefusal('closed', `Pull request #${String(own)} is ${session.host_state}.`);
     }
+    await this.admit(sessionId);
     const organizationId = session.organization_id;
     const signal = AbortSignal.timeout(EDIT_TIMEOUT_MS);
     return this.registry.useRepository(
@@ -256,4 +280,64 @@ export class PullRequestEditService {
       signal,
     );
   }
+
+  /**
+   * Counts the edit against the session's budget of git host calls, the one
+   * opening a pull request uses (`session_pull_request_admissions`, at most
+   * {@link PULL_REQUEST_REQUEST_LIMIT} in {@link PULL_REQUEST_REQUEST_WINDOW_MS}),
+   * under the same session lock.
+   *
+   * @param sessionId - The session.
+   * @throws EditRefusal `rate_limited` with the time to try again.
+   */
+  private async admit(sessionId: string): Promise<void> {
+    const retryAt = await this.db.transaction().execute(async (tx) => {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.pull_request.${sessionId}`}, 0))`.execute(
+        tx,
+      );
+      const recent = await tx
+        .selectFrom('session_pull_request_admissions')
+        .select((eb) => [
+          eb.fn.countAll<string>().as('count'),
+          eb.fn.min('admitted_at').as('oldest'),
+        ])
+        .where('session_id', '=', sessionId)
+        .where(
+          'admitted_at',
+          '>',
+          sql<Date>`now() - make_interval(secs => ${PULL_REQUEST_REQUEST_WINDOW_MS / 1000})`,
+        )
+        .executeTakeFirstOrThrow();
+      if (Number(recent.count) >= PULL_REQUEST_REQUEST_LIMIT) {
+        return new Date(new Date(recent.oldest).getTime() + PULL_REQUEST_REQUEST_WINDOW_MS);
+      }
+      // An edit has no event: its own request id, never reused.
+      await tx
+        .insertInto('session_pull_request_admissions')
+        .values({ session_id: sessionId, request_id: `edit:${randomUUID()}`, event_seq: 1 })
+        .execute();
+      return null;
+    });
+    if (retryAt !== null) {
+      throw new EditRefusal(
+        'rate_limited',
+        `This session asked the git host too often; try again after ${retryAt.toISOString()}.`,
+      );
+    }
+  }
+}
+
+/**
+ * Whether two pull request pages are the same: scheme and host, path
+ * without a trailing slash, case-insensitively; query and fragment ignored.
+ * @param named - The URL the command named.
+ * @param own - The session's pull request URL, or null.
+ * @returns True for the same page.
+ */
+function samePage(named: string, own: string | null): boolean {
+  const a = URL.parse(named);
+  const b = own === null ? null : URL.parse(own);
+  if (a === null || b === null) return false;
+  const path = (url: URL) => url.pathname.replace(/\/+$/, '').toLowerCase();
+  return a.origin.toLowerCase() === b.origin.toLowerCase() && path(a) === path(b);
 }

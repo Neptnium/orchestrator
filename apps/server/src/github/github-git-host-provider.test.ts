@@ -9,6 +9,7 @@ import {
 } from '../../test/fake-github.js';
 import {
   GitHostError,
+  GitHostPartialUpdate,
   GitHostMergeRefusal,
   type GitHostErrorKind,
 } from '../git-host/git-host-provider.js';
@@ -1369,5 +1370,37 @@ describe('GitHubGitHostProvider: least privilege and renewal', () => {
       fake.tokens[0]?.token,
       fake.tokens[1]?.token,
     ]);
+  });
+});
+
+describe('editing a pull request', () => {
+  it('refuses a draft change GitHub Enterprise Server cannot make, before writing anything', async () => {
+    await fake.close();
+    fake = await FakeGitHub.start({ basePath: '/api/v3' });
+    fake.addInstallation({ account: 'acme' });
+    const repository = fake.addRepository({ owner: 'acme', name: 'widgets' });
+    fake.addBranch(repository, 'feature');
+    const pull = fake.addPullRequest(repository, { head: 'feature', title: 'Before' });
+    const error = await github()
+      .updatePullRequest(WIDGETS, pull.number, { title: 'After', draft: true })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GitHostError);
+    expect((error as GitHostError).kind).toBe('validation');
+    expect(error).not.toBeInstanceOf(GitHostPartialUpdate);
+    expect(pull.title).toBe('Before');
+    expect(fake.requestsTo('PATCH', /\/pulls\/\d+$/)).toEqual([]);
+  });
+
+  it('says when the text changed but the draft state did not', async () => {
+    fake.addBranch(widgets, 'feature');
+    const pull = fake.addPullRequest(widgets, { head: 'feature', title: 'Before' });
+    fake.failNext({ method: 'POST', path: /^\/graphql$/, status: 502, times: 5 });
+    const error = await github()
+      .updatePullRequest(WIDGETS, pull.number, { title: 'After', draft: true })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GitHostPartialUpdate);
+    expect((error as Error).message).toMatch(/title and description were changed/);
+    expect(pull.title).toBe('After');
+    expect(pull.draft).toBe(false);
   });
 });

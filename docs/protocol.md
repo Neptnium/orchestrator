@@ -3967,7 +3967,10 @@ and from older servers): the view is read-only, without merge, review or
 comment. No user's or organization's credential is used, so a private
 repository stays hidden: the answer is 404 "not found, or the repository is
 private: connect the repository in Settings › Source control". The host's
-anonymous rate limit is a 429 that says when to try again. An issue of a
+anonymous rate limit is a 429 that says when to try again. The file list of
+a public GitHub pull request follows its pages up to
+`MAX_PULL_REQUEST_DOCUMENT_FILES`, and `filesTruncated` says when there are
+more. An issue of a
 public GitLab project has `provider: 'gitlab'` (the document only), no
 comments (their count only), and a public merge request no file list. A
 failed read logs a warning with the provider's error kind, never its text.
@@ -6212,19 +6215,26 @@ The command's `session.link_pull_request` carries the pull request's `url`
 
 `PATCH /api/runner/sessions/:sessionId/pull-request` (runner token,
 `RunnerPullRequestEdit`, `packages/protocol/src/pull-request-edit.ts`):
-`title`, `body` and `draft` (at least one), and optionally `number`. Only
-the session's own pull request changes (the one it opened or that is linked
-to it); another `number` is refused (`not_own`). The rules are those of
+`title`, `body` and `draft` (at least one), and optionally `number` and
+`url` (what the command named). Only the session's own pull request changes
+(the one it opened or that is linked to it); another `number`, or a `url`
+that is not its page (the same number in another repository), is refused
+(`not_own`). An edit counts against the session's budget of git host calls,
+the one opening a pull request uses (10 in any 10 minutes): past it,
+`rate_limited` with the time to try again, before any call to the host. The rules are those of
 opening one: a worker session of a project, through a connection on the
 repository's host with its write access, not when the review policy refuses
 the session's pull requests (`forbidden`). GitHub changes the title and
 description with REST and the draft state with GraphQL (not on GitHub
-Enterprise Server, `host_error` with a message); GitLab with
+Enterprise Server: a draft change there is refused before anything is
+written); when the draft change fails after the text was written, the
+answer says so (`host_error`, "The title and description were changed, but
+not the draft state", audited with `partial`); GitLab with
 `PUT /projects/:id/merge_requests/:iid`, the draft state being the title's
 `Draft:` prefix. The answer is `RunnerPullRequestEditOutcome`: `edited`
 with the number, URL, title and draft state, or `refused` with `code`
 (`no_pull_request`, `not_own`, `forbidden`, `closed`, `unsupported`,
-`host_error`) and `message`. Every attempt is audited
+`rate_limited`, `host_error`) and `message`. Every attempt is audited
 (`pull_request.edit`), and the stored copy is refreshed from the host.
 Labels, reviewers, assignees, the base branch, closing and merging are not
 editable this way.
