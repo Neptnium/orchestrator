@@ -32,7 +32,6 @@ import {
 import { readRunnerCa } from '../connection/runner-tls.js';
 import { agentEnvironment } from '../drivers/agent-process.js';
 import {
-  CLAUDE_MODEL_OPTIONS_TIMEOUT_MS,
   CLAUDE_MORE_MODELS_TIMEOUT_MS,
   readLoginMetadata,
   readProbeModels,
@@ -487,7 +486,7 @@ async function runProbe(
     const runtime = { ...config, agentHome: temporaryHome ?? config.agentHome };
     await prepareHome(runtime);
     const deadline = AbortSignal.any([
-      AbortSignal.timeout(25_000 + CLAUDE_MODEL_OPTIONS_TIMEOUT_MS + CLAUDE_MORE_MODELS_TIMEOUT_MS),
+      AbortSignal.timeout(25_000 + CLAUDE_MORE_MODELS_TIMEOUT_MS),
       ...(signal === undefined ? [] : [signal]),
     ]);
     const probed = await readProbeModels(

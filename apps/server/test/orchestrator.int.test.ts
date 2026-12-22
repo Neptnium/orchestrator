@@ -684,9 +684,33 @@ describe('orchestrator home', () => {
       payload: { model: 'fake-reasoning', agentOptions },
     });
 
-    // An existing conversation keeps its options, like its other settings.
+    // An existing conversation keeps its options, like its other settings:
+    // a later call with other options, or without the field, changes nothing.
     const again = await ensure(project.id, { agentOptions: { fastMode: true } });
     expect(again.session.agentOptions).toEqual(agentOptions);
+    expect((await ensure(project.id, {})).session.agentOptions).toEqual(agentOptions);
+
+    // Stopped, then started again by a call without the field: the same
+    // conversation, restarted with the options it had.
+    await lead.emit({
+      type: 'session.ready',
+      payload: { workdir: '/w', runnerVersion: 'test', driver: 'fake' },
+    });
+    await api.json('POST', `/api/sessions/${started.session.id}/stop`);
+    await lead.runner.nextCommand('session.detach');
+    await lead.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
+    await waitForStatus(started.session.id, 'stopped');
+    const restarted = await ensure(project.id, { sessionId: started.session.id });
+    expect(restarted.session).toMatchObject({
+      id: started.session.id,
+      status: 'provisioning',
+      model: 'fake-reasoning',
+      agentOptions,
+    });
+    expect((await attach(restarted.session, withOptions)).command).toMatchObject({
+      model: 'fake-reasoning',
+      agentOptions,
+    });
   });
 
   it('archives the confirmed conversation and keeps its history and workers', async () => {

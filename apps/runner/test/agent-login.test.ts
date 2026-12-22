@@ -185,18 +185,6 @@ function claudeModelCommand(): string[] {
         result = { protocolVersion: params.protocolVersion };
       } else if (method === 'session/new' && initialized && params.mcpServers.length === 0) {
         result = JSON.parse(process.argv[1]);
-      } else if (method === 'session/set_config_option' && params.configId === 'model') {
-        // The adapter lists fast mode and Ultracode for the current model only:
-        // here the default model has both, and no effort level.
-        const [model, effort] = JSON.parse(process.argv[1]).configOptions;
-        const toggle = (id) => ({
-          type: 'select', id, category: id === 'fast' ? 'speed' : 'model_config', name: id,
-          currentValue: 'off', options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }],
-        });
-        result = { configOptions: [
-          { ...model, currentValue: params.value },
-          ...(params.value === 'default' ? [toggle('fast'), toggle('ultracode')] : [effort]),
-        ] };
       } else if (method === '_providers/models') {
         return;
       } else {
@@ -264,8 +252,9 @@ describe('sign-in mode', () => {
       userCode: null,
     });
     server.code = { state: 'code', code: CODE };
-    // The sign-in selects each row in its own session, so the account's
-    // catalog says what every model takes before any session exists.
+    // A sign-in reads the session's options as they come and selects no row
+    // (the fixture exits on a selection): only the current model's fast mode
+    // and Ultracode are known, and a refresh reads the others.
     const windows = { autoCompactWindows: ['200k', '500k', '1m'] };
     // A sign-in does not ask for the versions outside the picker: a refresh does.
     const result = {
@@ -278,7 +267,7 @@ describe('sign-in mode', () => {
           label: 'Default model',
           isDefault: true,
           supportedEfforts: [],
-          supportedOptions: { fastMode: true, ultracode: true, ...windows },
+          supportedOptions: windows,
         },
         {
           id: 'sonnet',

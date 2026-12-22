@@ -3327,7 +3327,8 @@ list the model).
 Who knows what, without a running session:
 
 - Claude Code shows fast mode and Ultracode for the current model only, so
-  the sign-in and refresh probe selects each row of the picker in its own
+  the refresh probe (button or periodic; never a sign-in, whose success is
+  not delayed for it) selects each row of the picker in its own
   short session (`session/set_config_option`, no prompt and no turn) and
   reads its effort levels, fast mode and Ultracode. A model outside the
   picker ("More models") gets `false` for both: the adapter offers them
@@ -3336,9 +3337,9 @@ Who knows what, without a running session:
 - Codex's `model/list` says the effort levels and the fast mode of every
   model.
 - Not known, so offered from the driver's table: an account that was never
-  read (no sign-in probe and no session yet), a list read from a vendor's
+  read or only signed in (no refresh and no session yet), a list read from a vendor's
   API (an API key account), a row the probe could not select or did not
-  reach in its time (`CLAUDE_MODEL_OPTIONS_TIMEOUT_MS`), and an entry
+  reach within the time of its session (10 s with its start), and an entry
   stored by an older version.
 
 A running session reports the models it selected; the stored account

@@ -422,6 +422,38 @@ describe('what each Claude model takes, read before any session exists', () => {
     ]);
   });
 
+  it('selects no row at a sign-in: its success never waits for the options', async () => {
+    const { config, journal } = await setUp(WITH_OPTIONS);
+    const { probe: _probe, ...signIn } = config;
+    const metadata = await readLoginMetadata(
+      { ...signIn, command: ['fake-cli'] },
+      'CLAUDE_CONFIG_DIR',
+      env,
+      AbortSignal.timeout(20_000),
+    );
+    expect(await journal()).toEqual(['adapter session/new', 'native list_models']);
+    // Incomplete, so the account stays due for a refresh, which reads every row.
+    expect(metadata.modelsIncomplete).toBe(true);
+    const options = Object.fromEntries(
+      (metadata.models ?? []).map(({ id, supportedOptions }) => [id, supportedOptions]),
+    );
+    // The row the session opened on is known; the others say nothing of
+    // their fast mode and Ultracode, and the driver's table applies meanwhile.
+    expect(options).toMatchObject({
+      default: { fastMode: true, ultracode: true, autoCompactWindows: windows },
+      opus: { autoCompactWindows: windows },
+      sonnet: { autoCompactWindows: windows },
+      haiku: { autoCompactWindows: [] },
+    });
+    expect(options['opus']).not.toHaveProperty('fastMode');
+    // Each row's effort levels come with the rows, without a selection.
+    expect(metadata.models?.find(({ id }) => id === 'haiku')?.supportedEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+    ]);
+  });
+
   it('keeps the rows it read when the time for selecting runs out', async () => {
     const rows = ['default', 'opus', 'sonnet'].map((value) => ({ value, name: value }));
     const options = (current: string, fast: boolean) => [

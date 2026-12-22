@@ -374,7 +374,7 @@ export const AGENT_DRIVER_OPTIONS: Readonly<Record<AgentDriverId, readonly Agent
  * The one rule of every picker and every check, before and after a sandbox
  * starts. A driver that cannot apply an option at all
  * ({@link AGENT_DRIVER_OPTIONS}) never offers it. For the others, an entry
- * read from the agent (a sign-in or refresh probe, a running session) says
+ * read from the agent (a refresh probe, a running session) says
  * whether the model takes each option. Where it does not say (an account
  * that was never probed, a list read from a vendor's API, a model no probe
  * could select), the option is offered: the runner then drops what the
@@ -406,7 +406,7 @@ export function modelOptions(
  *
  * @remarks
  * A running session knows the models it selected; the account's catalog (its
- * sign-in or refresh probe) knows every model. A picker shows the session's
+ * refresh probe) knows every model. A picker shows the session's
  * own answer, completed by the account's.
  *
  * @param known - The entry that wins, for example a session's report.

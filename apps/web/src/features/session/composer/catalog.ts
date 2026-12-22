@@ -150,7 +150,7 @@ export function modelListFor(
  *
  * @remarks
  * A running session reports the fast mode and Ultracode of the models it
- * selected only; the account's catalog (its sign-in or refresh probe) knows
+ * selected only; the account's catalog (its refresh probe) knows
  * every model. Together they give a running session the options the form
  * that created it showed.
  *

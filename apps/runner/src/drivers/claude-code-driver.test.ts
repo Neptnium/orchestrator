@@ -27,7 +27,9 @@ import { ClaudeCodeDriver } from './claude-code-driver.js';
  * (`dist/permissions/options/tools.js`), in its order, and the mode each
  * selected option switches Claude Code to (`exitPlanMode`,
  * `dist/permissions/effects.js`). Copied from the package source; it was
- * read, never run.
+ * read, never run. 0.119.2 no longer offers the three "clear context"
+ * options (`exit-plan-clear-*`) that 0.117.0 added for a setting: the list
+ * below is the whole list now.
  */
 const ADAPTER_EXIT_PLAN_OPTIONS: acp.PermissionOption[] = [
   { optionId: 'exit-plan-auto', name: 'Yes, and use auto mode', kind: 'allow_always' },
@@ -80,6 +82,12 @@ interface AgentOptions {
    * session-fast-mode.js and session-ultracode.js, unchanged since 0.117.0).
    */
   agentOptions?: boolean;
+  /**
+   * After a model switch the effort option shows this level, the one Claude
+   * Code runs, instead of `default` (adapter 0.119.2, session-effort.js
+   * `withEffortInEffect`).
+   */
+  effortInEffect?: string;
   /** Fast mode is accepted, then turned off with this reason (late refusal). */
   fastRefusal?: string;
   /** The adapter advertises and answers `session/resume`. */
@@ -321,7 +329,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       seen.settings.push(`${params.configId}=${params.value}`);
       if (params.configId === 'model') {
         model = params.value;
-        effort = 'default';
+        effort = options.effortInEffect ?? 'default';
       } else if (params.configId === 'fast' || params.configId === 'ultracode') {
         toggles[params.configId] = params.value;
         const reason = options.fastRefusal;
@@ -1111,6 +1119,33 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     }
   });
 
+  it('takes an effort option that shows the level in effect after a model switch', async () => {
+    const agent = scriptedAgent({ modelSettings: true, effortInEffect: 'high' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      // The level asked for is the one in effect: nothing more to send.
+      await session.configure?.({ model: 'reasoning', effort: 'high' });
+      expect(agent.seen.settings).toEqual(['model=reasoning']);
+      // "Default" is still asked for by name, and the adapter answers it.
+      agent.seen.settings.length = 0;
+      await session.configure?.({ model: null, effort: null });
+      expect(agent.seen.settings).toEqual(['model=default', 'effort=default']);
+      // A level the new model lacks is refused, and the previous pair restored.
+      agent.seen.settings.length = 0;
+      await expect(session.configure?.({ model: 'reasoning', effort: 'low' })).rejects.toThrow(
+        'thought_level',
+      );
+      expect(session.modelCatalog?.()?.currentModelId).toBe('default');
+    } finally {
+      await session.close();
+    }
+  });
+
   it('applies fast mode and Ultracode through the adapter options, refusing what a model lacks', async () => {
     const agent = scriptedAgent({ modelSettings: true, agentOptions: true });
     const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
@@ -1557,6 +1592,40 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
+    });
+
+    it('shows a failed result without the fence the adapter wraps its text in', async () => {
+      // tool-calls/content.js `toAcpContentBlock`: an error text goes through
+      // `markdownEscape` (0.117.0 wrote the three backticks itself).
+      const failed = (id: string, text: string) =>
+        [
+          {
+            sessionUpdate: 'tool_call',
+            toolCallId: id,
+            title: 'Read /data/workspace/missing.txt',
+            kind: 'read',
+            status: 'pending',
+            _meta: { claudeCode: { toolName: 'Read' } },
+          },
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: id,
+            status: 'failed',
+            content: [{ type: 'content', content: { type: 'text', text } }],
+          },
+        ] satisfies acp.SessionUpdate[];
+      const results = await resultsOf([
+        ...failed('plain', '```\nFile does not exist. Did you mean missing.md?\n```'),
+        // A text that holds a fence gets a longer one around it.
+        ...failed('nested', '````\nUnexpected token in:\n```json\n{ "a": }\n```\n````'),
+        // Not the adapter's fence: a text that only starts with one is kept.
+        ...failed('other', '```\nopen fence, then prose'),
+      ]);
+      expect(results.map(({ payload }) => [payload.status, payload.output])).toEqual([
+        ['failed', 'File does not exist. Did you mean missing.md?'],
+        ['failed', 'Unexpected token in:\n```json\n{ "a": }\n```'],
+        ['failed', '```\nopen fence, then prose'],
+      ]);
     });
 
     it('maps text, embedded resource, resource link, image and diff content to the output', async () => {

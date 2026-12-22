@@ -18,7 +18,7 @@ const NO_OPTIONS = { fastMode: false, ultracode: false, autoCompactWindows: [] }
 /**
  * Drivers `GET /api/drivers` reports: every driver available, with the
  * models of SPEC.md's model picker (sample names, not real model ids), each
- * saying what it takes as a sign-in or refresh probe reads it.
+ * saying what it takes as a refresh probe reads it.
  * Parsed, so `isDefault`, `supportedEfforts` and `modelsSource` take their
  * defaults where left out.
  */
@@ -132,7 +132,7 @@ export const refreshableDrivers = DriverInfoSchema.array().parse(
 
 /**
  * The catalog of a user whose Claude Code account was never read from the
- * agent (no sign-in probe, no session yet): no model list at all for it.
+ * agent (no refresh, no session yet): no model list at all for it.
  * The picker still offers what Claude Code can apply, from the driver's table.
  */
 export const neverProbedDrivers = DriverInfoSchema.array().parse(

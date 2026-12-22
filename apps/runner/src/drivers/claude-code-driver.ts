@@ -1924,6 +1924,7 @@ export type ClaudeModelSelector = (
  * @param options - The config options `session/new` answered with.
  * @param select - Selects a row and returns the options that follow.
  * @param signal - Stops the selection; the rows read so far are returned.
+ *   Already aborted: no row is selected (a sign-in, which never waits for it).
  * @returns The models, the default first as the adapter lists them.
  */
 export async function probeClaudeModels(
@@ -2116,11 +2117,34 @@ function mapKind(kind: acp.ToolKind | null | undefined): ToolKind {
   return kind;
 }
 
+/**
+ * The fence the adapter puts around the text of a failed tool result
+ * (`markdownEscape` in its `tool-calls/content.js`): three backticks or more,
+ * more than any fence inside the text, on a line of their own at both ends.
+ */
+const ERROR_FENCE = /^(`{3,})\n([\s\S]*)\n\1$/;
+
+/**
+ * The text of a failed tool result as the tool wrote it, without the fence
+ * the adapter wraps it in for Markdown clients: the timeline shows it as
+ * plain output, where the fence would be read as part of the error.
+ *
+ * @param text - The text of one content block of a failed result.
+ * @returns The text inside the adapter's fence, or the text as it is.
+ */
+export function withoutErrorFence(text: string): string {
+  return ERROR_FENCE.exec(text)?.[2] ?? text;
+}
+
 function outputOf(update: acp.ToolCallUpdate): string {
+  const failed = update.status === 'failed';
   const parts: string[] = [];
   for (const item of update.content ?? []) {
-    if (item.type === 'content') parts.push(resultText(item.content));
-    else if (item.type === 'diff') parts.push(`--- ${item.path}\n${item.newText}`);
+    if (item.type === 'content') {
+      const text = resultText(item.content);
+      parts.push(failed && item.content.type === 'text' ? withoutErrorFence(text) : text);
+    }
+    if (item.type === 'diff') parts.push(`--- ${item.path}\n${item.newText}`);
     else if (item.type === 'terminal') parts.push(`[terminal ${item.terminalId}]`);
   }
   const text = parts.filter((part) => part !== '').join('\n');

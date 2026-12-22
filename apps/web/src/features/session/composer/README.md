@@ -32,9 +32,9 @@ the new model does not take.
 - What a model takes is `modelOptions(driver, model)` of the protocol,
   everywhere: what the catalog says of the model, and the agent's own table
   (`AGENT_DRIVER_OPTIONS`) for what it does not say. The catalog of
-  `GET /api/drivers` knows it without a session: the account's sign-in or
-  refresh reads every model. An account that was never read still offers the
-  agent's table rather than nothing.
+  `GET /api/drivers` knows it without a session: the account's model refresh
+  reads every model. An account that was never refreshed (just signed in,
+  for example) still offers the agent's table rather than nothing.
 - Every form that starts a session passes `agentOptions` in its selection
   (`{}`: none on) and sends the choice at creation: New chat
   (`features/chat/NewChatPage.tsx`), "New task"
