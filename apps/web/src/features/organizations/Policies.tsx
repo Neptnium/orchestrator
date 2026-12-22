@@ -3,23 +3,20 @@ import {
   AGENT_DRIVER_LABELS,
   APPROVAL_MODES,
   APPROVAL_MODE_INFO,
-  MAX_APPROVALS_TO_MERGE,
   OrganizationPolicySchema,
   PolicySettingsSchema,
-  projectsCanAddHosts,
   type OrganizationPolicy,
   type PolicySettings,
   type SandboxResourceBounds,
-  type TeamIdentity,
 } from '@app/protocol';
+import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { apiJson, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
-import { Textarea } from '../../ui/Textarea';
-import { adminMemberKeys, adminMembersApi } from '../admin-members/api';
 import { meQuery } from '../auth/queries';
+import { movedPolicySettings } from '../instance-settings/policy-homes';
 import { FieldMessage, SectionTitle } from '../project-settings/layout';
 import { sessionKeys } from '../session/queries';
 import { PolicyResourceFields, readResourceFields } from './PolicyResourceFields';
@@ -70,99 +67,17 @@ function RestrictList({
   );
 }
 
-/**
- * Reads an approvals field: blank is no number (the layer adds nothing).
- *
- * @param data - The form data.
- * @param name - The field.
- * @returns The number, or undefined when blank.
- */
-function readApprovals(data: FormData, name: string): number | undefined {
-  const value = data.get(name);
-  return typeof value === 'string' && value.trim() !== '' ? Number(value) : undefined;
-}
-
-/**
- * "Approvals to merge": the organization's (or instance's) number, and at
- * organization scope one per team, which applies to the projects the team
- * is granted on. Every layer can only ask for more.
- *
- * @param props - Saved policy, scope and the organization's teams.
- * @returns The fields.
- */
-function ApprovalsFields({
-  settings,
-  teams,
-}: {
-  settings: OrganizationPolicy;
-  teams: readonly TeamIdentity[] | undefined;
-}) {
-  const bounds = { min: 0, max: MAX_APPROVALS_TO_MERGE, step: 1 };
-  return (
-    <>
-      <TextField
-        label="Approvals to merge"
-        name="approvalsToMerge"
-        type="number"
-        inputMode="numeric"
-        {...bounds}
-        defaultValue={settings.approvalsToMerge ?? ''}
-        placeholder="0"
-        className="w-44"
-      />
-      <FieldMessage tone="note">
-        Distinct approvals of a pull request’s latest commit that every merge from the app needs,
-        from 0 to {MAX_APPROVALS_TO_MERGE}. Teams and projects can ask for more, never fewer.
-      </FieldMessage>
-      <fieldset className="m-0 flex w-full flex-col gap-2 border-0 p-0">
-        <legend className="mb-1 p-0 text-ui font-medium">Teams</legend>
-        {teams === undefined ? (
-          <p role="status" className="m-0 text-secondary text-ink-3">
-            Loading teams…
-          </p>
-        ) : teams.length === 0 ? (
-          <p className="m-0 text-secondary text-ink-3">This organization has no team yet.</p>
-        ) : (
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
-            {teams.map((team) => (
-              <li key={team.id} className="flex items-center justify-between gap-3">
-                <span className="clip text-ui text-ink-2">{team.name}</span>
-                <TextField
-                  label={`Approvals to merge for ${team.name}`}
-                  hideLabel
-                  name={`teamApprovals:${team.id}`}
-                  type="number"
-                  inputMode="numeric"
-                  {...bounds}
-                  defaultValue={settings.teamApprovalsToMerge?.[team.id] ?? ''}
-                  placeholder="Inherit"
-                  className="w-28"
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-        <FieldMessage tone="note">
-          A team’s number applies to the projects it is granted on. Leave it blank to inherit.
-        </FieldMessage>
-      </fieldset>
-    </>
-  );
-}
-
 function PolicyForm({
   settings,
   bounds,
   pending,
   canEditAnonymousArtifacts,
-  teams,
   onSave,
 }: {
   settings: OrganizationPolicy;
   bounds: SandboxResourceBounds | undefined;
   pending: boolean;
   canEditAnonymousArtifacts: boolean;
-  teams: readonly TeamIdentity[] | undefined;
   onSave: (policy: OrganizationPolicy) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -179,25 +94,16 @@ function PolicyForm({
             return typeof value === 'string' && value !== '' ? [[name, Number(value)]] : [];
           }),
         );
-        let allowedMcpServers: unknown;
-        if (data.has('restrictMcp')) {
-          const value = data.get('mcpServers');
-          try {
-            allowedMcpServers = JSON.parse(typeof value === 'string' ? value : '') as unknown;
-          } catch {
-            setError('Enter the allowed MCP declarations as a JSON array.');
-            return;
-          }
-        }
+        // The save replaces the whole policy: the fields edited on other
+        // pages (Network, Source control) are sent back as they are.
         const parsed = OrganizationPolicySchema.safeParse({
+          ...settings,
           allowedAgents: data.has('restrictAgents') ? data.getAll('agent') : undefined,
           allowedModels: data.has('restrictModels')
             ? Object.fromEntries(AGENT_DRIVER_IDS.map((driver) => [driver, readList(data, driver)]))
             : undefined,
           maxApprovalMode: data.get('maxApprovalMode') || undefined,
-          requireRestrictedEgress: data.has('restrictEgress') || undefined,
           requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
-          allowedExtraHosts: data.has('projectHosts') ? undefined : [],
           sandboxResources: Object.keys(resources).length === 0 ? undefined : resources,
           sandboxConcurrency:
             Object.keys(sandboxConcurrency).length === 0 ? undefined : sandboxConcurrency,
@@ -206,10 +112,6 @@ function PolicyForm({
             : undefined,
           allowDockerfileBuilds: data.has('blockBuilds') ? false : undefined,
           allowAnonymousArtifactLinks: data.has('blockAnonymousArtifacts') ? false : undefined,
-          requirePullRequestReview: data.has('requireReview') || undefined,
-          allowedMcpServers,
-          approvalsToMerge: readApprovals(data, 'approvalsToMerge'),
-          teamApprovalsToMerge: teamApprovals(data, teams, settings.teamApprovalsToMerge),
         });
         if (!parsed.success) {
           const issue = parsed.error.issues[0];
@@ -278,15 +180,7 @@ function PolicyForm({
           scope="organization"
           bounds={bounds}
         />
-        <SectionTitle>Network and sandbox</SectionTitle>
-        <label className="flex items-center gap-2 text-ui">
-          <input
-            type="checkbox"
-            name="restrictEgress"
-            defaultChecked={settings.requireRestrictedEgress}
-          />
-          Require restricted egress
-        </label>
+        <SectionTitle>Sandbox</SectionTitle>
         <label className="flex items-center gap-2 text-ui">
           <input
             type="checkbox"
@@ -294,14 +188,6 @@ function PolicyForm({
             defaultChecked={settings.requireHardenedSandbox}
           />
           Require hardened sandboxes
-        </label>
-        <label className="flex items-center gap-2 text-ui">
-          <input
-            type="checkbox"
-            name="projectHosts"
-            defaultChecked={projectsCanAddHosts(settings)}
-          />
-          Projects can add their own hosts
         </label>
         <div className="grid gap-3 sm:grid-cols-2">
           {sandboxQuotaFields.map(({ name, label }) => (
@@ -337,6 +223,7 @@ function PolicyForm({
           />
           Block Dockerfile builds
         </label>
+        <SectionTitle>Artifacts</SectionTitle>
         <label className="flex min-h-10 items-center gap-2 text-ui">
           <input
             type="checkbox"
@@ -346,37 +233,6 @@ function PolicyForm({
           />
           Block anonymous artifact links
         </label>
-        <SectionTitle>MCP servers</SectionTitle>
-        <RestrictList
-          name="restrictMcp"
-          label="Limit the allowed MCP servers"
-          enabled={settings.allowedMcpServers !== undefined}
-        >
-          <Textarea
-            name="mcpServers"
-            label="Allowed MCP declarations (JSON)"
-            defaultValue={JSON.stringify(settings.allowedMcpServers ?? [], null, 2)}
-            rows={5}
-            spellCheck={false}
-          />
-          <FieldMessage tone="note">
-            Copy full declarations from project MCP settings. An empty array disallows every
-            declaration.
-          </FieldMessage>
-        </RestrictList>
-        <SectionTitle>Pull requests</SectionTitle>
-        <label className="flex items-center gap-2 text-ui">
-          <input
-            type="checkbox"
-            name="requireReview"
-            defaultChecked={settings.requirePullRequestReview}
-          />
-          Require review before merging worker pull requests
-        </label>
-        <FieldMessage tone="note">
-          The source control connection must verify required approvals on the project’s base branch.
-        </FieldMessage>
-        <ApprovalsFields settings={settings} teams={teams} />
       </fieldset>
       {error !== null && <FieldMessage>{error}</FieldMessage>}
       <Button type="submit" touchTarget disabled={pending}>
@@ -387,30 +243,34 @@ function PolicyForm({
 }
 
 /**
- * Reads the team layer: the teams with a number. Teams no longer listed
- * (deleted) are dropped from the saved policy. While the teams are not
- * loaded, the saved layer is kept as it is.
- *
- * @param data - The form data.
- * @param teams - The organization's teams, or undefined while not loaded.
- * @param saved - The saved team layer.
- * @returns The map, or undefined when no team has a number.
+ * Where the settings that left this page are now.
+ * @returns A list of links to their pages.
  */
-function teamApprovals(
-  data: FormData,
-  teams: readonly TeamIdentity[] | undefined,
-  saved: Record<string, number> | undefined,
-): Record<string, number> | undefined {
-  if (teams === undefined) return saved;
-  const entries = teams.flatMap((team) => {
-    const approvals = readApprovals(data, `teamApprovals:${team.id}`);
-    return approvals === undefined ? [] : [[team.id, approvals] as const];
-  });
-  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+function MovedSettings() {
+  return (
+    <section aria-label="Moved settings" className="flex flex-col gap-2">
+      <SectionTitle>Moved settings</SectionTitle>
+      <ul className="m-0 flex flex-col gap-1 pl-5 text-ink-2">
+        {movedPolicySettings().map(({ path, page, names }) => (
+          <li key={path}>
+            {names.join(', ')}:{' '}
+            <Link to={path} className="text-ink underline">
+              {page}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 /**
  * Policy editor and the list of projects blocked from starting sessions.
+ *
+ * @remarks
+ * Only the policy fields with no subject page yet are edited here; the
+ * others moved to the page of their subject (Network, Source control),
+ * listed under "Moved settings".
  * @param props - Organization scope and whether the caller can edit it.
  * @returns Policy settings contents.
  */
@@ -433,11 +293,6 @@ export function Policies({
       void client.invalidateQueries({ queryKey: ['policies'] });
       void client.invalidateQueries({ queryKey: sessionKeys.drivers });
     },
-  });
-  const teams = useQuery({
-    queryKey: adminMemberKeys.teams(organizationId),
-    queryFn: ({ signal }) => adminMembersApi.teams(organizationId, signal),
-    enabled: canEdit,
   });
   const settings = query.data;
   if (settings === undefined) {
@@ -472,14 +327,11 @@ export function Policies({
       </section>
       {canEdit ? (
         <PolicyForm
-          // Not keyed by the team list: its fields mount when it arrives, and
-          // edits made meanwhile are kept.
           key={JSON.stringify(settings.policy)}
           settings={settings.policy}
           bounds={settings.sandboxResourceBounds}
           pending={save.isPending}
           canEditAnonymousArtifacts={account?.currentOrganization?.role === 'owner'}
-          teams={teams.data?.teams}
           onSave={(policy) => {
             save.mutate(policy);
           }}
@@ -498,6 +350,7 @@ export function Policies({
           Policies saved.
         </p>
       )}
+      <MovedSettings />
     </>
   );
 }

@@ -134,15 +134,12 @@ describe('opening the audit log', () => {
       'Agent accounts',
       'Tokens',
       'Notifications',
-      'Data',
+      'Sandboxes',
+      'Network',
+      'Audit log',
       'Sign-in',
       'Agents and models',
-      'Network',
-      'Sandboxes',
-      'Audit log',
       'Source control',
-      'Single sign-on',
-      'Model routing',
     ]);
   });
 });
