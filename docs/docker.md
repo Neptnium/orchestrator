@@ -532,7 +532,10 @@ these matches:
 
 The organization's policy limits what projects add: Settings › Network,
 "Project rules", holds "Require restricted egress", the hosts projects may
-add, and the MCP servers they may declare.
+add, and the MCP servers they may declare. It saves them with
+`PUT /api/organizations/:id/policies/network`, which writes these three
+fields into the stored policy in one transaction and leaves the others as
+they are.
 
 #### From `ORCH_EGRESS_ALLOWLIST`
 

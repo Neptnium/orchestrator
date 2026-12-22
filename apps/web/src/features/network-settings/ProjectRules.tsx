@@ -1,6 +1,8 @@
 import {
+  EgressRuleTextSchema,
   MAX_PROJECT_EGRESS_HOSTS,
-  type OrganizationPolicy,
+  organizationNetworkPolicyPath,
+  type UpdateNetworkPolicy,
   type PolicySettings,
   PolicySettingsSchema,
   ProjectMcpServersSchema,
@@ -46,7 +48,7 @@ export function policiesKey(organizationId: string) {
  */
 function parseMcp(
   text: string,
-): { value: OrganizationPolicy['allowedMcpServers'] } | { error: string } {
+): { value: NonNullable<UpdateNetworkPolicy['allowedMcpServers']> } | { error: string } {
   let json: unknown;
   try {
     json = JSON.parse(text === '' ? '[]' : text) as unknown;
@@ -69,8 +71,9 @@ function parseMcp(
  * MCP servers they may declare.
  *
  * @remarks
- * The policy route replaces the whole policy: the form sends the policy it
- * read with these three fields changed.
+ * The form sends these three fields only: the server writes them into the
+ * stored policy in one transaction, so a change made meanwhile on another
+ * page (Policies) is kept.
  *
  * @param props - The organization and its policy settings.
  * @returns The settings group and its form.
@@ -100,7 +103,7 @@ export function ProjectRulesForm({
   const [limitMcp, setLimitMcp] = useState(policy.allowedMcpServers !== undefined);
   const [mcp, setMcp] = useState(JSON.stringify(policy.allowedMcpServers ?? [], null, 2));
 
-  const parsedHosts = parseRulesText(hosts);
+  const parsedHosts = parseRulesText(hosts, EgressRuleTextSchema);
   const hostsProblem = !limitHosts
     ? null
     : (invalidRulesMessage(parsedHosts.invalid) ??
@@ -111,8 +114,8 @@ export function ProjectRulesForm({
   const mcpProblem = parsedMcp !== null && 'error' in parsedMcp ? parsedMcp.error : null;
 
   const save = useMutation({
-    mutationFn: (next: OrganizationPolicy) =>
-      apiJson('PUT', policiesPath(organizationId), PolicySettingsSchema, next),
+    mutationFn: (rules: UpdateNetworkPolicy) =>
+      apiJson('PUT', organizationNetworkPolicyPath(organizationId), PolicySettingsSchema, rules),
     onSuccess: (saved) => {
       queryClient.setQueryData(policiesKey(organizationId), saved);
       void queryClient.invalidateQueries({ queryKey: ['policies'] });
@@ -128,17 +131,10 @@ export function ProjectRulesForm({
     event.preventDefault();
     if (hostsProblem !== null || mcpProblem !== null) return;
     onFeedback(null);
-    const {
-      requireRestrictedEgress: _restricted,
-      allowedExtraHosts: _hosts,
-      allowedMcpServers: _mcp,
-      ...rest
-    } = policy;
     save.mutate({
-      ...rest,
-      ...(requireRestricted ? { requireRestrictedEgress: true } : {}),
-      ...(limitHosts ? { allowedExtraHosts: parsedHosts.rules } : {}),
-      ...(parsedMcp !== null && 'value' in parsedMcp ? { allowedMcpServers: parsedMcp.value } : {}),
+      requireRestrictedEgress: requireRestricted,
+      allowedExtraHosts: limitHosts ? parsedHosts.rules : null,
+      allowedMcpServers: parsedMcp !== null && 'value' in parsedMcp ? parsedMcp.value : null,
     });
   };
 

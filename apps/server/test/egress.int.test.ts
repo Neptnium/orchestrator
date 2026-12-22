@@ -11,8 +11,11 @@ import {
   type EgressDecision,
   egressAllowed,
   type Me,
+  MAX_ALLOWED_HOST_RULES,
   NETWORK_SETTINGS_PATH,
   NetworkSettingsSchema,
+  organizationNetworkPolicyPath,
+  PolicySettingsSchema,
 } from '@app/protocol';
 import { type KyselyPlugin, TableNode } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -443,6 +446,101 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       });
     }
     expect((await decide(address, 'allowed.example')).allow).toBe(true);
+  });
+
+  it('take the supported number of rules in one save', async () => {
+    // 1,000 rules of about 200 bytes: more than the default 100 KiB body.
+    const rules = Array.from(
+      { length: MAX_ALLOWED_HOST_RULES },
+      (_, index) =>
+        `${`h${String(index)}-`.padEnd(60, 'a')}.${'b'.repeat(63)}.${'c'.repeat(63)}.example:8443`,
+    );
+    try {
+      const saved = NetworkSettingsSchema.parse(
+        await test.api.json('PUT', NETWORK_SETTINGS_PATH, {
+          allowedHosts: { builtIn: true, rules },
+        }),
+      );
+      expect(saved.allowedHosts.rules).toHaveLength(MAX_ALLOWED_HOST_RULES);
+    } finally {
+      await test.api.json('PUT', NETWORK_SETTINGS_PATH, {
+        allowedHosts: { builtIn: false, rules: ['allowed.example', '*.cdn.example:8443'] },
+      });
+    }
+  });
+
+  it("change only the policy's network rules, whatever else it holds", async () => {
+    const account = await test.api.json<Me>('GET', '/api/auth/me');
+    const organizationId = account.currentOrganization?.id ?? '';
+    const policyPath = `/api/organizations/${organizationId}/policies`;
+    const networkPath = organizationNetworkPolicyPath(organizationId);
+    try {
+      await test.api.json('PUT', policyPath, { approvalsToMerge: 1, allowDockerfileBuilds: false });
+      const first = PolicySettingsSchema.parse(
+        await test.api.json('PUT', networkPath, {
+          requireRestrictedEgress: true,
+          allowedExtraHosts: ['*.example.com'],
+          allowedMcpServers: null,
+        }),
+      );
+      expect(first.policy).toEqual({
+        approvalsToMerge: 1,
+        allowDockerfileBuilds: false,
+        requireRestrictedEgress: true,
+        allowedExtraHosts: ['*.example.com'],
+      });
+      // Another administrator changes a field the network page does not show.
+      await test.api.json('PUT', policyPath, { ...first.policy, approvalsToMerge: 2 });
+      const second = PolicySettingsSchema.parse(
+        await test.api.json('PUT', networkPath, {
+          requireRestrictedEgress: false,
+          allowedExtraHosts: null,
+          allowedMcpServers: [],
+        }),
+      );
+      expect(second.policy).toEqual({
+        approvalsToMerge: 2,
+        allowDockerfileBuilds: false,
+        allowedMcpServers: [],
+      });
+      // Refused: a field the route does not change, a member, a missing field.
+      expect(
+        (
+          await test.api.request('PUT', networkPath, {
+            requireRestrictedEgress: false,
+            allowedExtraHosts: null,
+            allowedMcpServers: null,
+            approvalsToMerge: 0,
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (await test.api.request('PUT', networkPath, { requireRestrictedEgress: true })).status,
+      ).toBe(400);
+      expect(
+        (
+          await test.other.request('PUT', networkPath, {
+            requireRestrictedEgress: false,
+            allowedExtraHosts: null,
+            allowedMcpServers: null,
+          })
+        ).status,
+      ).toBe(403);
+      const event = await db()
+        .selectFrom('audit_events')
+        .select(['outcome', 'metadata'])
+        .where('action', '=', 'organization.policy_update')
+        .orderBy('occurred_at', 'desc')
+        .executeTakeFirstOrThrow();
+      expect(event).toEqual({
+        outcome: 'success',
+        metadata: {
+          policyFields: ['requireRestrictedEgress', 'allowedExtraHosts', 'allowedMcpServers'],
+        },
+      });
+    } finally {
+      await test.api.json('PUT', policyPath, {});
+    }
   });
 
   it('show the environment as the source while it still decides', async () => {

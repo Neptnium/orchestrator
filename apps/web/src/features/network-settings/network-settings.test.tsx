@@ -2,6 +2,7 @@
 import {
   NETWORK_SETTINGS_PAGE_PATH,
   NETWORK_SETTINGS_PATH,
+  organizationNetworkPolicyPath,
   PolicySettingsSchema,
 } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +26,7 @@ afterEach(() => {
 
 const organizationId = footerAccount.currentOrganization?.id ?? '';
 const policiesPath = `/api/organizations/${organizationId}/policies`;
+const networkPolicyPath = organizationNetworkPolicyPath(organizationId);
 
 /** The switch named by a settings row's label. */
 function switchFor(label: string): HTMLButtonElement {
@@ -126,7 +128,7 @@ describe('the network settings page', () => {
     expect(button('Retry')).toBeDefined();
   });
 
-  it("saves the project rules into the organization's policy, keeping its other fields", async () => {
+  it('saves only the project rules, never the rest of the policy it read', async () => {
     const before = PolicySettingsSchema.parse({
       policy: { allowAnonymousArtifactLinks: false, allowedExtraHosts: ['*.example.com'] },
       instanceDefaults: {},
@@ -135,9 +137,13 @@ describe('the network settings page', () => {
     const app = await openPage({
       mock: { authenticated: true, organizationAccount: footerAccount },
       respond: (request) => {
-        if (request.pathname !== policiesPath) return undefined;
-        if (request.method === 'GET') return json(200, before);
-        return json(200, { ...before, policy: request.body });
+        if (request.pathname === policiesPath && request.method === 'GET') {
+          return json(200, before);
+        }
+        if (request.pathname === networkPolicyPath && request.method === 'PUT') {
+          return json(200, before);
+        }
+        return undefined;
       },
     });
     await waitFor(() => field('Hosts projects may add'));
@@ -155,13 +161,17 @@ describe('the network settings page', () => {
     await settle();
     click(button('Save project rules'));
     await waitFor(() => hasText('Project rules saved.'));
+    // The server merges these into the stored policy: the other fields
+    // (`allowAnonymousArtifactLinks`) are never sent back.
     expect(
-      app.requests.find((request) => request.method === 'PUT' && request.path === policiesPath)
+      app.requests.some((request) => request.method === 'PUT' && request.path === policiesPath),
+    ).toBe(false);
+    expect(
+      app.requests.find((request) => request.method === 'PUT' && request.path === networkPolicyPath)
         ?.body,
     ).toEqual({
-      allowAnonymousArtifactLinks: false,
-      allowedExtraHosts: ['*.example.com'],
       requireRestrictedEgress: true,
+      allowedExtraHosts: ['*.example.com'],
       // The schema's default, as the server would store it anyway.
       allowedMcpServers: [
         { name: 'tools', type: 'http', url: 'https://tools.example.com/mcp', headers: [] },
