@@ -1,4 +1,4 @@
-import { SSO_SETTINGS_PAGE_PATH } from '@app/protocol';
+import { SIGN_IN_SETTINGS_PAGE_PATH, SSO_SETTINGS_PAGE_PATH } from '@app/protocol';
 import type { ShotGroup } from '../../../scripts/shots';
 
 const page = SSO_SETTINGS_PAGE_PATH;
@@ -32,6 +32,18 @@ export default [
         clicks: ['button[aria-label="Remove Okta"]'],
       },
       { name: 'sso-no-key', route: page, viewports: ['desktop'], mock: { ssoEncryption: false } },
+      {
+        name: 'sign-in',
+        route: SIGN_IN_SETTINGS_PAGE_PATH,
+        fullPage: true,
+        waitFor: 'ul[aria-label="Identity providers"]',
+      },
+      {
+        name: 'sign-in-error',
+        route: SIGN_IN_SETTINGS_PAGE_PATH,
+        viewports: ['desktop'],
+        mock: { installationSettingsState: 'failed' },
+      },
     ],
   },
 ] satisfies readonly ShotGroup[];

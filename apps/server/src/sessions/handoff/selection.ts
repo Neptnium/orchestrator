@@ -16,7 +16,7 @@ import type { DbOrTx, Tx } from '../../db/database.js';
 import type { SessionRow } from '../../db/schema.js';
 import {
   hasModelCredentials,
-  readModelRouting,
+  readModelAccessRouting,
   usesAgentApiKey,
 } from '../../model-gateway/model-routing-settings.js';
 import { driverAvailabilityFor, requireAvailableDriver } from '../drivers.js';
@@ -39,8 +39,7 @@ export async function handoffUsesServerCredentials(
     session.model_gateway_api ??
     MODEL_GATEWAY_API_OF_DRIVER[AgentDriverIdSchema.parse(session.driver)];
   if (api === null) return false;
-  const { upstream } = (await readModelRouting(db, organizationId)).select(api);
-  return !usesAgentApiKey(config, api, upstream);
+  return !usesAgentApiKey((await readModelAccessRouting(db, config, organizationId)).select(api));
 }
 
 /**
@@ -76,12 +75,8 @@ export async function handoffSelection(
   const routing =
     routingApi === null
       ? null
-      : (await readModelRouting(tx, scope.organizationId)).select(routingApi);
-  if (
-    routingApi !== null &&
-    routing?.upstream != null &&
-    !usesAgentApiKey(config, routingApi, routing.upstream)
-  ) {
+      : (await readModelAccessRouting(tx, config, scope.organizationId)).select(routingApi);
+  if (routingApi !== null && routing?.upstream != null && !usesAgentApiKey(routing)) {
     if (input.agentAccountId !== undefined) {
       throw new ConflictException(
         'This model route uses a server credential. Clear the account selection.',

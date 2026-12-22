@@ -114,8 +114,6 @@ configuration gives the area's values (`fromConfig`). To move an area:
    values for good (rule 3 above).
 3. Save from the app with `writeInstallationSetting`, and record a
    `settings.update` audit event in the same transaction.
-4. List the new imports in `apps/server/src/settings/unread.test.ts`, which
-   keeps track of who reads the store.
 
 Both steps 1 and 2 belong in one change: before it, the readers and the
 store agree because the store mirrors the environment; after it, the store

@@ -86,7 +86,10 @@ import { cleanupAllowanceMs } from '../project-settings/project-settings.service
 import { CommandsService } from '../sessions/commands.service.js';
 import { agentOptionsField } from '../sessions/agent-options.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
-import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
+import {
+  readModelAccessRouting,
+  residencyAllows,
+} from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
 import { RunnerTls } from '../runner-tls/runner-tls.service.js';
 import { recordRunnerImageCapabilities } from '../orchestrator/runner-image-capabilities.js';
@@ -747,12 +750,14 @@ export class SandboxesService {
     tx: Tx,
     session: Parameters<typeof resolveSessionAgentAccount>[1] & { project_id: string | null },
   ): Promise<{ accountId: string; sharedFile?: string } | null> {
-    if (this.config.modelGateway.only || !isAgentAccountAgent(session.driver)) return null;
+    if (!isAgentAccountAgent(session.driver)) return null;
     const api = MODEL_GATEWAY_API_OF_DRIVER[session.driver];
     if (api === null) return null;
     const routingOrganizationId =
       session.project_id === null ? null : session.agent_account_organization_id;
-    const selection = (await readModelRouting(tx, routingOrganizationId)).select(api);
+    const routing = await readModelAccessRouting(tx, this.config, routingOrganizationId);
+    if (routing.gatewayOnly) return null;
+    const selection = routing.select(api);
     if (selection.upstream !== null || !residencyAllows(selection)) return null;
     await lockAccountPolicy(tx, session.agent_account_organization_id);
     const { account } = await resolveSessionAgentAccount(tx, session);

@@ -3,7 +3,7 @@ import { projectReferenceMembership } from '../organizations/resource-membership
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import {
   hasModelCredentials,
-  readModelRouting,
+  readModelAccessRouting,
   residencyAllows,
   usesAgentApiKey,
 } from '../model-gateway/model-routing-settings.js';
@@ -175,7 +175,7 @@ export class AgentCredentialsService {
         driver: driver.data,
         sandbox: { id: sandbox.id, generation: runner.generation },
       };
-      const routing = await readModelRouting(this.db, session.organization_id);
+      const routing = await readModelAccessRouting(this.db, this.config, session.organization_id);
       const byModel = usesModelProvider(driver.data);
       let api: ModelGatewayApi | null = byModel
         ? session.model_gateway_api
@@ -189,7 +189,7 @@ export class AgentCredentialsService {
           );
         }
         const { upstream } = selection;
-        const available = usesAgentApiKey(this.config, api, upstream)
+        const available = usesAgentApiKey(selection)
           ? (await this.provider.apiKeyFor({ ...subject, api }))?.vendor === api
           : upstream !== null && hasModelCredentials(this.config, upstream);
         if (upstream !== null && !available) {
@@ -230,7 +230,7 @@ export class AgentCredentialsService {
         }
         if (
           driver.data !== 'fake' &&
-          (this.config.modelGateway.only ||
+          (routing.gatewayOnly ||
             (driver.data === 'gemini-cli' && routing.select('openai').allowlists.length > 0))
         ) {
           throw new AgentCredentialNotConfigured(

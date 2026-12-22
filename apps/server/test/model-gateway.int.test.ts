@@ -11,6 +11,7 @@ import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { STSClient } from '@aws-sdk/client-sts';
 import {
   AGENT_CREDENTIAL_KEY_ENV,
+  AGENTS_SETTINGS_PATH,
   type AgentAccount,
   agentCredentialAad,
   type AgentCredentialPayload,
@@ -1121,10 +1122,22 @@ describe('regional model routing', () => {
   const defaults: ModelRoutingSettings = { anthropic: null, openai: null, allowedRegions: null };
   let regional: FakeRegionalModelApi | undefined;
   let modelAccountId: string | undefined;
-  const restore: (() => void)[] = [];
+  const restore: (() => void | Promise<void>)[] = [];
 
   async function configure(settings: ModelRoutingSettings): Promise<ModelRoutingSettings> {
     return test.api.json<ModelRoutingSettings>('PUT', MODEL_ROUTING_SETTINGS_PATH, settings);
+  }
+
+  /**
+   * Sets the direct Anthropic address (Settings, Agents and models,
+   * Providers) for one test, then puts it back to its default.
+   * @param baseUrl - The address.
+   */
+  async function directAnthropicAt(baseUrl: string): Promise<void> {
+    await test.api.json('PATCH', AGENTS_SETTINGS_PATH, { anthropicBaseUrl: baseUrl });
+    restore.push(async () => {
+      await test.api.json('PATCH', AGENTS_SETTINGS_PATH, { anthropicBaseUrl: null });
+    });
   }
 
   async function providerFakes() {
@@ -1155,7 +1168,7 @@ describe('regional model routing', () => {
   }
 
   afterEach(async () => {
-    for (const reset of restore.splice(0)) reset();
+    for (const reset of restore.splice(0)) await reset();
     await regional?.close();
     regional = undefined;
     if (modelAccountId !== undefined) {
@@ -1259,14 +1272,7 @@ describe('regional model routing', () => {
       secret: ACCOUNT_KEY,
     });
     modelAccountId = account.id;
-    const originalUpstreams = test.config.modelGateway.upstreams;
-    test.config.modelGateway.upstreams = {
-      ...originalUpstreams,
-      anthropic: 'https://anthropic.example.com/relay',
-    };
-    restore.push(() => {
-      test.config.modelGateway.upstreams = originalUpstreams;
-    });
+    await directAnthropicAt('https://anthropic.example.com/relay');
     await configure(settings);
     const { session, token } = await gatewaySession('claude-code');
     const answer = await gateway('/anthropic/v1/messages?beta=true', token, {
@@ -1329,14 +1335,7 @@ describe('regional model routing', () => {
       secret: ACCOUNT_KEY,
     });
     modelAccountId = account.id;
-    const originalUpstreams = test.config.modelGateway.upstreams;
-    test.config.modelGateway.upstreams = {
-      ...originalUpstreams,
-      anthropic: 'https://anthropic.example.com/relay',
-    };
-    restore.push(() => {
-      test.config.modelGateway.upstreams = originalUpstreams;
-    });
+    await directAnthropicAt('https://anthropic.example.com/relay');
     const route = {
       provider: 'anthropic' as const,
       baseUrl: 'https://anthropic.example.com/relay',
@@ -1413,14 +1412,7 @@ describe('regional model routing', () => {
       .set({ available_to_all: true })
       .where('id', '=', key.id)
       .execute();
-    const originalUpstreams = test.config.modelGateway.upstreams;
-    test.config.modelGateway.upstreams = {
-      ...originalUpstreams,
-      anthropic: 'https://anthropic.example.com/relay',
-    };
-    restore.push(() => {
-      test.config.modelGateway.upstreams = originalUpstreams;
-    });
+    await directAnthropicAt('https://anthropic.example.com/relay');
     const route = {
       provider: 'anthropic' as const,
       baseUrl: 'https://anthropic.example.com/relay',
@@ -1545,14 +1537,7 @@ describe('regional model routing', () => {
 
     // The admin routes Claude to an operator credential: the woken sandbox gets
     // a gateway grant on it, the operator pays, the organization budgets do not apply.
-    const originalUpstreams = test.config.modelGateway.upstreams;
-    test.config.modelGateway.upstreams = {
-      ...originalUpstreams,
-      anthropic: 'https://anthropic.example.com/relay',
-    };
-    restore.push(() => {
-      test.config.modelGateway.upstreams = originalUpstreams;
-    });
+    await directAnthropicAt('https://anthropic.example.com/relay');
     await configure({
       ...defaults,
       anthropic: {

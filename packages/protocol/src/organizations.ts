@@ -2356,6 +2356,10 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('PUT', '/api/settings/model-routing', 'instance', 'instance.model_routing.manage'),
   route('GET', '/api/settings/network', 'instance', 'instance.policies.read'),
   route('PUT', '/api/settings/network', 'instance', 'instance.policies.manage'),
+  route('GET', '/api/settings/agents', 'instance', 'instance.model_routing.read', 'new'),
+  route('PATCH', '/api/settings/agents', 'instance', 'instance.model_routing.manage', 'new'),
+  route('GET', '/api/settings/sign-in', 'instance', 'instance.sso.read', 'new'),
+  route('PATCH', '/api/settings/sign-in', 'instance', 'instance.sso.manage', 'new'),
   // Sessions.
   route('GET', '/api/sessions', 'project_filter', 'session.read'),
   route('POST', '/api/sessions', 'body_project', 'session.create'),

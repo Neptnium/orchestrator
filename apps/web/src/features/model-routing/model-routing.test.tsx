@@ -44,7 +44,7 @@ it('navigates from instance settings and saves provider and residency settings',
   typeInto(field('Model ID mapping')!, 'claude=anthropic.claude-example-v1:0');
   click(document.querySelector<HTMLInputElement>('fieldset input[type=checkbox]')!);
   typeInto(field('Allowed regions')!, 'eu-west-1');
-  click(button('Save settings'));
+  click(button('Save routes'));
   await waitFor(
     () => document.querySelector('[role=status]')?.textContent === 'Model routing saved.',
   );
