@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { OrganizationPolicySchema } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { POLICY_FIELD_HOMES } from '../src/features/instance-settings/policy-homes';
+import {
+  POLICY_FIELD_HOMES,
+  policyFieldHomes,
+} from '../src/features/instance-settings/policy-homes';
 import { renderApp, waitFor } from './app';
 import { cleanup } from './dom';
 import { organizationAccount, team } from './fixtures/v2/organizations/data';
@@ -42,10 +45,14 @@ function accessibleName(control: HTMLElement): string {
 /**
  * The enabled controls whose name starts with a label, on the open page.
  * @param name - The start of the accessible name.
+ * @param scope - A selector the controls are inside, if any.
  * @returns The controls.
  */
-function controls(name: string): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>(`main ${CONTROLS}`)).filter(
+function controls(name: string, scope = ''): HTMLElement[] {
+  const within = CONTROLS.split(', ')
+    .map((control) => `main ${scope} ${control}`)
+    .join(', ');
+  return Array.from(document.querySelectorAll<HTMLElement>(within)).filter(
     (control) =>
       accessibleName(control).startsWith(name) &&
       !(control as HTMLInputElement).disabled &&
@@ -54,7 +61,10 @@ function controls(name: string): HTMLElement[] {
 }
 
 const fields = Object.keys(OrganizationPolicySchema.shape) as (keyof typeof POLICY_FIELD_HOMES)[];
-const pages = [...new Set(fields.map((field) => POLICY_FIELD_HOMES[field].path))];
+const homes = fields.flatMap((field) =>
+  policyFieldHomes(field).map((home) => ({ field, ...home })),
+);
+const pages = [...new Set(homes.map(({ path }) => path))];
 
 describe('no policy field lost in the regrouping', () => {
   it('gives every field of the organization policy a settings page', () => {
@@ -81,12 +91,10 @@ describe('no policy field lost in the regrouping', () => {
           return undefined;
         },
       });
-      const here = fields.filter((field) => POLICY_FIELD_HOMES[field].path === path);
-      for (const field of here) {
-        const { control } = POLICY_FIELD_HOMES[field];
-        const found = await waitFor(() => (controls(control).length > 0 ? true : null)).catch(
-          () => false,
-        );
+      for (const { field, control, scope } of homes.filter((home) => home.path === path)) {
+        const found = await waitFor(() =>
+          controls(control, scope).length > 0 ? true : null,
+        ).catch(() => false);
         expect(found, `${field}: "${control}" on ${path}`).toBe(true);
       }
     },

@@ -12,6 +12,7 @@ import {
   SIGN_IN_SETTINGS_PAGE_PATH,
   ORGANIZATION_DATA_SETTINGS_PATH,
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
+  SANDBOX_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
@@ -289,10 +290,32 @@ export function useSettingsSections() {
     {
       label: 'Sandboxes',
       icon: 'monitor',
+      tabbed: true,
       pages: [
         {
+          path: SANDBOX_SETTINGS_PAGE_PATH,
+          label: 'Settings',
+          rows: [
+            'Size',
+            'Server limits',
+            'Running at once',
+            'Stop when idle',
+            'Isolation',
+            'Project images',
+          ],
+          // The page's former name, and the size's names on Policies.
+          former: [
+            'Sandbox settings',
+            'Sandbox resources',
+            'Automatic approval maximum',
+            'Approval maximum',
+          ],
+          visible: instanceCan('sandboxes.read') || (inOrganization && can('sandboxes.read')),
+        },
+        {
           path: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
-          rows: ['Running', 'Paused', 'Location', 'CPU and memory'],
+          label: 'Running',
+          rows: ['Paused', 'Location', 'CPU and memory'],
           visible: instanceCan('sandboxes.read') || (inOrganization && can('sandboxes.read')),
         },
       ],
@@ -403,12 +426,14 @@ export function useSettingsSections() {
       ],
     },
     {
-      // Temporary, not one of the sixteen subjects: the four policy fields
-      // with no subject page yet (allowed agents and models and the
-      // approval mode ceiling go to Agents and models, anonymous artifact
-      // links to Data). When they move, this entry and its route go, and
-      // `/settings/organization/policies` joins SETTINGS_REDIRECTS, to
-      // Agents and models.
+      // Temporary, not one of the sixteen subjects: the policy fields with
+      // no subject page yet (allowed agents and models and the approval
+      // mode ceiling go to Agents and models, anonymous artifact links to
+      // Data; the policy's sandbox caps, isolation, registries, Dockerfile
+      // builds and active sandboxes are still to be merged with the
+      // server's values on Sandboxes). When they move, this entry and its
+      // route go, and `/settings/organization/policies` joins
+      // SETTINGS_REDIRECTS, to Agents and models.
       label: 'Policies',
       icon: 'shield',
       pages: [
@@ -419,6 +444,13 @@ export function useSettingsSections() {
             'Allowed agents',
             'Allowed models',
             'Maximum approval mode',
+            'Disk',
+            'Processes',
+            'Require hardened sandboxes',
+            'Active sandboxes per user',
+            'Active sandboxes per project',
+            'Custom image registries',
+            'Block Dockerfile builds',
             'Anonymous artifact links',
           ],
           former: ['Policy defaults'],

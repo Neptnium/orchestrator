@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import {
+  ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
   AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
   BUDGETS_SETTINGS_PAGE_PATH,
   CONTEXT_SETTINGS_PAGE_PATH,
   MEMORY_SETTINGS_PAGE_PATH,
+  SANDBOX_SETTINGS_PAGE_PATH,
   SIGN_IN_SETTINGS_PAGE_PATH,
   type OrganizationRole,
 } from '@app/protocol';
@@ -237,6 +239,11 @@ describe('the settings navigation', () => {
       ['Single sign-on', 'Provisioning'],
     ],
     ['Account', ['/settings', '/settings/data'], ['Profile', 'Your data']],
+    [
+      'Sandboxes',
+      [SANDBOX_SETTINGS_PAGE_PATH, ADMIN_SANDBOXES_SETTINGS_PAGE_PATH],
+      ['Settings', 'Running'],
+    ],
   ])('shows %s as one section with its pages as tabs', async (section, paths, labels) => {
     const app = await renderApp({ route: '/settings/tokens', mock: ADMIN });
     click(named(`${NAV} a`, section)!);
@@ -418,14 +425,17 @@ describe('the settings navigation', () => {
     ['Context', 'Knowledge', CONTEXT_SETTINGS_PAGE_PATH],
     ['Memory', 'Knowledge', MEMORY_SETTINGS_PAGE_PATH],
     ['Policy defaults', 'Policies', '/settings/organization/policies'],
+    ['Sandbox settings', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
     // Former field names, from the Policies page.
     ['Require restricted egress', 'Network', '/settings/network'],
     ['Allowed MCP servers', 'Network', '/settings/network'],
     ['Require review before merging', 'Source control', '/settings/source-control'],
+    ['Sandbox resources', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
     // New names.
     ['Your data', 'Account', '/settings/data'],
     ['Knowledge', 'Knowledge', AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH],
     ['Merge rules', 'Source control', '/settings/source-control'],
+    ['Paused', 'Sandboxes', ADMIN_SANDBOXES_SETTINGS_PAGE_PATH],
   ])('finds "%s" in %s and opens the page that holds it', async (term, section, path) => {
     const app = await renderApp({ route: '/settings/tokens', mock: ADMIN });
     typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, term);

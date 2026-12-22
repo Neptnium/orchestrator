@@ -7,7 +7,7 @@ import {
   PolicySettingsSchema,
   type OrganizationPolicy,
   type PolicySettings,
-  type SandboxResourceBounds,
+  type SandboxResourceLimits,
 } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,7 +19,6 @@ import { meQuery } from '../auth/queries';
 import { movedPolicySettings } from '../instance-settings/policy-homes';
 import { FieldMessage, SectionTitle } from '../project-settings/layout';
 import { sessionKeys } from '../session/queries';
-import { PolicyResourceFields, readResourceFields } from './PolicyResourceFields';
 
 function readList(data: FormData, key: string): string[] {
   const value = data.get(key);
@@ -67,15 +66,37 @@ function RestrictList({
   );
 }
 
+const GIB = 1024 ** 3;
+
+/**
+ * The policy's sandbox resources with the disk and process caps read from
+ * the form. The three size tiers are edited on Sandboxes › Size; they are
+ * kept as saved.
+ *
+ * @param data - The form data.
+ * @param saved - The saved sandbox resources.
+ * @returns The resources, or undefined when none is set.
+ */
+function readCaps(
+  data: FormData,
+  saved: SandboxResourceLimits | undefined,
+): SandboxResourceLimits | undefined {
+  const { diskBytes: _disk, pidsLimit: _pids, ...tiers } = saved ?? {};
+  const limits: SandboxResourceLimits = { ...tiers };
+  const disk = data.get('diskGiB');
+  if (typeof disk === 'string' && disk !== '') limits.diskBytes = Math.round(Number(disk) * GIB);
+  const pids = data.get('pidsLimit');
+  if (typeof pids === 'string' && pids !== '') limits.pidsLimit = Number(pids);
+  return Object.keys(limits).length === 0 ? undefined : limits;
+}
+
 function PolicyForm({
   settings,
-  bounds,
   pending,
   canEditAnonymousArtifacts,
   onSave,
 }: {
   settings: OrganizationPolicy;
-  bounds: SandboxResourceBounds | undefined;
   pending: boolean;
   canEditAnonymousArtifacts: boolean;
   onSave: (policy: OrganizationPolicy) => void;
@@ -87,7 +108,6 @@ function PolicyForm({
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
-        const resources = readResourceFields(data);
         const sandboxConcurrency = Object.fromEntries(
           sandboxQuotaFields.flatMap(({ name }) => {
             const value = data.get(name);
@@ -104,7 +124,7 @@ function PolicyForm({
             : undefined,
           maxApprovalMode: data.get('maxApprovalMode') || undefined,
           requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
-          sandboxResources: Object.keys(resources).length === 0 ? undefined : resources,
+          sandboxResources: readCaps(data, settings.sandboxResources),
           sandboxConcurrency:
             Object.keys(sandboxConcurrency).length === 0 ? undefined : sandboxConcurrency,
           allowedImageRegistries: data.has('restrictRegistries')
@@ -174,13 +194,36 @@ function PolicyForm({
             ))}
           </select>
         </label>
-        <SectionTitle>Sandbox resources</SectionTitle>
-        <PolicyResourceFields
-          limits={settings.sandboxResources}
-          scope="organization"
-          bounds={bounds}
-        />
         <SectionTitle>Sandbox</SectionTitle>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <TextField
+            name="diskGiB"
+            type="number"
+            inputMode="decimal"
+            label="Disk (GiB)"
+            step="any"
+            min={0}
+            defaultValue={
+              settings.sandboxResources?.diskBytes === undefined
+                ? ''
+                : String(settings.sandboxResources.diskBytes / GIB)
+            }
+            placeholder="Inherit"
+            hint="Fixed for the sandbox’s life."
+            className="mobile:[&_input]:h-10"
+          />
+          <TextField
+            name="pidsLimit"
+            type="number"
+            label="Processes (PIDs)"
+            step={1}
+            min={1}
+            defaultValue={settings.sandboxResources?.pidsLimit ?? ''}
+            placeholder="Inherit"
+            hint="Fixed for the sandbox’s life."
+            className="mobile:[&_input]:h-10"
+          />
+        </div>
         <label className="flex items-center gap-2 text-ui">
           <input
             type="checkbox"
@@ -269,7 +312,8 @@ function MovedSettings() {
  *
  * @remarks
  * Only the policy fields with no subject page yet are edited here; the
- * others moved to the page of their subject (Network, Source control),
+ * others moved to the page of their subject (Network, Source control,
+ * Sandboxes for the size tiers),
  * listed under "Moved settings".
  * @param props - Organization scope and whether the caller can edit it.
  * @returns Policy settings contents.
@@ -329,7 +373,6 @@ export function Policies({
         <PolicyForm
           key={JSON.stringify(settings.policy)}
           settings={settings.policy}
-          bounds={settings.sandboxResourceBounds}
           pending={save.isPending}
           canEditAnonymousArtifacts={account?.currentOrganization?.role === 'owner'}
           onSave={(policy) => {

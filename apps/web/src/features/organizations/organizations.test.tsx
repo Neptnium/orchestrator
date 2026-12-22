@@ -127,7 +127,7 @@ describe('organization settings', () => {
     });
   });
 
-  it('leaves the network and merge settings to their pages, and links to them', async () => {
+  it('leaves the sandbox size, network and merge settings to their pages, and links to them', async () => {
     await renderApp({
       route: `${general}/policies`,
       mock: { organizationAccount: organizationAccount('owner') },
@@ -141,10 +141,16 @@ describe('organization settings', () => {
       expect(document.querySelector(`input[name="${name}"]`), name).toBeNull();
     }
     expect(field('Approvals to merge')).toBeNull();
+    // The size tiers are on Sandboxes; the policy's disk and process caps stay.
+    expect(document.querySelector('input[name="default.cpus"]')).toBeNull();
+    expect(hasText('Automatic approval maximum')).toBe(false);
+    expect(field('Disk (GiB)')).not.toBeNull();
+    expect(field('Processes (PIDs)')).not.toBeNull();
     const moved = document.querySelector('main section[aria-label="Moved settings"]');
     expect(
       Array.from(moved?.querySelectorAll('li') ?? [], (item) => item.textContent.trim()),
     ).toEqual([
+      'Sandbox size: Sandboxes',
       'Restricted egress, Hosts projects add, MCP servers: Network',
       'Review before merging, Approvals to merge, Approvals to merge per team: Source control',
     ]);
@@ -152,6 +158,34 @@ describe('organization settings', () => {
     expect(named('main a', 'Source control')?.getAttribute('href')).toBe(
       SOURCE_CONTROL_SETTINGS_PAGE_PATH,
     );
+  });
+
+  it('saves the disk and process caps, and keeps the size tiers set on Sandboxes', async () => {
+    const path = `/api/organizations/${team.id}/policies`;
+    const tiers = { default: { cpus: 2 }, autoApproveMax: { cpus: 4 } };
+    const app = await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname }) =>
+        pathname === path
+          ? json(200, {
+              policy: { sandboxResources: { ...tiers, diskBytes: 8 * 1024 ** 3 } },
+              instanceDefaults: {},
+              affectedProjects: [],
+            })
+          : undefined,
+    });
+    const disk = await waitFor(() => input('Disk (GiB)'));
+    expect(disk.value).toBe('8');
+    typeInto(disk, '');
+    typeInto(input('Processes (PIDs)'), '512');
+    click(button('Save policies'));
+    await waitFor(() => hasText('Policies saved.'));
+    expect(app.requests).toContainEqual({
+      method: 'PUT',
+      path,
+      body: { sandboxResources: { ...tiers, pidsLimit: 512 } },
+    });
   });
 
   // The approvals to merge moved from Policies to Source control, with these cases.
