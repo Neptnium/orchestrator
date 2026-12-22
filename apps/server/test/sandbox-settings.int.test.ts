@@ -10,6 +10,7 @@ import {
   type ProjectSandboxImage,
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { runningCounts } from '../src/budgets/budget-accounting.js';
 import { sql } from 'kysely';
 import { JsonLogger } from '../src/common/logger.js';
 import { createDatabase } from '../src/db/database.js';
@@ -554,4 +555,42 @@ it('removes a process cap of the policy without setting the server one', async (
   expect(removed.policy.pidsLimit).toBeNull();
   expect(removed.values['sandboxes.pidsLimit']).toBe(before.values['sandboxes.pidsLimit']);
   await test.api.json('PUT', policyPath, {});
+});
+
+it('counts only what a limit applies to: no session count for a sandbox limit, nothing without a limit', async () => {
+  await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+    'sandboxes.maxRunning': 100,
+    'sandboxes.runningTotal': null,
+    'sandboxes.runningPerPerson': null,
+    'sandboxes.runningPerProject': 5,
+    'sandboxes.sessionsTotal': null,
+    'sandboxes.sessionsPerPerson': null,
+  });
+  const sessions = vi.spyOn(runningCounts, 'sessions');
+  const sandboxes = vi.spyOn(runningCounts, 'sandboxes');
+  try {
+    const project = await createProject(test.api);
+    // Only the per-project sandbox limit: the sandbox count, no session count.
+    await createSession(test.api, { projectId: project.id });
+    expect(sandboxes).toHaveBeenCalledTimes(1);
+    expect(sessions).not.toHaveBeenCalled();
+
+    // No limit at all: no count.
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.runningPerProject': null });
+    sandboxes.mockClear();
+    await createSession(test.api, { projectId: project.id });
+    expect(sandboxes).not.toHaveBeenCalled();
+    expect(sessions).not.toHaveBeenCalled();
+
+    // A session limit: its own count only (the total stays unread).
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.sessionsPerPerson': 50 });
+    await createSession(test.api, { projectId: project.id });
+    expect(sessions).toHaveBeenCalledTimes(1);
+    expect(sessions.mock.calls[0]?.[1]).not.toBeNull();
+    expect(sandboxes).not.toHaveBeenCalled();
+  } finally {
+    sessions.mockRestore();
+    sandboxes.mockRestore();
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.sessionsPerPerson': null });
+  }
 });

@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const { E2E_BASE_URL: base, E2E_PROJECT: project, E2E_COMPOSE_FILE: composeFile } = process.env;
+// The env file the stack was started from (scripts/e2e.sh).
+const envFile = process.env.E2E_ENV_FILE ?? '/dev/null';
 const attachmentBytes = Buffer.from([0x00, 0x1f, 0x80, 0xff]);
 let cookie;
 
@@ -13,7 +15,7 @@ function docker(...args) {
 }
 
 function compose(...args) {
-  return docker('compose', '-p', project, '--env-file', '/dev/null', '-f', composeFile, ...args);
+  return docker('compose', '-p', project, '--env-file', envFile, '-f', composeFile, ...args);
 }
 
 async function request(path, method = 'GET', body, headers = {}) {

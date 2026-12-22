@@ -99,6 +99,22 @@ the operator chose from one that was not set.
 
 Messages and the audit event name variables and settings, never values.
 
+The values the import compares come from
+`apps/server/src/config/legacy-environment.ts`. It reads the variables that
+left the environment apart from the hosting configuration. A value that is
+not valid is never applied or imported: until the setting's area is
+imported the start logs an error (`environment variables refused`, naming
+the variable, its page and what applies instead) and the setting's default
+applies, which is never stored; afterwards the variable is ignored with a
+warning (`environment variables not valid`). Where the default could be
+more open than what was asked (a gateway address, model access, the
+isolation of sandboxes, the login lifetime, an allowlist that replaced the
+built-in list) the start is refused until the area is imported, as it was
+before (`startUpRefusals`): the server stops before the import, so nothing
+is stored and a corrected variable is read at the next start. The same file
+holds the limits that became constants (see
+[Upgrading](upgrade.md#environment-cleanup)).
+
 The import never stops the server. Its transaction waits at most 5 seconds
 for a lock and runs no statement longer than 10 seconds, so a session that
 keeps a lock on the tables cannot hold the start. If the import fails, the

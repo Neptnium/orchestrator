@@ -16,6 +16,7 @@ import { apiError } from '../common/api-error.js';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { assertAgentsAllowed } from '../kill-switch/kill-switch-admission.js';
+import { readInstallationSettings } from '../settings/installation-settings-store.js';
 import { readModelRouting } from '../model-gateway/model-routing-settings.js';
 import { addUsageFact } from '../usage/usage-facts.js';
 
@@ -822,19 +823,26 @@ export async function activeBudgetUsage(db: DbOrTx, organizationId: string) {
 }
 
 /**
- * Checks the slots occupied by the caller's next state change.
+ * Checks the slots occupied by the caller's next state change: the server
+ * limit (`sandboxes.maxRunning`), then the limits of Settings › Sandboxes ›
+ * Running at once, counted across the installation.
+ *
+ * @remarks
+ * Those limits moved there from the budgets and the policy (migration
+ * `running-at-once`); a refusal names the limit and that page.
  * @param tx - Transaction holding the sandbox capacity lock through the write.
  * @param subject - Persisted organization, project and owner of the sandbox.
- * @param layers - Applicable instance and organization policies.
+ * @param _layers - Applicable policies; no longer read (their concurrency
+ *   limits moved to the settings store), kept for the callers.
  * @param maxActive - Installation-wide cap.
- * @param operation - Join consumes only a session slot, wake only a sandbox slot, and transfer only member usage.
+ * @param operation - Join consumes only a session slot, wake only a sandbox slot, and transfer only the person's usage.
  * @param active - Whether a transferred sandbox already occupies a slot.
  * @throws HttpException when an applicable quota is full.
  */
 export async function checkQuotas(
   tx: Tx,
   { organizationId, projectId, userId }: BudgetSubject,
-  layers: PolicyLayers,
+  _layers: PolicyLayers,
   maxActive: number,
   operation: 'create' | 'join' | 'wake' | 'transfer',
   active = true,
@@ -843,6 +851,7 @@ export async function checkQuotas(
   if (operation !== 'transfer') await assertAgentsAllowed(tx, organizationId);
   const transfers = operation === 'transfer';
   const allocatesSandbox = operation !== 'join' && active;
+  const opensSession = operation !== 'wake';
   if (!transfers && allocatesSandbox) {
     if ((await countActiveSandboxes(tx)) >= maxActive) {
       throw apiError(
@@ -855,91 +864,158 @@ export async function checkQuotas(
     }
   }
 
-  const rows =
-    organizationId === null
-      ? []
-      : (
-          await sql<StoredBudget>`
-        select scope, scope_id, settings from budget_limits
-        where organization_id = ${organizationId} and (
-          scope = 'organization' or (scope = 'member' and scope_id = ${userId})
-          or (scope = 'project' and scope_id = ${projectId})
-        ) and (settings->>'concurrentSessions' is not null or settings->>'concurrentSandboxes' is not null)
-      `.execute(tx)
-        ).rows;
-
-  if (rows.length > 0 && organizationId !== null) {
-    const usage = await activeBudgetUsage(tx, organizationId);
-    for (const { scope, settings } of rows) {
-      if (transfers && scope !== 'member') continue;
-      const counts = usage.filter(
-        (row) =>
-          scope === 'organization' ||
-          (scope === 'member' ? row.user_id === userId : row.project_id === projectId),
+  const limits = await readRunningLimits(tx);
+  const sessionsTotal = opensSession && !transfers ? limits.sessionsTotal : null;
+  const sessionsPerson = opensSession ? limits.sessionsPerPerson : null;
+  const sandboxesTotal = allocatesSandbox && !transfers ? limits.runningTotal : null;
+  const sandboxesPerson = allocatesSandbox ? limits.runningPerPerson : null;
+  const sandboxesProject =
+    allocatesSandbox && !transfers && projectId !== null ? limits.runningPerProject : null;
+  // Each count runs only when its own limit applies.
+  if (sessionsTotal !== null || sessionsPerson !== null) {
+    // Counted across the installation: a leaf lock serializes the session
+    // checks, which no capacity lock covers (a join opens a session only).
+    // Sandbox admissions already hold the capacity lock.
+    await sql`select pg_advisory_xact_lock(hashtext('orch.running-at-once'))`.execute(tx);
+    if (sessionsTotal !== null) {
+      checkRunningLimit(
+        'organization',
+        'session',
+        await runningCounts.sessions(tx, null),
+        sessionsTotal,
       );
-      if (operation !== 'wake') {
-        checkQuota(
-          scope,
-          'session',
-          counts.reduce((total, row) => total + row.sessions, 0),
-          settings.concurrentSessions,
-        );
-      }
-      if (allocatesSandbox) {
-        checkQuota(
-          scope,
-          'sandbox',
-          counts.reduce((total, row) => total + row.sandboxes, 0),
-          settings.concurrentSandboxes,
-        );
-      }
+    }
+    if (sessionsPerson !== null) {
+      checkRunningLimit(
+        'member',
+        'session',
+        await runningCounts.sessions(tx, userId),
+        sessionsPerson,
+      );
     }
   }
-
-  if (!allocatesSandbox) return;
-  const [instance, organization] = layers.map(({ policy }) => policy.sandboxConcurrency);
-  const userLimit = lowerSandboxCap(instance?.perUser, organization?.perUser);
-  const projectLimit =
-    transfers || projectId === null
-      ? null
-      : lowerSandboxCap(instance?.perProject, organization?.perProject);
-  if (userLimit === null && projectLimit === null) return;
-  const {
-    rows: [counts],
-  } = await sql<{ member: number; project: number }>`
-    select
-      count(*) filter (where owner_id = ${userId})::int as member,
-      count(*) filter (where project_id = ${projectId})::int as project
-    from (
-      select owner_id, project_id from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
-      union all
-      select user_id, null from agent_logins where model_probe and cleaned_at is null
-    ) slots
-  `.execute(tx);
-  if (counts === undefined) throw new Error('Missing active sandbox counts');
-  checkQuota('member', 'sandbox', counts.member, userLimit);
-  checkQuota('project', 'sandbox', counts.project, projectLimit);
+  if (sandboxesTotal !== null || sandboxesPerson !== null || sandboxesProject !== null) {
+    const counts = await runningCounts.sandboxes(tx, userId, projectId);
+    checkRunningLimit('organization', 'sandbox', counts.total, sandboxesTotal);
+    checkRunningLimit('member', 'sandbox', counts.person, sandboxesPerson);
+    checkRunningLimit('project', 'sandbox', counts.project, sandboxesProject);
+  }
 }
 
-function lowerSandboxCap(
-  instanceLimit: number | undefined,
-  organizationLimit: number | undefined,
-): number | null {
-  if (instanceLimit === undefined) return organizationLimit ?? null;
-  if (organizationLimit === undefined) return instanceLimit;
-  return Math.min(instanceLimit, organizationLimit);
+/** Sandboxes running at once: in total, of one person, of one project. */
+export interface RunningSandboxCounts {
+  /** Every active sandbox and model probe of the installation. */
+  total: number;
+  /** Those the person owns. */
+  person: number;
+  /** Those of the project. */
+  project: number;
 }
 
-function checkQuota(
-  scope: BudgetScope,
+/**
+ * The counts behind the limits of Settings › Sandboxes › Running at once,
+ * across the installation. `checkQuotas` runs each one only when its limit
+ * is set; they are methods of one object so a test can watch which ran.
+ */
+export const runningCounts = {
+  /**
+   * Counts the sessions open at once (not terminal).
+   *
+   * @remarks
+   * Without an owner it reads every session that is not terminal: no index
+   * covers that filter, so it scans the table. It only runs when the total
+   * session limit is set.
+   * @param db - Database or transaction.
+   * @param ownerId - The person, or null for every session.
+   * @returns The count.
+   */
+  async sessions(db: DbOrTx, ownerId: string | null): Promise<number> {
+    const { rows } = await sql<{ count: number }>`
+      select count(*)::int as count from sessions
+      where status not in (${sql.join(TERMINAL_SESSION_STATUSES)})
+        ${ownerId === null ? sql`` : sql`and owner_id = ${ownerId}`}
+    `.execute(db);
+    return rows[0]?.count ?? 0;
+  },
+
+  /**
+   * Counts the sandboxes running at once (active sandboxes and model probes):
+   * in total, of one person, of one project.
+   * @param db - Database or transaction.
+   * @param userId - The person.
+   * @param projectId - The project, or null.
+   * @returns The three counts.
+   */
+  async sandboxes(
+    db: DbOrTx,
+    userId: string,
+    projectId: string | null,
+  ): Promise<RunningSandboxCounts> {
+    const { rows } = await sql<RunningSandboxCounts>`
+      select
+        count(*)::int as total,
+        count(*) filter (where owner_id = ${userId})::int as person,
+        count(*) filter (where project_id = ${projectId})::int as project
+      from (
+        select owner_id, project_id from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
+        union all
+        select user_id, null from agent_logins where model_probe and cleaned_at is null
+      ) slots
+    `.execute(db);
+    return rows[0] ?? { total: 0, person: 0, project: 0 };
+  },
+};
+
+/** The limits of Settings › Sandboxes › Running at once; null sets none. */
+export interface RunningLimits {
+  /** Sandboxes running at once in total. */
+  runningTotal: number | null;
+  /** Sandboxes one person runs at once. */
+  runningPerPerson: number | null;
+  /** Sandboxes one project runs at once. */
+  runningPerProject: number | null;
+  /** Sessions open at once in total. */
+  sessionsTotal: number | null;
+  /** Sessions one person has open at once. */
+  sessionsPerPerson: number | null;
+}
+
+/**
+ * Reads the limits of Settings › Sandboxes › Running at once from the store.
+ *
+ * @remarks
+ * No environment variable ever set them, so the store alone decides: a row
+ * (saved on the page, or moved from the budgets and the policy by the
+ * migration `running-at-once`) or the default, no limit.
+ * @param db - Database or transaction for the read.
+ * @returns The limits.
+ */
+export async function readRunningLimits(db: DbOrTx): Promise<RunningLimits> {
+  const { values } = await readInstallationSettings(db);
+  return {
+    runningTotal: values['sandboxes.runningTotal'],
+    runningPerPerson: values['sandboxes.runningPerPerson'],
+    runningPerProject: values['sandboxes.runningPerProject'],
+    sessionsTotal: values['sandboxes.sessionsTotal'],
+    sessionsPerPerson: values['sandboxes.sessionsPerPerson'],
+  };
+}
+
+const RUNNING_SCOPE_TEXT = { organization: '', member: ' per person', project: ' per project' };
+
+function checkRunningLimit(
+  scope: 'organization' | 'member' | 'project',
   resource: 'session' | 'sandbox',
   used: number,
   limit: number | null,
 ): void {
   if (limit === null || used < limit) return;
+  const noun = resource === 'session' ? 'session' : 'sandbox';
+  const plural = resource === 'session' ? 'sessions' : 'sandboxes';
+  const state = resource === 'session' ? 'open at once' : 'running at once';
   throw apiError(
     429,
-    `The ${scope} concurrent ${resource} quota is full (limit ${limit}). Stop a session to free capacity.`,
+    `Limit reached: ${String(limit)} ${limit === 1 ? noun : plural} ${state}${RUNNING_SCOPE_TEXT[scope]}, set on Settings › Sandboxes › Running at once. Stop a session to free capacity.`,
     {
       code: 'quota_exhausted',
       scope,

@@ -33,6 +33,12 @@ export const sandboxSettings: SandboxSettingsView = SandboxSettingsViewSchema.pa
     'sandboxes.resourceMax': resourceCeiling,
     'sandboxes.pidsLimit': 512,
     'sandboxes.maxRunning': 12,
+    // Moved from a member's budget at the upgrade (migration running-at-once).
+    'sandboxes.runningTotal': null,
+    'sandboxes.runningPerPerson': 2,
+    'sandboxes.runningPerProject': null,
+    'sandboxes.sessionsTotal': null,
+    'sandboxes.sessionsPerPerson': null,
     'sandboxes.idleStopMinutes': 30,
     'sandboxes.isolation': 'standard',
     'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'],
@@ -41,6 +47,7 @@ export const sandboxSettings: SandboxSettingsView = SandboxSettingsViewSchema.pa
   origins: origins({
     'sandboxes.resourceMax': 'imported',
     'sandboxes.maxRunning': 'imported',
+    'sandboxes.runningPerPerson': 'imported',
     'sandboxes.imageRegistries': 'imported',
     'sandboxes.idleStopMinutes': 'user',
   }),
@@ -74,6 +81,7 @@ export const sandboxSettingsDefaults: SandboxSettingsView = SandboxSettingsViewS
     ...sandboxSettings.values,
     'sandboxes.resourceMax': null,
     'sandboxes.maxRunning': 5,
+    'sandboxes.runningPerPerson': null,
     'sandboxes.idleStopMinutes': 0,
     'sandboxes.imageRegistries': [],
   },

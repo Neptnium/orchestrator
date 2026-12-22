@@ -63,21 +63,26 @@ replacing the next one. Once a new migration commits, a previously serving old
 replica can keep running, but a fresh process of that version will refuse to
 start. Plan enough capacity to finish the rollout on the new version.
 
+Browser tabs left open on the previous version notice the new server build
+(the `x-orch-build` header, docs/protocol.md "REST API") and show "The app was
+updated. Reload this tab." with a Reload button; they never reload by
+themselves. During an update with several servers, the notice can show until
+every server runs the same version.
+
 ## Settings copied from the environment
 
-Sandbox sizes, limits, retention periods and similar behaviour are moving
-from the server's environment to settings stored in Postgres, one area at a
-time (see [Installation settings](settings-store.md)). Nothing changes for an
-operator at this step: the server still runs with the values of its
-environment.
+Sandbox sizes, limits, retention periods and similar behaviour moved from
+the server's environment to settings stored in Postgres, one area at a time
+(see [Installation settings](settings-store.md)). Keep your `.env` as it is:
+the variables are listed under [Environment cleanup](#environment-cleanup).
 
-At each start the server copies the variables that differ from their default
-to the table `installation_settings`, and keeps the copy in step with the
-environment. Keep your `.env` as it is. When a later version starts reading
-an area from the table, it imports these values once, logs a warning that
-names the variables it took and the settings page that now holds them, and
-records an audit event. From then on those variables are ignored and can be
-removed.
+While an area is still read from the environment, each start copies its
+variables that differ from their default to the table
+`installation_settings`, and keeps the copy in step with the environment.
+When the server starts reading an area from the table, it imports these
+values once, logs a warning that names the variables it took and the
+settings page that now holds them, and records an audit event. From then on
+those variables are ignored and can be removed.
 
 If the copy fails, the server logs
 `settings could not be imported from the environment` and starts anyway; the
@@ -102,6 +107,176 @@ hold another value`, naming `ORCH_EGRESS_ALLOWLIST` and
 `restricted.yml`. A server first started in open mode imports the built-in
 list, so turning on restricted egress later with an allowlist in the
 environment needs that list set in the app too.
+
+## Environment cleanup
+
+The server's environment now holds only what belongs to hosting: addresses,
+ports, the database, storage, Docker or Kubernetes, TLS, images and keys
+([Environment reference](install.md#environment-reference)).
+`deploy/compose/.env.example` lists those variables alone, and
+`deploy/compose/.env.secrets.example` is a new starting point for the secrets
+file. The other variables became a value built into the product, or a
+setting changed in the app.
+
+**Keep your env files as they are.** Nothing has to be done before or during
+the upgrade: an env file the previous release started with starts this one.
+
+- **Compose** still passes these variables, with the default its file
+  always gave each one. The first start of this release therefore reads
+  what the previous one read, an empty line of `.env` still means that
+  default, and the entries keep taking precedence over the same names in
+  the secrets file, as before. A default is never imported and logs
+  nothing. Only `.env.example` got shorter.
+- **A variable that became a setting** is imported once
+  ([above](#settings-copied-from-the-environment)): the start-up log names
+  it and the page that now holds it. After that it is ignored; if it still
+  says something else than the setting, each start logs
+  `environment variables ignored`, with the variable and its page.
+- **A variable whose value is now built in** still applies if you had
+  changed it, in this release and the next one. Each start then logs
+  `environment variables deprecated`, with the names. The release after
+  that ignores the variable.
+- **A value that is not valid** is never applied, and in most cases no
+  longer stops the server. For a setting that was not imported yet, the
+  start logs an error, `environment variables refused`, with the variable,
+  the page where the setting is saved and what applies instead. That is
+  always the setting's default, where it is at least as strict as anything
+  the value could have asked: for the allowed hosts, the built-in list alone
+  when the value named it (`default`) or asked for everything (`*`); for
+  the registries and Dockerfile builds, none; for the largest sandbox, the
+  starting size. Nothing is stored for it. For a constant, or a setting
+  imported at an earlier start, the start logs the warning
+  `environment variables not valid`: the built-in value or the saved setting
+  applies.
+- **Five kinds of values still stop the server**, as they did before, while
+  their setting was not imported yet. They decide where data goes, who may
+  sign in or how sandboxes are isolated, and their default could be more
+  open than what you asked:
+  - `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`
+    that are not an address: the vendor's own address would receive what
+    you meant for your gateway;
+  - `ORCH_MODEL_GATEWAY_ONLY` that is not `true` or `false`;
+  - `ORCH_SANDBOX_PROFILE` that is not `standard` or `hardened`;
+  - `ORCH_SESSION_TTL_HOURS` that is not a whole number of hours: the
+    default could keep people signed in longer;
+  - an `ORCH_EGRESS_ALLOWLIST` with a rule that is not one, when the list
+    replaced the built-in list (it has neither the word `default` nor a bare
+    `*`): the built-in list could open hosts you had closed.
+
+  One of the first four set to nothing (a Secret key that is present but
+  not filled in) counts as a value that is not valid, as it did before.
+  Compose and the chart never pass one empty when you set nothing.
+  The error names the variable, the values it accepts and the page. The
+  server stops before it imports anything, so correct the value or remove
+  it, and start again. An installation that runs today holds none of these
+  values, and after the import the variable is ignored whatever it says.
+
+Once a start logs none of these messages for a variable, remove it from
+`.env`. The new `.env.example` shows what remains.
+
+| Variable                                   | Now      | Value, or where it is set                                                                    |
+| ------------------------------------------ | -------- | -------------------------------------------------------------------------------------------- |
+| `ORCH_MAX_USER_STREAMS`                    | Built in | 100 live streams per person                                                                  |
+| `ORCH_MAX_TOKEN_STREAMS`                   | Built in | 32 live streams per API token                                                                |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`              | Built in | 32 MiB per reassembled runner event                                                          |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`           | Built in | 64 MiB of reassembly for all runners                                                         |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`          | Built in | 256 MiB of buffered events per session                                                       |
+| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`     | Built in | 16 MiB of waiting frames per runner                                                          |
+| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`    | Built in | 1024 waiting frames per runner                                                               |
+| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`          | Built in | 128 MiB of waiting frames for all runners                                                    |
+| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`         | Built in | 16384 waiting frames for all runners                                                         |
+| `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` | Built in | 20 live browser frames a second per stream                                                   |
+| `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND`  | Built in | 8 MiB of live browser frames a second per stream                                             |
+| `ORCH_RUNNER_CLOCK_SKEW_SECONDS`           | Built in | 300 seconds ahead for a runner clock                                                         |
+| `ORCH_USAGE_ACCOUNTS_PER_DRIVER`           | Built in | 10 usage readings per person and agent                                                       |
+| `ORCH_PUSH_SUBSCRIPTIONS_PER_USER`         | Built in | 10 browsers registered for push per person                                                   |
+| `ORCH_SESSION_HISTORY_PAGE_MAX_BYTES`      | Built in | 4 MiB per page of session history                                                            |
+| `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`    | Built in | 86400 seconds of idle life for a gateway token                                               |
+| `ORCH_GITHUB_POLL_INTERVAL_SECONDS`        | Built in | 60 seconds between refreshes of a pull request without a webhook                             |
+| `ORCH_STOP_TIMEOUT_SECONDS`                | Built in | 10 seconds before a stopping container is killed                                             |
+| `ORCH_MONITOR_INTERVAL_MS`                 | Built in | 2000 ms between two readings of the sandbox states                                           |
+| `ORCH_MAX_SESSIONS_PER_SANDBOX`            | Built in | 4 sessions sharing one sandbox                                                               |
+| `ORCH_SANDBOX_ORPHAN_STOP_MINUTES`         | Built in | 30 minutes before a Docker runner without a server suspends its sandbox; never on Kubernetes |
+| `ORCH_AGENT_STARTUP_TIMEOUT_MS`            | Built in | 30000 ms for an agent to start                                                               |
+| `ORCH_AGENT_CANCEL_GRACE_MS`               | Built in | 15000 ms for a cancelled turn to finish                                                      |
+| `ORCH_AGENT_DETACH_GRACE_MS`               | Built in | 2000 ms for a turn to finish when detaching                                                  |
+| `ORCH_AGENT_STOP_GRACE_MS`                 | Built in | 3000 ms between SIGTERM and SIGKILL of an agent                                              |
+| `ORCH_REPO_HEAD_LOOKUP`                    | Built in | On: a new project's default branch is read from its repository                               |
+| `ORCH_TOOL_OUTPUT_INLINE_BYTES`            | Built in | 16384 bytes of tool output kept inline                                                       |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`               | Built in | 100 MiB per stored file                                                                      |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`           | Built in | 200 attachments not sent yet per person                                                      |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`           | Built in | 1 GiB of attachments not sent yet per person                                                 |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`     | Built in | 10000 attachments kept per person                                                            |
+| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`   | Built in | 6 hours of life for an attachment never sent                                                 |
+| `ORCH_SANDBOX_CPUS`                        | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_MEMORY_MB`                   | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_RESOURCE_MAX`                | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_PIDS_LIMIT`                  | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_MAX_SANDBOXES`                       | Setting  | Settings › Sandboxes › Running at once                                                       |
+| `ORCH_SANDBOX_IDLE_STOP_MINUTES`           | Setting  | Settings › Sandboxes › Stop when idle                                                        |
+| `ORCH_SANDBOX_PROFILE`                     | Setting  | Settings › Sandboxes › Isolation                                                             |
+| `ORCH_SANDBOX_ALLOWED_REGISTRIES`          | Setting  | Settings › Sandboxes › Project images                                                        |
+| `ORCH_SANDBOX_DOCKERFILE_BUILDS`           | Setting  | Settings › Sandboxes › Project images                                                        |
+| `ORCH_SESSION_TTL_HOURS`                   | Setting  | Settings › Sign-in › Stay signed in for                                                      |
+| `ORCH_EGRESS_ALLOWLIST`                    | Setting  | Settings › Network › Allowed hosts                                                           |
+| `ORCH_SESSION_HISTORY_MAX_BYTES`           | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_BLOB_MAX_SESSION_BYTES`              | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_BLOB_MAX_STORE_BYTES`                | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`     | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`     | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_AUDIT_RETENTION_DAYS`                | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_MODEL_USAGE_RETENTION_DAYS`          | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_MODEL_GATEWAY_ONLY`                  | Setting  | Settings › Agents and models › Model access                                                  |
+| `ORCH_MODEL_GATEWAY_ANTHROPIC_URL`         | Setting  | Settings › Agents and models › Providers                                                     |
+| `ORCH_MODEL_GATEWAY_OPENAI_URL`            | Setting  | Settings › Agents and models › Providers                                                     |
+
+Other changes to the example files and the deployment:
+
+- `ORCH_FAKE_AGENT_ENABLED` and `ORCH_FAKE_SPEED` left the example file and
+  compose no longer gives them a default. They are still read when set
+  ([Fake agent](install.md#fake-agent)), so an installation that offers the
+  fake agent keeps it.
+- The GitHub App and agent credential variables are imported once
+  ([below](#github-app-and-agent-credentials-of-the-environment)). A GitHub
+  App that is incomplete or not valid no longer stops the server either: it
+  is not used and not imported, and the start logs
+  `the GitHub App of the environment was refused` as an error, with what is
+  wrong. An agent credential variable left empty is read as not set.
+- Variables retired by earlier releases stay ignored, each with its own
+  start-up warning: `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES` (the server
+  learns from each image whether its runner supports orchestrator prompts),
+  the [agent host variables](#agent-host-mode-removed), and the deprecated
+  selectors `ORCH_EVENT_BUS` and `ORCH_BLOB_STORE`
+  ([Blob store and event bus](#blob-store-and-event-bus)).
+- The Vault and AWS Secrets Manager variables are described in
+  [the install guide](install.md#keys-model-providers-and-secret-providers)
+  instead of the example file. They are read as before.
+- `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` may not exceed 1800 with Docker: a
+  runner that cannot reach the server suspends its sandbox after 30
+  minutes. An installation that had also raised
+  `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` keeps both values while that variable
+  applies.
+- **Sandbox variables that had to agree** no longer stop the server when
+  they do not. A ceiling (`ORCH_SANDBOX_RESOURCE_MAX`) below the starting
+  size is read as the starting size, resource by resource. Hardened
+  isolation on Kubernetes without a kubelet `podPidsLimit` that covers a
+  sandbox (`ORCH_KUBERNETES_POD_PIDS_LIMIT`) starts the server, which
+  creates no hardened Pod until the limit is declared and logs
+  `hardened sandboxes cannot start` as an error; Settings › Sandboxes
+  refuses to save that combination.
+- **The installer** writes `ORCH_SANDBOX_PROFILE` to a new `.env` only for
+  `--sandbox-profile hardened`; the first start imports it.
+- **Helm.** `server.fakeAgentEnabled`, `sandbox.orphanStopMinutes`,
+  `sandbox.profile`, `sandbox.cpus`, `sandbox.memoryMiB`,
+  `sandbox.resourceMax` and `sandbox.maxActive` left `values.yaml`. A values
+  file that sets them still installs, and its values are passed to the
+  server: the sandbox values are imported once into Settings › Sandboxes,
+  and `sandbox.profile=hardened` still requires `sandbox.podPidsLimit`.
+  When your values file is silent, the chart still writes these entries
+  with their former defaults, as it always did, so that they keep taking
+  precedence over the same names in `server.existingSecret`: a key of that
+  Secret the chart used to mask does not start to apply. A default is never
+  imported.
 
 ## Projects adding their own hosts
 
@@ -131,6 +306,24 @@ The stored field keeps its name and accepts only `[]` in a request: a
 script sending a list of patterns gets 400. During a rolling update, a
 server of the previous version reads and writes the field as before; a
 list it writes reads as "on" on this version.
+
+## Projects set only their starting size
+
+A project's sandbox size is now its starting CPU and memory alone, which may
+also go above the workspace's, up to the workspace's automatic approval
+maximum (Settings › Sandboxes › Size). The per-project caps other than the
+starting size, its own automatic and approval maximums, disk and process
+caps, no longer apply: the workspace's tiers and limits do, so a project that
+lowered them now gets the workspace's values. A migration
+(`project-starting-size`) removes them and keeps the starting size each
+project actually had, read against the workspace's starting size at the time
+of the upgrade; a saved value at or above it applied as the workspace's and
+now inherits it.
+
+During a rolling update, a server of the previous version may still save the
+removed caps: this version ignores them and drops them at the next save. A
+starting size it saves above the workspace's applies on this version, up to
+the automatic maximum.
 
 ## One policy layer
 
@@ -198,8 +391,9 @@ audit events. From then on those variables are ignored: the server never
 edits your files, logs at each start that a variable still set is ignored,
 and you can remove them once every server runs this version. When you
 remove the `ORCH_GITHUB_*` variables, remove `ORCH_GIT_HOST=github` too if
-your environment sets it: that selector alone makes the server ask for an App
-id and key, and it stops at start. Removing an
+your environment sets it: left alone, that selector no longer stops the
+server, but each start logs that the GitHub App variables are not valid.
+Removing an
 imported connection or account in the app does not bring its variable back.
 
 What stays the same: sessions without an account use the imported account as
@@ -249,21 +443,64 @@ find that 3 in the project's settings, where its administrators can change
 it. Projects without a team number are untouched. The migration writes no
 audit event.
 
-During a rolling upgrade, a server of the previous version can no longer save
-a number for a team: that save fails, where it would otherwise succeed and be
-ignored. Set the project's number, on a server of this version. Its other
-policy saves work as before.
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). A server of the
+previous version can still try to save a number for a team, and the migration
+takes an exclusive lock on `organizations`. A single Compose or Helm server
+has nothing to do.
 
-A settings save made on a server of the previous version at the very moment
-the new server starts can fail once, or the new server can fail its first
-start and succeed at the next: the database stops one of the two rather than
-let them wait on each other, and nothing is lost either way. To avoid both,
-stop the servers of the previous version before starting the new one.
+If a server of the previous version runs all the same, no requirement is
+lost: its save of a team number fails instead of being stored and ignored,
+and a settings save made at the very moment of the migration can fail once,
+or make the new server fail its first start and succeed at the next.
 
 What changes afterwards: granting a team on a project no longer raises the
 approvals that project needs, and a team's number is no longer shown on the
 Policies page or in the inheritance card. Set the number on the project, or
 on the organization for all of them.
+
+## "Require an approved review" removed
+
+A project had two things that asked for a review before a merge: the number
+"Approvals to merge", for every merge from the app, and the switch "Require
+an approved review", for the agent's automatic merges only. The switch is
+gone: the agent's automatic merges need the approvals to merge like every
+other merge, and 0 means no review.
+
+So that the projects that relied on the switch keep their review, the
+migration `remove-approved-review-checkbox` sets "Approvals to merge" to at
+least 1 in every project whose "Agent merges" is **Auto** and whose switch
+was on (its default). Check these projects after the upgrade:
+
+- their merge button now needs that approval too (one number for everyone);
+  the merge control says "1 of 1 approvals · set by the project";
+- to let the agent merge on its own again, set the project's "Approvals to
+  merge" to None, if the organization asks for none either.
+
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). A server of the
+previous version reads a missing switch as on, and the migration takes an
+exclusive lock on `projects`. A single Compose or Helm server has nothing to
+do.
+
+If a server of the previous version runs all the same, it fails on the safe
+side. It cannot switch a project to Auto with the switch on, or turn the
+switch on again, while the project asks for no approval to merge: that save
+is refused, where it would otherwise store a requirement this version does
+not apply. On a project in Auto that asks for no approval, it can wait for a
+review this version does not ask for, and its saves of that project can be
+refused. While the migration waits for its lock, reads of projects on that
+server wait behind it.
+
+Projects whose agent merges are **Ask** or **Off**, and projects in Auto with
+the switch off, keep their number. A project switched to Auto later starts
+with the number it has: with None, the agent merges without a review, and
+the project's settings say so.
+
+The policy checkbox "Require review before merging worker pull requests" is
+now labelled "Require the git host to enforce review on the base branch". It
+does what it did: the git host itself must require a review on the base
+branch, which also covers merges made outside the app.
 
 ## Upgrading to one organization per deployment
 
@@ -428,6 +665,48 @@ The organization policy "Limit agent execution modes"
 from stored policies, the policies API refuses it like any unknown field, and
 a stored policy that still has it (written by a replica of the previous
 version during the update) is read without it.
+
+## Limits running at once
+
+The limits of sessions and sandboxes running at once leave the budgets
+(Usage and budgets) and the policy ("Active sandboxes per user / per
+project"): their one place is Settings › Sandboxes › Running at once, under
+the server limit. Budgets keep tokens and costs. A migration
+(`running-at-once`) moves each value, keeping the tightest where several
+collapse into one:
+
+| Before                                                                   | After (Settings › Sandboxes › Running at once) |
+| ------------------------------------------------------------------------ | ---------------------------------------------- |
+| Budget of the organization, concurrent sandboxes                         | Sandboxes in total                             |
+| Budget of a member, concurrent sandboxes; policy, sandboxes per user     | Sandboxes per person                           |
+| Budget of a project, concurrent sandboxes; policy, sandboxes per project | Sandboxes per project                          |
+| Budget of the organization, concurrent sessions                          | Advanced · Sessions in total                   |
+| Budget of a member, concurrent sessions                                  | Advanced · Sessions per person                 |
+
+A limit set for one member or one project becomes the limit of every
+person or project: one member capped at 1 sandbox caps everyone at 1. After
+upgrading, open Settings › Sandboxes › Running at once: a moved value reads
+"Set from the budgets and the policy when the server was upgraded", and a
+refusal names the limit and that page. Empty means no limit.
+
+These limits are now set by the server administrator, and count across the
+installation (there is one organization per installation): an organization
+administrator no longer sets them in the budgets or the policy.
+
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). The concurrency
+limits and their fields are gone from the budgets and the policy, so the
+Usage and budgets and the Sandbox settings pages of one version cannot read
+the other version's answers. A single Compose or Helm server has nothing to
+do: it restarts as a whole (a browser tab left open on the previous version
+shows "Unexpected response" on those two pages until it is reloaded).
+
+Should a server of the previous version still run against the upgraded
+database, it fails on the safe side: it no longer enforces the moved limits
+(it still enforces the server limit, `sandboxes.maxRunning`), and its
+attempt to save one fails, since the migration removes them from the
+budgets and the policy and adds constraints that refuse a value there. Its
+other budget and policy saves keep working.
 
 ## Sandboxes page: one place for isolation, images and caps
 

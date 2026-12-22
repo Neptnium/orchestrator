@@ -111,7 +111,12 @@ if [[ ! -f $env_file ]]; then
     secrets_file="$compose_dir/$secrets_file"
   fi
   create_settings "$secrets_file" ORCH_ENVIRONMENT_KEY -base64
-  env_settings=(ORCH_DOCKER_GID "$docker_gid" ORCH_SANDBOX_PROFILE "${ORCH_SANDBOX_PROFILE:-standard}")
+  env_settings=(ORCH_DOCKER_GID "$docker_gid")
+  # Hardened isolation chosen at install: the first start imports it into
+  # Settings > Sandboxes, where it is changed afterwards.
+  if [[ ${ORCH_SANDBOX_PROFILE:-standard} == hardened ]]; then
+    env_settings+=(ORCH_SANDBOX_PROFILE hardened)
+  fi
   if [[ $docker_socket != /var/run/docker.sock ]]; then
     env_settings+=(ORCH_DOCKER_SOCKET_SOURCE "$docker_socket")
   fi

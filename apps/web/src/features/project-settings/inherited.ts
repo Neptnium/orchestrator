@@ -46,6 +46,16 @@ export function useOrganizationPoliciesLink(): InheritedLink {
 }
 
 /**
+ * The link to the size of sandboxes on Settings › Sandboxes, where the
+ * starting size a project inherits and its upper limit are set.
+ *
+ * @returns The link.
+ */
+export function useSandboxSizeLink(): InheritedLink {
+  return useSettingsPageLink(SANDBOX_SETTINGS_PAGE_PATH, 'Settings › Sandboxes › Size');
+}
+
+/**
  * The link to the organization's Secrets page (its environment variables),
  * followed in the app.
  *
@@ -79,64 +89,51 @@ export type TierResource = (typeof SANDBOX_TIER_RESOURCES)[number];
 
 /** Sandbox size values a project inherits, each absent when unknown. */
 export interface InheritedSandboxSize {
-  /** CPU (vCPU) and memory (bytes) of each tier. */
+  /** CPU (vCPU) and memory (bytes) of each workspace tier. */
   tiers: Record<SandboxResourceTier, Partial<Record<TierResource, number>>>;
-  /** Disk cap in bytes. */
-  diskBytes?: number;
-  /** Process cap. */
-  pidsLimit?: number;
 }
 
 /**
- * The smallest of the values that are set.
- *
- * @param values - Candidate values, undefined where unset.
- * @returns Their minimum, or undefined when none is set.
- */
-function smallest(...values: (number | undefined)[]): number | undefined {
-  const set = values.filter((value): value is number => value !== undefined);
-  return set.length === 0 ? undefined : Math.min(...set);
-}
-
-/**
- * The sandbox size a project inherits from its organization, resolved as the
- * server resolves it (`resolveSandboxTiers`, `sandboxResourcesFor`). The
- * response's `sandboxResourceBounds.inherited` holds the instance tiers
- * already resolved (each capped by the ceiling and the tier above); the
- * organization's values only lower them. Tiers go from the highest down:
- * the approval maximum, then the automatic maximum (never above it), then
- * the starting size (never above that). Disk and processes take the
- * smallest cap of the instance and organization policies; the server's own
- * configuration may lower them further, which this response does not carry.
+ * The workspace's sandbox tiers, resolved as the server resolves them
+ * (`resolveSandboxTiers`): the organization's policy sets each tier up to
+ * the server limit (`sandboxResourceBounds.ceiling`); an unset starting size
+ * is the installation's (`sandboxResourceBounds.inherited.default`), an
+ * unset automatic maximum the larger of the starting sizes, an unset
+ * approval maximum the server limit. Each tier is then capped by the one
+ * above. A project's starting size replaces the first, up to the second.
  *
  * @param settings - The organization's policy response, or undefined while
  *   it loads or when the caller cannot read it.
- * @returns The inherited values; all absent without a policy.
+ * @returns The tiers; all absent without a policy, and only the policy's
+ *   own values from an older server that sends no bounds.
  */
 export function inheritedSandboxSize(settings: PolicySettings | undefined): InheritedSandboxSize {
   const tiers = {} as InheritedSandboxSize['tiers'];
   for (const tier of SANDBOX_RESOURCE_TIERS) tiers[tier] = {};
   if (settings === undefined) return { tiers };
   const own = settings.policy.sandboxResources;
-  const inherited = settings.sandboxResourceBounds?.inherited;
+  const bounds = settings.sandboxResourceBounds;
   for (const resource of SANDBOX_TIER_RESOURCES) {
-    let above: number | undefined;
-    for (const tier of [...SANDBOX_RESOURCE_TIERS].reverse()) {
-      const base = smallest(inherited?.[tier][resource], own?.[tier]?.[resource]);
-      // Unknown (an older server without bounds, and no organization value):
-      // a cap from above is not the value, so leave it out.
-      if (base === undefined) continue;
-      const value = smallest(base, above) ?? base;
-      tiers[tier][resource] = value;
-      above = value;
+    if (bounds === undefined) {
+      for (const tier of SANDBOX_RESOURCE_TIERS) {
+        const value = own?.[tier]?.[resource];
+        if (value !== undefined) tiers[tier][resource] = value;
+      }
+      continue;
     }
+    const installation = bounds.inherited.default[resource];
+    const seed = own?.default?.[resource] ?? installation;
+    const approval = Math.min(
+      own?.approvalMax?.[resource] ?? bounds.ceiling[resource],
+      bounds.ceiling[resource],
+    );
+    const auto = Math.min(
+      own?.autoApproveMax?.[resource] ?? Math.max(seed, installation),
+      approval,
+    );
+    tiers.default[resource] = Math.min(seed, auto);
+    tiers.autoApproveMax[resource] = auto;
+    tiers.approvalMax[resource] = approval;
   }
-  const instance = settings.instanceDefaults.sandboxResources;
-  const diskBytes = smallest(instance?.diskBytes, own?.diskBytes);
-  const pidsLimit = smallest(instance?.pidsLimit, own?.pidsLimit);
-  return {
-    tiers,
-    ...(diskBytes === undefined ? {} : { diskBytes }),
-    ...(pidsLimit === undefined ? {} : { pidsLimit }),
-  };
+  return { tiers };
 }

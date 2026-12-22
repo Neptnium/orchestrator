@@ -38,27 +38,40 @@ export interface InstallationSettingDefinition<
   /**
    * The environment variable the setting replaces. It is read once, by the
    * import at start-up, and named in the messages that tell an operator
-   * where the value went.
+   * where the value went. Null for a setting that never had one (it was set
+   * in the app elsewhere before, and moved by a migration).
    */
-  readonly legacyVariable: string;
+  readonly legacyVariable: string | null;
   /** Where the setting is shown, as a path of settings page and card. */
   readonly page: string;
   /** What the setting decides, in one sentence. */
   readonly summary: string;
 }
 
-function define<const Area extends InstallationSettingArea, Value>(definition: {
+// Keeps each setting's variable as a literal type: code that handles one
+// setting knows whether it has a variable.
+function define<
+  const Area extends InstallationSettingArea,
+  Value,
+  const Variable extends string | null,
+>(definition: {
   area: Area;
   schema: z.ZodType<Value>;
   defaultValue: NoInfer<Value>;
-  legacyVariable: string;
+  legacyVariable: Variable;
   page: string;
   summary: string;
-}): InstallationSettingDefinition<Area, Value> {
+}): InstallationSettingDefinition<Area, Value> & { readonly legacyVariable: Variable } {
   return definition;
 }
 
 const MIB = 1024 ** 2;
+
+/**
+ * A limit of things running or open at once: 0 allows none, null sets no
+ * limit (the bounds the budgets' concurrency quotas had).
+ */
+const RunningLimitSchema = z.int().min(0).max(1_000_000).nullable();
 const GIB = 1024 ** 3;
 
 /**
@@ -174,6 +187,46 @@ export const INSTALLATION_SETTINGS = {
     legacyVariable: 'ORCH_MAX_SANDBOXES',
     page: 'Sandboxes › Running at once',
     summary: 'Sandboxes that may run at once on the installation.',
+  }),
+  'sandboxes.runningTotal': define({
+    area: 'sandboxes',
+    schema: RunningLimitSchema,
+    defaultValue: null,
+    legacyVariable: null,
+    page: 'Sandboxes › Running at once',
+    summary: 'Sandboxes that may run at once in total, under the server limit. Null: no limit.',
+  }),
+  'sandboxes.runningPerPerson': define({
+    area: 'sandboxes',
+    schema: RunningLimitSchema,
+    defaultValue: null,
+    legacyVariable: null,
+    page: 'Sandboxes › Running at once',
+    summary: 'Sandboxes one person may run at once. Null: no limit.',
+  }),
+  'sandboxes.runningPerProject': define({
+    area: 'sandboxes',
+    schema: RunningLimitSchema,
+    defaultValue: null,
+    legacyVariable: null,
+    page: 'Sandboxes › Running at once',
+    summary: 'Sandboxes one project may run at once. Null: no limit.',
+  }),
+  'sandboxes.sessionsTotal': define({
+    area: 'sandboxes',
+    schema: RunningLimitSchema,
+    defaultValue: null,
+    legacyVariable: null,
+    page: 'Sandboxes › Running at once › Advanced',
+    summary: 'Sessions that may be open at once in total. Null: no limit.',
+  }),
+  'sandboxes.sessionsPerPerson': define({
+    area: 'sandboxes',
+    schema: RunningLimitSchema,
+    defaultValue: null,
+    legacyVariable: null,
+    page: 'Sandboxes › Running at once › Advanced',
+    summary: 'Sessions one person may have open at once. Null: no limit.',
   }),
   'sandboxes.idleStopMinutes': define({
     area: 'sandboxes',

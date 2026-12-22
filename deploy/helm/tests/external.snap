@@ -101,8 +101,6 @@ spec:
               value: "chart-4e3a289c"
             - name: ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN
               value: "none"
-            - name: ORCH_SANDBOX_ORPHAN_STOP_MINUTES
-              value: "0"
             - name: ORCH_SANDBOX_PROVIDER
               value: docker
           startupProbe:

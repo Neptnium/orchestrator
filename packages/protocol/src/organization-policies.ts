@@ -101,33 +101,19 @@ function checkTierOrder(
 }
 
 /**
- * Stored sandbox resource limits of the organization's policy or of a
- * project. CPU and memory have three tiers; disk and processes cannot be
- * resized live, so they have one cap. The organization sets each tier up to
- * the installation ceiling; an absent tier has the installation's value. A
- * project can only lower what the organization gives. Within one scope, the
- * values it sets must be ordered: default ≤ autoApproveMax ≤ approvalMax.
+ * Stored sandbox resource limits of the organization's policy. CPU and
+ * memory have three tiers; disk and processes cannot be resized live, so
+ * they have one cap. The organization sets each tier up to the installation
+ * ceiling; an absent tier has the installation's value. A project only sets
+ * its starting size (`ProjectSandboxSizeSchema`). The values must be
+ * ordered: default ≤ autoApproveMax ≤ approvalMax.
  * Every previously valid value parses: the approval maximum minimum is a
  * write-time check ({@link sandboxApprovalMaxRefusals}), so a cap migrated
  * from an older policy stays readable and enforced.
  */
 export const SandboxResourceLimitsSchema = SandboxResourceFieldsSchema.superRefine(checkTierOrder);
 
-/**
- * Sandbox resource limits as written by a project settings update: the
- * stored shape plus the approval maximum minimum. Policy updates check the
- * minimum in the policy service, against the stored value.
- */
-export const SandboxResourceLimitsInputSchema = SandboxResourceFieldsSchema.superRefine(
-  (limits, context) => {
-    for (const { resource, message } of sandboxApprovalMaxRefusals(limits)) {
-      context.addIssue({ code: 'custom', path: ['approvalMax', resource], message });
-    }
-    checkTierOrder(limits, context);
-  },
-);
-
-/** Limits that may be lowered by an organization or project. */
+/** Sandbox resource limits of the organization's policy, see {@link SandboxResourceLimitsSchema}. */
 export type SandboxResourceLimits = z.infer<typeof SandboxResourceLimitsSchema>;
 
 /** Effective CPU and memory of each tier after every scope and the installation ceiling. */
@@ -192,6 +178,10 @@ export const OrganizationPolicySchema = z.strictObject({
     )
     .optional(),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
+  /**
+   * Moved to Settings › Sandboxes › Running at once: a request may still
+   * send it empty (the former Policies form), a limit in it is refused.
+   */
   sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
   allowDockerfileBuilds: z.boolean().optional(),
@@ -206,13 +196,16 @@ export type OrganizationPolicy = z.infer<typeof OrganizationPolicySchema>;
 
 /**
  * Fields an earlier version kept in a policy, dropped when a stored one is
- * read: `allowedAgentExecutionModes` (the removed agent host mode) and
- * `teamApprovalsToMerge` (the removed approvals to merge per team), which a
- * server of the previous version can still write during a rolling upgrade.
+ * read: `allowedAgentExecutionModes` (the removed agent host mode),
+ * `teamApprovalsToMerge` (the removed approvals to merge per team) and
+ * `sandboxConcurrency` (moved to Settings › Sandboxes › Running at once,
+ * migration `running-at-once`), which a server of the previous version can
+ * still write during a rolling upgrade.
  */
 export const RETIRED_POLICY_FIELDS = [
   'allowedAgentExecutionModes',
   'teamApprovalsToMerge',
+  'sandboxConcurrency',
 ] as const;
 
 /**

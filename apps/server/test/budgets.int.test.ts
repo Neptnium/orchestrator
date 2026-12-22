@@ -7,6 +7,8 @@ import {
   type Me,
   type PolicySettings,
   NotificationListSchema,
+  SANDBOX_SETTINGS_ROUTE,
+  type SandboxSettingsUpdate,
   type SessionDetail,
   turnAdmissionPath,
   type UpdateBudget,
@@ -36,8 +38,6 @@ const limits: BudgetLimits = {
   dailyTokens: null,
   dailyUsd: null,
   softPercent: 80,
-  concurrentSessions: null,
-  concurrentSandboxes: null,
 };
 
 let primary: SettingsTestServer;
@@ -84,6 +84,16 @@ function limit(
   });
 }
 
+/**
+ * Saves limits of Settings › Sandboxes › Running at once, where the budgets'
+ * concurrency quotas moved.
+ * @param update - The settings to change.
+ * @returns The response.
+ */
+function running(update: SandboxSettingsUpdate) {
+  return primary.api.request('PUT', SANDBOX_SETTINGS_ROUTE, update);
+}
+
 function usagePath(period: 'day' | 'month', exportCsv = false): string {
   const month = new Date().toISOString().slice(0, 7);
   return `${budgetUsagePath(organization)}${exportCsv ? '/export' : ''}?month=${month}&period=${period}`;
@@ -100,7 +110,7 @@ async function refusal(response: Response, code: string, scope?: string, resourc
 
 it('serializes competing organization quota admissions across servers and releases terminal slots', async () => {
   const project = await createProject(primary.api, { organizationId: organization });
-  expect((await limit('organization', organization, { concurrentSessions: 1 })).status).toBe(204);
+  expect((await running({ 'sandboxes.sessionsTotal': 1 })).status).toBe(200);
   const responses = await Promise.all(
     [primary, secondary].map(({ api }) =>
       api.request('POST', '/api/sessions', { name: 'Concurrent admission', projectId: project.id }),
@@ -115,7 +125,9 @@ it('serializes competing organization quota admissions across servers and releas
   expect((await primary.api.request('POST', `/api/sessions/${session.id}/stop`)).ok).toBe(true);
   await waitForStatus(primary.api, session.id, 'stopped');
 
-  expect((await limit('organization', organization, { concurrentSandboxes: 1 })).status).toBe(204);
+  expect(
+    (await running({ 'sandboxes.sessionsTotal': null, 'sandboxes.runningTotal': 1 })).status,
+  ).toBe(200);
   const next = await createSession(secondary.api, { projectId: project.id });
   await refusal(
     await primary.api.request('POST', '/api/sessions', {
@@ -128,9 +140,9 @@ it('serializes competing organization quota admissions across servers and releas
   );
   expect((await primary.api.request('POST', `/api/sessions/${next.id}/stop`)).ok).toBe(true);
   await waitForStatus(primary.api, next.id, 'stopped');
-  expect((await limit('organization', organization, {})).status).toBe(204);
+  expect((await running({ 'sandboxes.runningTotal': null })).status).toBe(200);
 
-  expect((await limit('member', member.id, { concurrentSessions: 0 })).status).toBe(204);
+  expect((await running({ 'sandboxes.sessionsPerPerson': 0 })).status).toBe(200);
   await refusal(
     await secondary.other.request('POST', '/api/sessions', {
       name: 'Blocked member session',
@@ -140,7 +152,10 @@ it('serializes competing organization quota admissions across servers and releas
     'member',
     'session',
   );
-  expect((await limit('member', member.id, { concurrentSandboxes: 0 })).status).toBe(204);
+  expect(
+    (await running({ 'sandboxes.sessionsPerPerson': null, 'sandboxes.runningPerPerson': 0 }))
+      .status,
+  ).toBe(200);
   await refusal(
     await secondary.other.request('POST', '/api/sessions', {
       name: 'Blocked member sandbox',
@@ -155,10 +170,9 @@ it('serializes competing organization quota admissions across servers and releas
 it('shares project and per-user sandbox limits across concurrent replicas', async () => {
   const project = await createProject(primary.api, { organizationId: organization });
   const otherProject = await createProject(primary.api, { organizationId: organization });
-  await primary.api.json('PUT', `/api/organizations/${organization}/policies`, {
-    sandboxConcurrency: { perUser: 1, perProject: 2 },
-  });
-  expect((await limit('project', project.id, { concurrentSandboxes: 1 })).status).toBe(204);
+  expect(
+    (await running({ 'sandboxes.runningPerPerson': 1, 'sandboxes.runningPerProject': 1 })).status,
+  ).toBe(200);
 
   const projectRace = await Promise.all([
     primary.api.request('POST', '/api/sessions', { name: 'owner', projectId: project.id }),
@@ -173,7 +187,9 @@ it('shares project and per-user sandbox limits across concurrent replicas', asyn
     resource: 'sandbox',
     limit: 1,
   });
-  expect(projectError.message).toContain('limit 1');
+  expect(projectError.message).toBe(
+    'Limit reached: 1 sandbox running at once per project, set on Settings › Sandboxes › Running at once. Stop a session to free capacity.',
+  );
   const occupiedByOwner = projectRace[0].status === 201;
   const [blocked, available] = await Promise.all([
     (occupiedByOwner ? secondary.api : primary.other).request('POST', '/api/sessions', {
@@ -217,17 +233,34 @@ it('shares project and per-user sandbox limits across concurrent replicas', asyn
   await waitForStatus(primary.api, winner.id, 'stopped');
 });
 
-it('honors the sandbox caps of the organization policy', async () => {
+it('refuses a concurrency limit in the policy and the budgets: it moved to Settings › Sandboxes', async () => {
   const project = await createProject(primary.api, { organizationId: organization });
   const otherProject = await createProject(primary.api, { organizationId: organization });
   const session = await createSession(primary.api, { projectId: project.id });
   const policyPath = `/api/organizations/${organization}/policies`;
   const { policy } = await primary.api.json<PolicySettings>('GET', policyPath);
   try {
-    await primary.api.json('PUT', policyPath, {
+    // The former Policies form: empty accepted, a limit refused and named.
+    await primary.api.json('PUT', policyPath, { ...policy, sandboxConcurrency: {} });
+    const moved = await primary.api.request('PUT', policyPath, {
       ...policy,
-      sandboxConcurrency: { perUser: 1, perProject: 1 },
+      sandboxConcurrency: { perUser: 1 },
     });
+    expect(moved.status).toBe(400);
+    expect(await moved.json()).toMatchObject({ code: 'sandbox_concurrency_moved' });
+    // A budget client of the previous version: empty accepted, a limit refused.
+    expect((await limit('member', member.id, { concurrentSessions: null })).status).toBe(204);
+    const quota = await primary.api.request(
+      'PUT',
+      `${budgetUsagePath(organization)}/limits/member/${member.id}`,
+      { ...limits, concurrentSandboxes: 1 },
+    );
+    expect(quota.status).toBe(400);
+    expect(await quota.text()).toContain('Settings › Sandboxes › Running at once');
+
+    expect(
+      (await running({ 'sandboxes.runningPerPerson': 1, 'sandboxes.runningPerProject': 1 })).status,
+    ).toBe(200);
 
     const [userRefusal, projectRefusal] = await Promise.all([
       secondary.api.request('POST', '/api/sessions', {
@@ -253,7 +286,7 @@ it('honors the sandbox caps of the organization policy', async () => {
       limit: 1,
     });
   } finally {
-    await primary.api.json('PUT', policyPath, policy);
+    await running({ 'sandboxes.runningPerPerson': null, 'sandboxes.runningPerProject': null });
     expect((await primary.api.request('POST', `/api/sessions/${session.id}/stop`)).ok).toBe(true);
     await waitForStatus(primary.api, session.id, 'stopped');
   }

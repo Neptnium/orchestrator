@@ -90,24 +90,34 @@ spec:
               value: {{ $origin | quote }}
             - name: ORCH_COOKIE_SECURE
               value: {{ hasPrefix "https://" $origin | toString | quote }}
+            {{- /*
+              The entries below were always rendered, and an entry wins over the
+              same name in server.existingSecret. They still are, with their
+              former default when the values file is silent, so that a key of
+              the Secret they masked does not start to apply. The server reads a
+              default as "not set": it is never imported.
+            */}}
             - name: ORCH_FAKE_AGENT_ENABLED
-              value: {{ .Values.server.fakeAgentEnabled | toString | quote }}
+              value: {{ .Values.server.fakeAgentEnabled | default false | toString | quote }}
             - name: ORCH_INSTANCE_ID
               value: {{ include "orch.instanceId" . | quote }}
             - name: ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN
               value: {{ .Values.sandbox.suspendOnShutdown | quote }}
+            {{- /* Deprecated. Without a value: 0, the built-in value for Kubernetes sandboxes. */}}
+            {{- if or .Values.sandbox.enabled (not (kindIs "invalid" .Values.sandbox.orphanStopMinutes)) }}
             - name: ORCH_SANDBOX_ORPHAN_STOP_MINUTES
-              value: {{ .Values.sandbox.orphanStopMinutes | toString | quote }}
+              value: {{ .Values.sandbox.orphanStopMinutes | default 0 | toString | quote }}
+            {{- end }}
             {{- if .Values.sandbox.enabled }}
             - name: ORCH_SANDBOX_PROVIDER
               value: kubernetes
             - name: ORCH_SANDBOX_PROFILE
-              value: {{ .Values.sandbox.profile | quote }}
+              value: {{ .Values.sandbox.profile | default "standard" | quote }}
             {{- if .Values.sandbox.userNamespaces }}
             - name: ORCH_KUBERNETES_USER_NAMESPACES
               value: 'true'
             {{- end }}
-            {{- if eq .Values.sandbox.profile "hardened" }}
+            {{- if eq (.Values.sandbox.profile | default "") "hardened" }}
             {{- $_ := required "sandbox.podPidsLimit must declare the kubelet podPidsLimit for hardened sandboxes" .Values.sandbox.podPidsLimit }}
             {{- end }}
             {{- with .Values.sandbox.podPidsLimit }}
@@ -140,16 +150,17 @@ spec:
             - name: ORCH_SANDBOX_AGENTS_IMAGE
               value: {{ . | quote }}
             {{- end }}
+            {{- /* Deprecated values, now Settings > Sandboxes. Still rendered, with the former default when the values file is silent (see above); a value that differs is imported once. */}}
             - name: ORCH_SANDBOX_CPUS
-              value: {{ .Values.sandbox.cpus | toString | quote }}
+              value: {{ .Values.sandbox.cpus | default 2 | toString | quote }}
             - name: ORCH_SANDBOX_MEMORY_MB
-              value: {{ .Values.sandbox.memoryMiB | toString | quote }}
+              value: {{ .Values.sandbox.memoryMiB | default 2048 | toString | quote }}
             {{- with .Values.sandbox.resourceMax }}
             - name: ORCH_SANDBOX_RESOURCE_MAX
               value: {{ . | toJson | quote }}
             {{- end }}
             - name: ORCH_MAX_SANDBOXES
-              value: {{ .Values.sandbox.maxActive | toString | quote }}
+              value: {{ .Values.sandbox.maxActive | default 5 | toString | quote }}
             {{- else }}
             - name: ORCH_SANDBOX_PROVIDER
               value: docker

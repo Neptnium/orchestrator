@@ -26,8 +26,6 @@ const blank: UpdateBudget = {
   dailyTokens: null,
   dailyUsd: null,
   softPercent: 80,
-  concurrentSessions: null,
-  concurrentSandboxes: null,
 };
 
 let test: SettingsTestServer;

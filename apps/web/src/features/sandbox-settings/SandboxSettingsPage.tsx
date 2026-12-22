@@ -132,12 +132,7 @@ function SandboxSettingsContent({ view }: { view: SandboxSettingsView }) {
         <SizeCard organizationId={organization.id} view={view} />
       )}
       <ServerLimitsCard view={view} />
-      <ServerCard
-        title="Running at once"
-        view={view}
-        keys={['sandboxes.maxRunning']}
-        render={(field) => field.number('sandboxes.maxRunning', 'Sandboxes running at once', '1')}
-      />
+      <RunningAtOnceCard view={view} />
       <ServerCard
         title="Stop when idle"
         view={view}
@@ -536,6 +531,9 @@ function draftOf(view: SandboxSettingsView): ServerDraft {
       legacyPidsCap(view) ? values['sandboxes.pidsLimit'] : effective.pidsLimit.value,
     ),
     'sandboxes.maxRunning': String(values['sandboxes.maxRunning']),
+    ...Object.fromEntries(
+      RUNNING_LIMIT_KEYS.map((key) => [key, values[key] === null ? '' : String(values[key])]),
+    ),
     'sandboxes.idleStopMinutes': String(values['sandboxes.idleStopMinutes']),
     'sandboxes.isolation': effective.isolation.value,
     'sandboxes.imageRegistries': effective.imageRegistries.value.join('\n'),
@@ -612,6 +610,20 @@ function updateOf(
           cpus === undefined || memoryBytes === undefined ? null : { cpus, memoryBytes };
         break;
       }
+      case 'sandboxes.runningTotal':
+      case 'sandboxes.runningPerPerson':
+      case 'sandboxes.runningPerProject':
+      case 'sandboxes.sessionsTotal':
+      case 'sandboxes.sessionsPerPerson': {
+        if ((draft[key] ?? '').trim() === '') {
+          update[key] = null;
+          break;
+        }
+        const value = whole(key, 0);
+        if (typeof value === 'string') return value;
+        update[key] = value;
+        break;
+      }
       case 'sandboxes.pidsLimit':
       case 'sandboxes.maxRunning': {
         const value = whole(key, key === 'sandboxes.pidsLimit' ? 16 : 1);
@@ -652,9 +664,61 @@ function updateOf(
   return update;
 }
 
+/** The limits of Settings › Sandboxes › Running at once, null when none is set. */
+const RUNNING_LIMIT_KEYS = [
+  'sandboxes.runningTotal',
+  'sandboxes.runningPerPerson',
+  'sandboxes.runningPerProject',
+  'sandboxes.sessionsTotal',
+  'sandboxes.sessionsPerPerson',
+] as const satisfies readonly SandboxSettingKey[];
+
+/**
+ * "Running at once": the server limit, then the limits of sandboxes in
+ * total, per person and per project; the session limits under Advanced,
+ * open when one is set. They moved here from the budgets and the policy.
+ *
+ * @param props - The settings.
+ * @returns The card.
+ */
+function RunningAtOnceCard({ view }: { view: SandboxSettingsView }) {
+  const sessionsSet =
+    view.values['sandboxes.sessionsTotal'] !== null ||
+    view.values['sandboxes.sessionsPerPerson'] !== null;
+  return (
+    <ServerCard
+      title="Running at once"
+      tagged
+      view={view}
+      keys={['sandboxes.maxRunning', ...RUNNING_LIMIT_KEYS]}
+      render={(field) => (
+        <>
+          {field.number(
+            'sandboxes.maxRunning',
+            'Server limit: sandboxes running at once on this server',
+            '1',
+          )}
+          {field.limit('sandboxes.runningTotal', 'Sandboxes in total')}
+          {field.limit('sandboxes.runningPerPerson', 'Sandboxes per person')}
+          {field.limit('sandboxes.runningPerProject', 'Sandboxes per project')}
+          <details open={sessionsSet} className="border-b border-line py-2.5">
+            <summary className="cursor-pointer text-secondary text-ink-2 mobile:py-2.5">
+              Advanced · sessions open at once
+            </summary>
+            {field.limit('sandboxes.sessionsTotal', 'Sessions in total')}
+            {field.limit('sandboxes.sessionsPerPerson', 'Sessions per person')}
+          </details>
+        </>
+      )}
+    />
+  );
+}
+
 /** The fields a server card draws, bound to its draft. */
 interface ServerFields {
   number: (key: SandboxSettingKey, label: string, step: string, hint?: string) => ReactNode;
+  /** A limit that may be empty: no limit. */
+  limit: (key: SandboxSettingKey, label: string) => ReactNode;
   isolation: () => ReactNode;
   registries: () => ReactNode;
   dockerfileBuilds: () => ReactNode;
@@ -826,6 +890,24 @@ function ServerCard({
   );
   const fields: ServerFields = {
     number,
+    limit: (key, label) => (
+      <TextField
+        key={key}
+        className="py-2.5 mobile:[&_input]:h-10"
+        type="number"
+        inputMode="numeric"
+        label={label}
+        step="1"
+        min={0}
+        placeholder="No limit"
+        readOnly={readOnly}
+        value={value(key) ?? ''}
+        hint={`Empty: no limit. ${origin(key)}`}
+        onChange={(event) => {
+          set(key, event.target.value);
+        }}
+      />
+    ),
     isolation: () => (
       <SettingsRow
         label="Isolation of new sandboxes"

@@ -1,10 +1,7 @@
 import { IdSchema } from './common.js';
 import { z } from 'zod';
 import { ProjectMcpServersSchema } from './project-mcp.js';
-import {
-  SandboxResourceLimitsInputSchema,
-  SandboxResourceLimitsSchema,
-} from './organization-policies.js';
+import { SandboxComputeTierSchema } from './organization-policies.js';
 import {
   DEFAULT_PROJECT_MERGE_SETTINGS,
   ProjectMergeSettingsPatchSchema,
@@ -117,6 +114,52 @@ export const DEFAULT_PROJECT_AGENTS: Readonly<ProjectAgents> = {
 };
 
 /**
+ * A project's sandbox size: only the starting CPU and memory of a new
+ * sandbox (`default`), each absent field inherited from the workspace's
+ * starting size (Settings › Sandboxes › Size). A value may be lower or
+ * higher than the workspace's, up to the workspace's automatic approval
+ * maximum: the server refuses a higher value when it is written, and
+ * clamps a stored one at read when the workspace later lowers that maximum.
+ * The agent's requests in a session and their approval use the workspace
+ * tiers only.
+ */
+export const ProjectSandboxSizeSchema = z.strictObject({
+  default: SandboxComputeTierSchema.optional(),
+});
+
+/** A project's starting sandbox size, see {@link ProjectSandboxSizeSchema}. */
+export type ProjectSandboxSize = z.infer<typeof ProjectSandboxSizeSchema>;
+
+/**
+ * Per-project sandbox resource fields an earlier version stored and this one
+ * ignores: the project's own automatic and approval maximums, disk and
+ * process caps. The workspace tiers and limits apply instead. A server of
+ * the previous version may still write them during a rolling upgrade; they
+ * are dropped when a stored project is read, and the next save leaves them
+ * out.
+ */
+export const RETIRED_PROJECT_SANDBOX_FIELDS = [
+  'autoApproveMax',
+  'approvalMax',
+  'diskBytes',
+  'pidsLimit',
+] as const;
+
+/**
+ * Reads a project's stored sandbox size, by this version or an earlier one:
+ * like {@link ProjectSandboxSizeSchema}, after dropping the
+ * {@link RETIRED_PROJECT_SANDBOX_FIELDS}. Requests use the strict schema,
+ * which refuses them.
+ */
+export const StoredProjectSandboxSizeSchema = z.preprocess((value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  const retired = new Set<string>(RETIRED_PROJECT_SANDBOX_FIELDS);
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(([field]) => !retired.has(field)),
+  );
+}, ProjectSandboxSizeSchema);
+
+/**
  * Schema of a project's settings, the `settings` of `Project`.
  *
  * @remarks
@@ -130,7 +173,9 @@ export const DEFAULT_PROJECT_AGENTS: Readonly<ProjectAgents> = {
  * - `egress`: the hosts the project adds to the installation's egress
  *   allowlist in `restricted` mode (`ProjectEgressSchema`);
  * - `merges`: the merge button's default method and what the agent's merge
- *   command does (`ProjectMergeSettingsSchema`).
+ *   command does (`ProjectMergeSettingsSchema`);
+ * - `sandboxResources`: the starting size of the project's sandboxes
+ *   ({@link ProjectSandboxSizeSchema}), absent to inherit the workspace's.
  *
  * Nothing here is secret: settings go to the browser with the project.
  */
@@ -143,7 +188,7 @@ export const ProjectSettingsSchema = z.object({
   sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().default(null),
   shareOrchestratorSandbox: z.boolean().default(false),
   mcpServers: ProjectMcpServersSchema.default([]),
-  sandboxResources: SandboxResourceLimitsSchema.optional(),
+  sandboxResources: StoredProjectSandboxSizeSchema.optional(),
   merges: ProjectMergeSettingsSchema.prefault({}),
 });
 
@@ -196,7 +241,7 @@ export const ProjectSettingsPatchSchema = z
     sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().optional(),
     shareOrchestratorSandbox: z.boolean().optional(),
     mcpServers: ProjectMcpServersSchema.optional(),
-    sandboxResources: SandboxResourceLimitsInputSchema.nullable().optional(),
+    sandboxResources: ProjectSandboxSizeSchema.nullable().optional(),
     merges: ProjectMergeSettingsPatchSchema.optional(),
     scripts: z
       .object({
@@ -258,8 +303,6 @@ export function applyProjectSettingsPatch(
     ...sandboxResourcePatch(current.sandboxResources, patch.sandboxResources),
     merges: {
       agentMerges: patch.merges?.agentMerges ?? current.merges.agentMerges,
-      requireApprovedReview:
-        patch.merges?.requireApprovedReview ?? current.merges.requireApprovedReview,
       defaultMethod: patch.merges?.defaultMethod ?? current.merges.defaultMethod,
       approvalsToMerge: patch.merges?.approvalsToMerge ?? current.merges.approvalsToMerge,
     },

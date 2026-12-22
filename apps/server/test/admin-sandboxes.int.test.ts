@@ -8,6 +8,7 @@ import {
   type SessionDetail,
   SHARED_SANDBOX_CAPABILITY,
   WORKSPACE_SEED_CAPABILITY,
+  SANDBOX_SETTINGS_ROUTE,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -780,9 +781,7 @@ it('refuses to reset a suspended sandbox when restarting it would exceed a quota
     return row.status === 'sleeping' ? row : undefined;
   }, 'sandbox asleep');
   // One sandbox per user, and the owner's other session holds it.
-  await test.api.json('PUT', '/api/settings/policy-defaults', {
-    sandboxConcurrency: { perUser: 1 },
-  });
+  await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.runningPerPerson': 1 });
   await readySession(test.api);
   const capped = await test.api.request(
     'POST',

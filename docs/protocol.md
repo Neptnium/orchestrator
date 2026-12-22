@@ -69,9 +69,8 @@ A session's history is an append-only list of events, stored in
 
 - `seq` starts at 1 and has no gaps.
 - `ts` is when the event happened (the runner's clock for runner events). It
-  is stored as `created_at`. An event stamped more than
-  `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (300 by default) ahead of the server's
-  clock fails its session as the history budget does (see `error` below): the
+  is stored as `created_at`. An event stamped more than 300 seconds ahead of
+  the server's clock fails its session as the history budget does (see `error` below): the
   events before it are stored, then `session.failed` (`protocol_error`).
 - **Writer** says who may write the type. The server writes only while no
   runner owns the session (before attach, after a terminal event); see
@@ -1362,7 +1361,8 @@ older server never sends.
 ### Runner suspension
 
 The sandbox runner exits with status `75` after graceful suspension on
-SIGTERM, SIGINT, or expiry of `ORCH_SANDBOX_ORPHAN_STOP_MINUTES`. The timer
+SIGTERM, SIGINT, or expiry of the orphan stop delay the server gives it (30
+minutes with Docker, never on Kubernetes). The timer
 runs until the first `welcome` and starts again on disconnection. A new
 `welcome` cancels it. The runner closes its agent and preserves unacknowledged
 events on the workspace volume for replay on wake. The server interprets
@@ -1444,6 +1444,24 @@ instance administrator privileges for both login and personal access token
 requests. With organizations, a route that acts on a project or one of its
 resources also needs a role in the project's organization (see "Organizations
 and access").
+
+Every answer under `/api`, errors included, carries `x-orch-build`
+(`WEB_BUILD_HEADER`): the build id of the web app the server serves, read at
+startup from the `build-id` file (`WEB_BUILD_ID_FILE`) the web build writes
+next to its `index.html`. The id is the start of the SHA-256 of the built
+files (`WEB_BUILD_ID_PATTERN`): the same sources give the same id on every
+server of a release, and any change to the built app changes it. A server
+without a built web app, or with a missing or unreadable `build-id`, sends no
+header and starts as usual. The build also writes the id into its
+`index.html`, as `<meta name="orch-build">` (`WEB_BUILD_META`): the page is
+revalidated on every load, while chunks keep the bytes their year-long cached
+names were made from. The web app compares the header with the id of the page
+it loaded: once an answer differs, it shows "The app was updated. Reload this
+tab." with a Reload button, on every page, signed in or not, and a response
+it cannot parse is reported as "This page needs a reload." The ids have no
+order, so the notice never says which build is newer. It never reloads by
+itself, and an answer with its own id afterwards (another server during a
+rolling update) does not hide it.
 
 | Method and path                                  | Body                                | Response                                                                          |
 | ------------------------------------------------ | ----------------------------------- | --------------------------------------------------------------------------------- |
@@ -1705,8 +1723,7 @@ cursor (default 0). The `limit` parameter is a maximum event count from
 1 to 1,000 (default 500).
 
 Pages contain a contiguous prefix of the remaining history in sequence order,
-bounded by the count and `ORCH_SESSION_HISTORY_PAGE_MAX_BYTES` (4 MiB by
-default). The byte calculation uses each stored JSON payload and a fixed
+bounded by the count and 4 MiB. The byte calculation uses each stored JSON payload and a fixed
 allowance for the event envelope and overhead. The page ends before the first
 event that would exceed either bound. If the first event alone exceeds the byte
 limit, the page contains one nonfatal `agent.error` marker with code
@@ -2143,11 +2160,17 @@ can therefore show less than the rollups.
 
 `scope` is `organization`, `project` or `member`. For `organization`, both IDs
 must name the same organization. Limits are replaced for one scope at a time.
-A null limit is unlimited. A zero concurrency quota closes that scope to new
-allocations. A project may set monthly budgets. The organization and each
-member may also set independent concurrent session and sandbox quotas.
-Provisioning and stopping resources occupy their slots until terminal, and
-a dormant orchestrator conversation occupies neither slot.
+A null limit is unlimited. A project may set monthly budgets. The limits of
+sessions and sandboxes running at once are no longer budgets: they moved to
+Settings › Sandboxes › Running at once (`sandboxes.runningTotal`,
+`sandboxes.runningPerPerson`, `sandboxes.runningPerProject`,
+`sandboxes.sessionsTotal`, `sandboxes.sessionsPerPerson`, migration
+`running-at-once`). For one release a request may still send
+`concurrentSessions` and `concurrentSandboxes` as `null` (a client of the
+previous version); a value is refused (400). The live counts
+`activeSessions` and `activeSandboxes` stay: provisioning and stopping
+resources count until terminal, and a dormant orchestrator conversation
+counts in neither.
 
 Monthly budgets use UTC and can cap recorded tokens, estimated USD or both.
 The gateway and runner do not report billed USD. An organization can supply
@@ -2382,8 +2405,8 @@ cap, the higher number of approvals). What remains of it for one release:
 | `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                                                                                                                                                                                                                                 |
 | `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                                                                                                                                                                                                                               |
 | `allowedExtraHosts`        | Whether projects can add their own egress rules: left out, they can; `[]`, they cannot (their additions are refused, and a project holding some is blocked until they are removed). A request accepts only `[]`; a stored pattern list, from before or from a server of the previous version, reads as left out. Installation and git-host allowances still apply. |
-| `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. A project only lowers them.                                                                                                                                                                                                    |
-| `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). An omitted field adds no cap.                                                                                                                                                                                                                                                          |
+| `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. A project sets only `default`.                                                                                                                                                                                                 |
+| `sandboxConcurrency`       | Moved to Settings › Sandboxes › Running at once: dropped when a stored policy is read; a request may send it empty, a limit in it is refused (400 `sandbox_concurrency_moved`).                                                                                                                                                                                    |
 | `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                                                                                                                                                                                                                   |
 | `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                                                                                                                                                                                                                    |
 | `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                                                                                                                                                                                                                          |
@@ -2418,9 +2441,15 @@ and limit. A wake refusal appears as `wake_failed` in the session sandbox
 status, with the quota in its reason. The retained workspace can be retried
 when capacity becomes available.
 
-`PATCH /api/projects/:id` accepts `settings.sandboxResources` as a replacement
-for the project's resource overrides, or `null` to clear them. Project tier
-values above the organization's tiers are clamped. Policy settings responses
+`PATCH /api/projects/:id` accepts `settings.sandboxResources` as
+`{ default: { cpus?, memoryBytes? } }`, the project's starting size, or `null`
+to inherit the workspace's. Any other field is refused with HTTP 400. A value
+above the workspace's automatic approval maximum returns HTTP 400 naming it,
+unless it equals the stored value; a stored value above it (the workspace
+lowered its maximum since) is clamped when a sandbox starts. A stored project
+may still hold `autoApproveMax`, `approvalMax`, `diskBytes` or `pidsLimit`,
+written by an earlier version: they are ignored at read
+(`RETIRED_PROJECT_SANDBOX_FIELDS`) and dropped at the next save. Policy settings responses
 carry `sandboxResourceBounds`: the installation `ceiling`, and in `inherited`
 the tiers a policy that sets none gets from the installation. Saving a tier
 above the ceiling returns HTTP 400 with
@@ -3322,16 +3351,14 @@ replaced by `application/octet-stream`, and a redacted name is cut back to
 255 characters (see "Payload examples", `agent.error`), so the event stays
 valid. Event redaction keeps `sha256` as it is.
 
-Each user holds at most `ORCH_ATTACHMENT_MAX_USER_COUNT` attachments that no
-prompt has named yet, and `ORCH_ATTACHMENT_MAX_USER_BYTES` bytes of them (200
-and 1 GiB by default), and at most `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`
-attachments and Data › Storage limits › Attachments per person
-(`data.attachmentBytesPerUser`) bytes of them in all, named ones included
-(10000 and 2 GiB by default). An upload
+Each user holds at most 200 attachments that no prompt has named yet, and
+1 GiB of them, and at most 10000 attachments and Data › Storage limits ›
+Attachments per person (`data.attachmentBytesPerUser`, 2 GiB by default)
+bytes of them in all, named ones included. An upload
 above any of them answers 409 with the body of an
 artifact upload error, code `limit_reached` (final), and stores nothing. The
 server deletes an attachment no prompt named
-`ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` after its upload (6 by default). One
+6 hours after its upload. One
 a prompt named stays while any retained session references it.
 The installation's attachment retention (`data.attachmentRetentionHours`,
 0, off, by default) makes the file eligible for deletion that long after its
@@ -3646,7 +3673,7 @@ reported), `planLabel` its plan.
 `GET /api/usage` returns the signed-in user's last whole snapshot for each
 driver and exact account label. Each driver also has one slot for snapshots
 with a null label. The server keeps the newest snapshots of at most
-`ORCH_USAGE_ACCOUNTS_PER_DRIVER` (10 by default) labels per driver. The source session and event timestamp are returned as
+10 labels per driver. The source session and event timestamp are returned as
 `sessionId` and `reportedAt`. Expired windows stay in the response. A user
 with no usage reports receives `[]`. A client can refetch when
 `usage.updated` arrives in a `session-event` frame on the session stream.
@@ -3692,7 +3719,7 @@ and 443 (`EGRESS_DEFAULT_PORTS`). Hosts are compared after
 every IPv4 spelling to a dotted quad, a trailing dot dropped). A bare `*`,
 `*.tld`, a wildcard on an address and a port outside 1 to 65,535 are
 refused. A sandbox's allowlist is the installation's
-(`ORCH_EGRESS_ALLOWLIST`), the configured git hosts, the host of each of
+(Settings › Network › Allowed hosts), the configured git hosts, the host of each of
 its sessions' repositories, and each session's project's
 `settings.egress.allowedHosts` (`ProjectEgressSchema`).
 
@@ -5481,8 +5508,7 @@ older ones, so a session has one live token: the runner asks again at every
 agent start. A token holds while all of these hold, read from Postgres at
 each request:
 
-- it is not revoked, and was used within `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`
-  (24 hours by default; each request pushes the expiry back, and a request
+- it is not revoked, and was used within the last 24 hours (each request pushes the expiry back, and a request
   in flight counts as use until it ends, so a long stream is never cut for
   idleness);
 - its session is attached to its sandbox, neither ended nor stopping, and
@@ -5864,7 +5890,7 @@ stay inside the sandbox during sign-in, sessions and model refreshes.
    runner asked for the code again after it went out: the answer was lost,
    and the code is handed out once only).
 
-6. The server's background pass (every `ORCH_MONITOR_INTERVAL_MS`) expires
+6. The server's background pass (every 2 seconds) expires
    sign-ins past their deadline, fails those whose container stopped or
    which remained `starting` for `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS`
    (`runner_timeout`),
@@ -6606,7 +6632,7 @@ frames include the same counts when the inbox spans more than one page.
   browser's public key; `auth` its 16-byte authentication secret. 201 with
   `{ id, createdAt }`: no response ever returns an endpoint or a key. The
   same endpoint again replaces its keys. The server keeps the newest
-  `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` (10 by default) subscriptions of a user:
+  10 subscriptions of a user:
   registering one more drops the oldest, and a notification first drops those
   of a user still above it (after an upgrade or a lowered setting). The server posts to the endpoint,
   so it must also refuse one that resolves to a private address.
@@ -7267,8 +7293,7 @@ started stream.
   stream (`MAX_BROWSER_FRAME_RATE`). A frame that may not be sent is
   dropped, or kept as the single latest one and replaced by the next.
 - The server does not rely on the runner's rate: it relays at most
-  `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` frames (20 by default) and
-  `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND` bytes (8 MiB) a second per
+  20 frames and 8 MiB a second per
   watched session, in bursts of up to one second's worth, and drops the
   excess (without keeping it). A picture that overtook the answer to
   `screencast_start` counts when it is shown, with `ready`. The defaults are above what a runner
@@ -8410,8 +8435,8 @@ refused state stays usable, and the setup URL is public). A GitHub or GitLab cal
 rows in its transaction (`orch.audit_prune`). The erasure transaction
 may clear identifying fields through the constrained
 `orch.audit_anonymize` exception (see "Data lifecycle").
-`ORCH_AUDIT_RETENTION_DAYS` (0, every event kept, by default) sets how long
-an event stays: the hourly `audit.retain` job deletes older ones in
+Data › Retention › Audit log (`data.auditRetentionDays`; 0, every event
+kept, by default) sets how long an event stays: the hourly `audit.retain` job deletes older ones in
 batches. Actor, target and organization ids are not foreign keys: an event
 outlives what it names.
 
@@ -8486,7 +8511,9 @@ to one connection, are never persisted or replayed, and close on disconnect.
 
 A project can set `settings.sandboxIdleStopMinutes` through the existing
 project settings PATCH. A number is the timeout in minutes, zero disables
-idle stops, and null inherits `ORCH_SANDBOX_IDLE_STOP_MINUTES` (default zero).
+idle stops, and null inherits the installation's value
+(`sandboxes.idleStopMinutes`, Settings › Sandboxes › Stop when idle; zero by
+default).
 
 The session remains ready while its sandbox sleeps. Session detail reports
 the sandbox as `idle_stopping`, `sleeping`, `waking`, `starting`, or
@@ -8586,7 +8613,8 @@ last attempt, the sandbox fails with the reason. Refusals: 409 `busy` while
 the sandbox is in another state, a session is stopping, or a handoff,
 transfer or continuation is open; 409 `not_running` without
 a live session; 429 `quota` when a suspended sandbox would exceed a
-concurrency quota by starting again (the wake checks). Audited as
+limit of Settings › Sandboxes › Running at once by starting again (the wake
+checks). Audited as
 `sandbox.reset`. The conversation history stays in Postgres; uncommitted and
 unpushed work in the sandbox is lost. A running turn ends with its container.
 
@@ -8676,6 +8704,13 @@ size tiers of the organization's policy. Schemas:
   The settings and the policy are read in one snapshot. The page shows the
   value in effect of each control
   (`effectiveSandboxControls`: the rule provisioning enforces).
+  The limits of Running at once (`sandboxes.runningTotal`,
+  `sandboxes.runningPerPerson`, `sandboxes.runningPerProject`,
+  `sandboxes.sessionsTotal`, `sandboxes.sessionsPerPerson`; null: no limit)
+  never had a variable (`variables` gives null): they moved from the budgets
+  and the policy, as `imported` rows, and count across the installation. A
+  refusal is 429 `quota_exhausted` with `scope` (`organization` for a total,
+  `member`, `project`), `resource` and `limit`, and a message naming the page.
 - `PUT /api/organizations/:id/policies/sandbox-size`
   (`organization.policies.manage`, resolver `organization`), body
   `SandboxSizeUpdate` (`default`, `autoApproveMax`, `approvalMax`; a tier
@@ -8833,8 +8868,8 @@ read from the git host and the built-in review runs at merge time:
 - GitLab approvals name no commit, so they never count (the refusal says so).
 
 Fewer approvals than needed answer `approvals_missing`, naming the number,
-the layer that set it, and the count. The agent's `requireApprovedReview`
-asks for at least one such approval.
+the layer that set it, and the count. The number is the same for the merge
+button, a merge request and the agent's own merge; 0 asks for no review.
 
 **Merge requests.** A member who reads the session through its project
 (action `session.merge.request`, viewers included) asks the people who can
@@ -8872,8 +8907,8 @@ session they cannot see.
 
 **Agent merges.** The project setting `settings.merges`
 (`ProjectMergeSettingsSchema`): `agentMerges` `off` (default), `ask` or
-`auto`, `requireApprovedReview` (default true) and `defaultMethod` (default
-`squash`). A worker of a project whose setting is not `off` gets
+`auto`, `defaultMethod` (default `squash`) and `approvalsToMerge` (default
+0, the project's own number: "Approvals to merge"). A worker of a project whose setting is not `off` gets
 `agentMerges` in `session.attach`, and its instructions mention `orch-merge`.
 
 The agent runs `orch-merge [--method <m>] [--sha <head>]`. The runner sends
@@ -8884,17 +8919,32 @@ answers a `RunnerMergeOutcome` (`merged`, `pending` with the request id, or
 refuses; `ask` records a merge request (origin `agent`), or answers the one
 already pending for the head; each `id` keeps the request it got
 (`pull_request_merge_request_keys`), so a retry answers the same one;
-`auto` merges like a person, with two more conditions. With
-`requireApprovedReview`, the deciding review of each reviewer must include an
-approval of the very head being merged: a host approval of an older commit
-does not count. The built-in verdicts are read from their review runs at
-merge time, never from the pull request copy, which the sync refreshes
-later. A host reviewer whose current state requests changes counts even
-without a submission time. GitLab names no commit for its approvals, so they
-cannot satisfy the requirement: the refusal says that a built-in review of
-the latest head is needed. And the organization and instance review policy
-(`requirePullRequestReview`) must hold on the pull request's base, as for
-opening it (`workerReviewRefusal`); otherwise `review_required`.
+`auto` merges like a person, under the same approvals to merge, with one
+more condition. When approvals are asked for, the deciding review of each
+reviewer must include an approval of the very head being merged: a host
+approval of an older commit does not count. The built-in verdicts are read
+from their review runs at merge time, never from the pull request copy,
+which the sync refreshes later. A host reviewer whose current state requests
+changes blocks the merge (`review_required`), even without a submission
+time. GitLab names no commit for its approvals, so they cannot count: the
+refusal says that a built-in review of the latest head is needed. With 0
+approvals to merge, the agent merges without a review. The one more
+condition: the organization's review policy (`requirePullRequestReview`, the
+git host must enforce review on the base branch) must hold on the pull
+request's base, as for opening it (`workerReviewRefusal`); otherwise
+`review_required`.
+
+There used to be a project option `requireApprovedReview` (on by default)
+that asked for one approval of the head before the agent merged under
+`auto`. The migration `remove-approved-review-checkbox` gave at least 1
+approval to merge to the projects in `auto` that had it on, and removed it
+there; a project settings request that still carries it is refused (400).
+Where it was off it is left in the stored settings, ignored by this version,
+for a server of the previous version, which reads its absence as on. A check
+constraint on `projects.settings`
+(`projects_settings_approved_review_check`) refuses the combination that
+would mislead during a rolling upgrade: `auto`, the option on, and fewer than
+1 approval to merge.
 
 Under `auto`, the key is recorded before the host is asked and marked merged
 after: a replay with the same `id` answers that merge, or
@@ -8918,9 +8968,8 @@ capability, image and CLI sign-in mount before joining. The required
 credential mount must match the sandbox's existing mount. A sandbox that
 is stopping or has ended cannot accept a join. An idle-stopping sandbox can complete its
 sleep and wake for the new session. A sleeping sandbox wakes on its
-existing volume. The session quota still applies. The installation limit
-`ORCH_MAX_SESSIONS_PER_SANDBOX` defaults to 4, accepts 1 through 32 and
-returns 429 with `sandbox_session_limit_reached` when full.
+existing volume. The session quota still applies. A sandbox holds at most 4
+sessions: the server returns 429 with `sandbox_session_limit_reached` when full.
 
 The existing project settings PATCH accepts `shareOrchestratorSandbox`.
 Its default is false. When enabled, workers started by the project

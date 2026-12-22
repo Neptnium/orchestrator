@@ -46,6 +46,14 @@ export default [
         ],
       },
       {
+        // Running at once: the limits moved from the budgets, sessions under Advanced.
+        name: 'sandbox-settings-running',
+        route: page,
+        mock: { ...instanceAdmin, sandboxTiers: 'set' },
+        waitFor: size,
+        clicks: ['summary:has-text("Advanced · sessions")'],
+      },
+      {
         // The case that started the settings plan: a value equal to the
         // server limit is accepted and says so; one above it names the limit.
         name: 'sandbox-settings-limit',

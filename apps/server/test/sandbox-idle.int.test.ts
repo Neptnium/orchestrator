@@ -10,6 +10,7 @@ import {
   type EventBody,
   type Me,
   type SessionDetail,
+  SANDBOX_SETTINGS_ROUTE,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -126,8 +127,8 @@ async function asleep(name: string, choice?: Partial<CreateSessionRequest>) {
 }
 
 it('frees a sleeping slot and only wakes after fresh capacity becomes available', async () => {
-  const path = '/api/settings/policy-defaults';
-  await api.json('PUT', path, { sandboxConcurrency: { perUser: 1 } });
+  // Settings › Sandboxes › Running at once, where the policy's limit moved.
+  await api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.runningPerPerson': 1 });
   try {
     const { id, sandboxId } = await asleep('sleep while capped');
     const active = await api.json<SessionDetail>('POST', '/api/sessions', {
@@ -138,7 +139,7 @@ it('frees a sleeping slot and only wakes after fresh capacity becomes available'
     await tickBoth();
     const denied = await sandbox(sandboxId);
     expect(denied.status).toBe('wake_failed');
-    expect(denied.status_reason).toMatch(/member concurrent sandbox quota.*limit 1/);
+    expect(denied.status_reason).toMatch(/1 sandbox running at once per person.*Running at once/);
 
     expect((await api.request('POST', `/api/sessions/${active.id}/stop`)).ok).toBe(true);
     await waitFor(
@@ -154,7 +155,7 @@ it('frees a sleeping slot and only wakes after fresh capacity becomes available'
       'woken sandbox stopped',
     );
   } finally {
-    await api.json('PUT', path, {});
+    await api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.runningPerPerson': null });
   }
 });
 

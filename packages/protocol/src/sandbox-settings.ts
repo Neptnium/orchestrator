@@ -20,6 +20,11 @@ export const SANDBOX_SETTING_KEYS = [
   'sandboxes.resourceMax',
   'sandboxes.pidsLimit',
   'sandboxes.maxRunning',
+  'sandboxes.runningTotal',
+  'sandboxes.runningPerPerson',
+  'sandboxes.runningPerProject',
+  'sandboxes.sessionsTotal',
+  'sandboxes.sessionsPerPerson',
   'sandboxes.idleStopMinutes',
   'sandboxes.isolation',
   'sandboxes.imageRegistries',
@@ -43,6 +48,11 @@ export const SandboxSettingValuesSchema = z.strictObject({
   'sandboxes.resourceMax': INSTALLATION_SETTINGS['sandboxes.resourceMax'].schema,
   'sandboxes.pidsLimit': INSTALLATION_SETTINGS['sandboxes.pidsLimit'].schema,
   'sandboxes.maxRunning': INSTALLATION_SETTINGS['sandboxes.maxRunning'].schema,
+  'sandboxes.runningTotal': INSTALLATION_SETTINGS['sandboxes.runningTotal'].schema,
+  'sandboxes.runningPerPerson': INSTALLATION_SETTINGS['sandboxes.runningPerPerson'].schema,
+  'sandboxes.runningPerProject': INSTALLATION_SETTINGS['sandboxes.runningPerProject'].schema,
+  'sandboxes.sessionsTotal': INSTALLATION_SETTINGS['sandboxes.sessionsTotal'].schema,
+  'sandboxes.sessionsPerPerson': INSTALLATION_SETTINGS['sandboxes.sessionsPerPerson'].schema,
   'sandboxes.idleStopMinutes': INSTALLATION_SETTINGS['sandboxes.idleStopMinutes'].schema,
   'sandboxes.isolation': INSTALLATION_SETTINGS['sandboxes.isolation'].schema,
   'sandboxes.imageRegistries': INSTALLATION_SETTINGS['sandboxes.imageRegistries'].schema,
@@ -95,9 +105,11 @@ export const SandboxSettingsViewSchema = z.object({
   origins: z.record(SandboxSettingKeySchema, SandboxSettingOriginSchema),
   /**
    * The environment variable each setting was imported from, named where an
-   * imported value is shown.
+   * imported value is shown. Null for a setting that never had one: an
+   * imported value of it was moved from the budgets and the policy by the
+   * migration `running-at-once`.
    */
-  variables: z.record(SandboxSettingKeySchema, z.string()),
+  variables: z.record(SandboxSettingKeySchema, z.string().nullable()),
   /** The largest sandbox the server allows: `sandboxes.resourceMax`, or the starting size. */
   ceiling: SandboxComputeLimitsSchema,
   /** The sandbox provider: Kubernetes cannot enforce a process limit. */

@@ -10,6 +10,9 @@ const BASE = mustEnv('E2E_BASE_URL');
 const PROJECT = mustEnv('E2E_PROJECT');
 const COMPOSE_FILE = mustEnv('E2E_COMPOSE_FILE');
 const RESTRICTED_FILE = mustEnv('E2E_RESTRICTED_FILE');
+// The env file the stack was started from (scripts/e2e.sh): every compose
+// command must resolve the same model.
+const ENV_FILE = mustEnv('E2E_ENV_FILE');
 const EMAIL = 'admin@example.com';
 const PASSWORD = 'e2e-password-123';
 const FIXTURE_PROMPT = 'Please check the project and write the scripted timeline fixture';
@@ -101,7 +104,7 @@ function dockerOk(...args) {
 function compose(...args) {
   return execFileSync(
     'docker',
-    ['compose', '-p', PROJECT, '--env-file', '/dev/null', '-f', COMPOSE_FILE, ...args],
+    ['compose', '-p', PROJECT, '--env-file', ENV_FILE, '-f', COMPOSE_FILE, ...args],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   );
 }
@@ -118,7 +121,7 @@ function composeRestricted(set, ...args) {
       '-p',
       PROJECT,
       '--env-file',
-      '/dev/null',
+      ENV_FILE,
       '-f',
       COMPOSE_FILE,
       '-f',
@@ -147,7 +150,7 @@ function composeAdminEnv(set) {
         '-p',
         PROJECT,
         '--env-file',
-        '/dev/null',
+        ENV_FILE,
         '-f',
         COMPOSE_FILE,
         'config',
@@ -1520,6 +1523,27 @@ async function main() {
     1_000,
   );
   log('0. probes: live, ready, compose healthcheck healthy; no metrics by default');
+
+  // The stack started from an env file of the release before the environment
+  // cleanup (legacy.env). Compose still passes the variables that left the
+  // environment; the server applies the one that file changed and says, by
+  // name, that it is deprecated. Defaults written out are not reported.
+  const startLog = compose('logs', '--no-color', 'server').split('\n');
+  const deprecated = startLog.find((line) => line.includes('environment variables deprecated'));
+  assert(
+    deprecated?.includes('ORCH_RUNNER_CLOCK_SKEW_SECONDS') &&
+      !deprecated.includes('ORCH_MAX_USER_STREAMS'),
+    'the constant the legacy env file changed is reported as deprecated, and no other',
+  );
+  assert(
+    !startLog.some(
+      (line) =>
+        line.includes('environment variables not valid') ||
+        line.includes('environment variables refused'),
+    ),
+    'no value of the legacy env file is refused',
+  );
+  log('0b. started from the env file of the previous release');
 
   // 1. Log in as the seeded admin.
   const client = new Client();

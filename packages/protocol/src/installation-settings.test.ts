@@ -24,15 +24,27 @@ describe('installation settings', () => {
         .length;
     expect(
       Object.fromEntries(INSTALLATION_SETTING_AREAS.map((area) => [area, count(area)])),
-    ).toEqual({ signIn: 1, sandboxes: 9, network: 1, data: 7, agents: 3 });
+    ).toEqual({ signIn: 1, sandboxes: 14, network: 1, data: 7, agents: 3 });
   });
 
-  it('replaces one distinct environment variable per setting', () => {
+  it('replaces one distinct environment variable per setting that had one', () => {
     const variables = INSTALLATION_SETTING_KEYS.map(
       (key) => installationSettingDefinition(key).legacyVariable,
-    );
+    ).filter((variable) => variable !== null);
     expect(new Set(variables).size).toBe(variables.length);
     for (const variable of variables) expect(variable).toMatch(/^ORCH_[A-Z0-9_]+$/);
+    // The limits running at once moved from the budgets and the policy.
+    expect(
+      INSTALLATION_SETTING_KEYS.filter(
+        (key) => installationSettingDefinition(key).legacyVariable === null,
+      ),
+    ).toEqual([
+      'sandboxes.runningTotal',
+      'sandboxes.runningPerPerson',
+      'sandboxes.runningPerProject',
+      'sandboxes.sessionsTotal',
+      'sandboxes.sessionsPerPerson',
+    ]);
   });
 
   it('has a default that its own schema accepts, a page and a summary', () => {

@@ -32,13 +32,13 @@ Kubernetes claims.
 | `ORCH_INSTANCE_ID`                      | `default`              | Unique installation label, limited to 63 characters.                           |
 | `ORCH_RUNNER_SERVER_URL`                | `wss://server:3443`    | Internal TLS URL as seen from the sandbox Pod.                                 |
 
-The provider applies `ORCH_SANDBOX_CPUS` (rounded to millicores) and
-`ORCH_SANDBOX_MEMORY_MB` as both CPU and memory requests and limits. Kubernetes
-has no per-Pod PID resource field. Set the sandbox nodes' kubelet
+The provider applies the starting size of **Settings → Sandboxes → Size**
+(the CPU rounded to millicores) as both CPU and memory requests and limits.
+Kubernetes has no per-Pod PID resource field. Set the sandbox nodes' kubelet
 [`podPidsLimit`](https://kubernetes.io/docs/concepts/policy/pid-limiting/) to
-the installation's `ORCH_SANDBOX_PIDS_LIMIT` value (512 by default). Swap
-behavior is also controlled by the kubelet. `ORCH_MAX_SANDBOXES` still limits
-the number of active sandboxes in Postgres.
+the processes of one sandbox on that page (512 by default). Swap behavior is
+also controlled by the kubelet. **Running at once** still limits the number
+of active sandboxes in Postgres.
 
 The sandbox Pod uses a shared process namespace so the Pod's pause process
 can reap orphaned tool processes. The runner receives shutdown signals directly.

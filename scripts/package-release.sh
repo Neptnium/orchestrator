@@ -17,7 +17,8 @@ for image in server sandbox sandbox-agents; do
 done
 
 mkdir -p "$work/compose/deploy/compose" "$work/compose/scripts" "$work/compose/docs"
-cp deploy/compose/.env.example deploy/compose/docker-compose.yml deploy/compose/restricted.yml \
+cp deploy/compose/.env.example deploy/compose/.env.secrets.example \
+  deploy/compose/docker-compose.yml deploy/compose/restricted.yml \
   "$work/compose/deploy/compose/"
 cp scripts/install.sh scripts/backup.sh scripts/restore.sh "$work/compose/scripts/"
 cp docs/install.md docs/upgrade.md docs/runner-tls.md docs/backup-recovery.md "$work/compose/docs/"

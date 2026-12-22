@@ -136,7 +136,15 @@ describe('organization settings', () => {
           : undefined,
     });
     await waitFor(() => hasText('All project settings comply.'));
-    for (const name of ['restrictEgress', 'projectHosts', 'restrictMcp', 'requireReview']) {
+    for (const name of [
+      'restrictEgress',
+      'projectHosts',
+      'restrictMcp',
+      'requireReview',
+      // Running at once is on Sandboxes now (removal 6).
+      'perUser',
+      'perProject',
+    ]) {
       expect(document.querySelector(`input[name="${name}"]`), name).toBeNull();
     }
     expect(field('Approvals to merge')).toBeNull();
@@ -149,7 +157,7 @@ describe('organization settings', () => {
     expect(
       Array.from(moved?.querySelectorAll('li') ?? [], (item) => item.textContent.trim()),
     ).toEqual([
-      'Sandbox size: Sandboxes',
+      'Sandbox size, Sandboxes running at once: Sandboxes',
       'Restricted egress, Hosts projects add, MCP servers: Network',
       'Review before merging, Approvals to merge: Source control',
     ]);
@@ -801,8 +809,6 @@ describe('settings permissions', () => {
       dailyTokens: null,
       dailyUsd: null,
       softPercent: 80,
-      concurrentSessions: 4,
-      concurrentSandboxes: 4,
     };
     const insights = usageInsights({ preset: '30d' });
     const app = await renderApp({

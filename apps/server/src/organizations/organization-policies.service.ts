@@ -187,6 +187,17 @@ export class OrganizationPoliciesService {
       const stored = StoredOrganizationPolicySchema.parse(row.policy);
       const next =
         typeof policy === 'function' ? OrganizationPolicySchema.parse(policy(stored)) : policy;
+      // Moved to Settings › Sandboxes › Running at once (migration
+      // `running-at-once`): the former Policies form may send it empty, a
+      // limit in it is refused rather than ignored.
+      const { perUser, perProject } = next.sandboxConcurrency ?? {};
+      if (perUser !== undefined || perProject !== undefined) {
+        throw apiError(
+          400,
+          'Sandboxes running at once per person and per project are set on Settings › Sandboxes › Running at once',
+          { code: 'sandbox_concurrency_moved' },
+        );
+      }
       // An updater that leaves the tiers as stored is not refused for them: a
       // tier saved under a higher ceiling stays readable (and clamped), and
       // must not block a change of other fields, the disk and process caps
@@ -215,9 +226,10 @@ export class OrganizationPoliciesService {
         }
         replacement = { ...replacement, allowAnonymousArtifactLinks: before };
       }
+      const { sandboxConcurrency: _moved, ...written } = replacement;
       await tx
         .updateTable('organizations')
-        .set({ policy: JSON.stringify(replacement) })
+        .set({ policy: JSON.stringify(written) })
         .where('id', '=', id)
         .execute();
     };

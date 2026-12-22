@@ -75,7 +75,7 @@ describe('saving the merge rules', () => {
       ...read,
       maxApprovalMode: 'auto',
       requireRestrictedEgress: true,
-      sandboxConcurrency: { perUser: 3 },
+      allowDockerfileBuilds: false,
     });
     // The save of the merge rules carries none of what was read before.
     await test.api.json<PolicySettings>('PUT', rulesPath, { approvalsToMerge: 3 });
@@ -83,7 +83,7 @@ describe('saving the merge rules', () => {
       allowedAgents: ['fake'],
       maxApprovalMode: 'auto',
       requireRestrictedEgress: true,
-      sandboxConcurrency: { perUser: 3 },
+      allowDockerfileBuilds: false,
       approvalsToMerge: 3,
     });
   });
@@ -92,19 +92,19 @@ describe('saving the merge rules', () => {
     await replacePolicy({ approvalsToMerge: 1 });
     for (let round = 0; round < 5; round++) {
       const approvals = (round % 3) + 2;
-      const perUser = round + 2;
+      const registries = [`r${String(round)}.example.test`];
       await Promise.all([
         test.api.json<PolicySettings>('PUT', rulesPath, { approvalsToMerge: approvals }),
         test.server.app
           .get(OrganizationPoliciesService)
           .replace(admin, organizationId, (policy) => ({
             ...policy,
-            sandboxConcurrency: { perUser },
+            allowedImageRegistries: registries,
           })),
       ]);
       expect(await stored()).toEqual({
         approvalsToMerge: approvals,
-        sandboxConcurrency: { perUser },
+        allowedImageRegistries: registries,
       });
     }
   });

@@ -23,6 +23,10 @@ fi
 PROJECT="$PROJECT_PREFIX-$(node -e 'process.stdout.write(require("node:crypto").randomBytes(8).toString("hex"))')"
 PORT="${E2E_PORT:-18080}"
 COMPOSE_FILE="$ROOT/deploy/compose/docker-compose.yml"
+# The stack starts from an env file written for the release before the
+# environment cleanup: an upgraded installation keeps its .env unchanged.
+ENV_FILE="$ROOT/scripts/e2e/legacy.env"
+export E2E_ENV_FILE="$ENV_FILE"
 RESTRICTED_FILE="$ROOT/deploy/compose/restricted.yml"
 RESTORE_PROJECT="orch-e2e-restore-${PROJECT##*-}"
 BACKUP_TEMP=''
@@ -56,13 +60,13 @@ E2E_SECRETS_DIR=''
 UI_DIAGNOSTICS=''
 
 compose() {
-  docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_FILE" "$@"
+  docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
 # The default file and the restricted egress overlay: checked and built
 # together; the stack starts in open mode and the scenario adds the overlay.
 compose_all() {
-  docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_FILE" -f "$RESTRICTED_FILE" "$@"
+  docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" -f "$RESTRICTED_FILE" "$@"
 }
 
 check_resources() {
@@ -146,7 +150,7 @@ export ORCH_BACKUP_RETENTION_DAYS=2
 export E2E_BASE_URL="http://127.0.0.1:$PORT"
 export E2E_PROJECT="$PROJECT" E2E_COMPOSE_FILE="$COMPOSE_FILE"
 node "$ROOT/scripts/e2e/recovery.mjs" source > "$BACKUP_TEMP/fixture.json"
-"$ROOT/scripts/backup.sh" -p "$PROJECT" --env-file /dev/null
+"$ROOT/scripts/backup.sh" -p "$PROJECT" --env-file "$ENV_FILE"
 
 # The scheduled container runs once on startup and prunes an expired archive.
 expired="$ORCH_BACKUP_DIR/backup-20000101T000000Z-expired0"
@@ -174,12 +178,12 @@ services:
 YAML
 restore_compose() {
   ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
-    docker compose -p "$RESTORE_PROJECT" --env-file /dev/null \
+    docker compose -p "$RESTORE_PROJECT" --env-file "$ENV_FILE" \
     -f "$COMPOSE_FILE" -f "$BACKUP_TEMP/restore.compose.yml" "$@"
 }
 ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
   "$ROOT/scripts/restore.sh" "$backup" \
-  -p "$RESTORE_PROJECT" --env-file /dev/null -f "$BACKUP_TEMP/restore.compose.yml"
+  -p "$RESTORE_PROJECT" --env-file "$ENV_FILE" -f "$BACKUP_TEMP/restore.compose.yml"
 restore_compose up -d --no-build --pull never
 check_resources audit "$RESTORE_PROJECT"
 E2E_BASE_URL="http://$(restore_compose port server 3000)" \
