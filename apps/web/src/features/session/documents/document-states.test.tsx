@@ -48,7 +48,8 @@ describe.each([
     const history = sessionEvents(worker);
     const seq = (history.at(-1)?.seq ?? 0) + 1;
     const web = base.repoUrl!.replace(/\.git$/, '');
-    const hrefs = ISSUES.map(({ ref }) => `${web}/${path(ref)}`);
+    // Issue 9 cannot be read: its chip keeps the repository and the neutral icon.
+    const hrefs = [...ISSUES.map(({ ref }) => `${web}/${path(ref)}`), `${web}/${path('9')}`];
     const reads: string[] = [];
     await renderApp({
       route: `/sessions/${base.id}`,
@@ -97,16 +98,20 @@ describe.each([
     });
     const repository = new URL(web).pathname.replace(/^\//, '');
     for (const [ref, name, icon, colour] of EXPECTED) {
-      const label = `${name} #${ref} ${repository}`;
+      // The title, as a pull request chip shows it, once the issue is read.
+      const title = ISSUES.find((issue) => issue.ref === ref)!.title;
+      const label = `${name} #${ref} ${title}`;
       const chip = await waitFor(() => named<HTMLAnchorElement>('main a', label));
       const glyph = chip.querySelector('svg[data-icon]');
       expect(glyph?.getAttribute('data-icon'), label).toBe(icon);
       expect(glyph?.getAttribute('class'), label).toContain(colour);
     }
-    expect([...reads].sort()).toEqual(['2', '3', '4']);
+    expect([...reads].sort()).toEqual(['2', '3', '4', '9']);
+    const unknown = named<HTMLAnchorElement>('main a', `Issue #9 ${repository}`);
+    expect(unknown?.querySelector('svg')?.getAttribute('class')).toContain('text-ink-3');
 
     // The tab and the header draw the same state, from the same read.
-    click(named<HTMLAnchorElement>('main a', `Completed issue #3 ${repository}`)!);
+    click(named<HTMLAnchorElement>('main a', 'Completed issue #3 Fixed it')!);
     const tab = await waitFor(() =>
       document.querySelector<HTMLAnchorElement>(
         'ul[aria-label="Open documents"] a svg[data-icon="issue-closed"]',

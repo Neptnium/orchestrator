@@ -248,10 +248,12 @@ function IssueChip({
   const repository = inRepository ? `${link.repository.owner}/${link.repository.name}` : host;
   const state = issue === undefined ? null : issueStateOf(issue);
   const look = state === null ? null : ISSUE_STATE_LOOK[state];
+  // Like a pull request chip: the title once read, the repository until then.
+  const name = issue?.title ?? repository;
   return (
     <RepositoryDocumentChip
       href={href}
-      label={`${look === null ? 'Issue' : `${look.label} issue`} ${key} ${repository}`}
+      label={`${look === null ? 'Issue' : `${look.label} issue`} ${key} ${name}`}
       previewLabel={`Issue ${key}`}
       externalLabel="Open issue"
       hostLabel={host}
@@ -280,7 +282,7 @@ function IssueChip({
         <Icon name={look.icon} size={13} className={cx('shrink-0', TONE_TEXT_CLASS[look.tone])} />
       )}
       <span className="num shrink-0">{key}</span>
-      <span className="clip">{repository}</span>
+      <span className="clip">{name}</span>
     </RepositoryDocumentChip>
   );
 }
