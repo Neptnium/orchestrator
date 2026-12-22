@@ -58,7 +58,12 @@ transaction when it has one: the import reads the rows, decides, then writes,
 and must not overwrite a value saved in between.
 
 A second table, `installation_settings_imports`, has one row per area whose
-values were taken from the environment for good (see below).
+values were taken from the environment for good (see below). Two of its rows
+are not areas of settings: `agents.credentials` and `sourceControl.githubApp`
+record that the agent credentials and the GitHub App of the environment were
+imported as agent accounts and as a source control connection
+([Upgrading](upgrade.md), "GitHub App and agent credentials of the
+environment").
 
 ## The import at start-up
 

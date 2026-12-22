@@ -2247,6 +2247,7 @@ provenance and require a fresh request.
 | `GET /api/organizations/:id/directory-status`  |                             | `DirectoryStatus`: SSO and SCIM set up, time of the last SCIM write             |
 | `GET /api/organizations/:id/policies`          |                             | `PolicySettings`, including inherited defaults and affected projects            |
 | `PUT /api/organizations/:id/policies`          | `OrganizationPolicy`        | Updated `PolicySettings`                                                        |
+| `PUT /api/organizations/:id/merge-rules`       | `MergeRules`                | Updated `PolicySettings`                                                        |
 
 `DELETE /api/organizations/:id/members/:userId` removes a member
 (`members.manage`; only an owner or an instance administrator removes an
@@ -2824,6 +2825,7 @@ The new routes:
 | `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`          |
 | `GET /api/organizations/:id/policies`                     | `organization`     | `organization.read`            |
 | `PUT /api/organizations/:id/policies`                     | `organization`     | `organization.policies.manage` |
+| `PUT /api/organizations/:id/merge-rules`                  | `organization`     | `organization.policies.manage` |
 | `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`            |
 | `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`               |
 | `GET /api/organizations/:id/members/:userId`              | `organization`     | `audit_log.read`               |
@@ -4527,8 +4529,16 @@ when the project was read.
 ### The environment's GitHub App
 
 The `ORCH_GITHUB_*` variables ([github.md](github.md), "Alternative:
-environment variables") keep working unchanged and combine with the
-connections:
+environment variables") are imported once, at start, as a stored connection
+with the same id (`ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID`) and
+`source: settings`: its private key and webhook secret are sealed like any
+connection's, a row of `installation_settings_imports`
+(`sourceControl.githubApp`) records it, and from then on the variables are
+ignored, the connection can be removed, and `POST /api/webhooks/github`
+verifies deliveries with the stored secret. The import needs
+`ORCH_ENVIRONMENT_KEY` and an `ORCH_GITHUB_API_URL` that is the API of
+`ORCH_GITHUB_HOST` as a stored connection addresses it. Until then, the
+variables keep working unchanged and combine with the connections:
 
 - **Listed:** when they configure an App (`ORCH_GIT_HOST=github`, or an App
   id or key set), it is listed as a connection:
@@ -5602,6 +5612,17 @@ sign-in volumes and existing default choices, including an unset default.
 Rolling back to the personal account schema requires personal owners and at
 most one active CLI account per owner and agent. Rollback removes account
 grants, saved selections and per-account turn usage.
+
+The agent credentials of the server's environment (`CLAUDE_CODE_OAUTH_TOKEN`,
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) are imported once, at start, as
+organization accounts with fixed ids, sealed and open to every member; a row
+of `installation_settings_imports` (`agents.credentials`) records it and the
+variables are ignored from then on. An imported account is what a session
+without an account uses, whatever the sandbox sharing switch says: the API key
+before the subscription token, after the member's own default. A user's
+summary keeps reporting it as `source: environment` with no default account.
+The import needs `ORCH_ENVIRONMENT_KEY` and an organization; until then the
+variables are served as before.
 
 Gemini CLI takes a pasted Google AI Studio key. OpenCode and Aider take
 Anthropic and OpenAI keys and support one default for each model provider.
