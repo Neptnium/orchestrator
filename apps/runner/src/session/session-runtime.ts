@@ -2333,6 +2333,7 @@ export class SessionRuntime {
       // An option the started agent does not take is dropped, with a notice
       // naming it, and the rest of the selection still applies: the model and
       // the effort of a new session, or of a model change, are not lost to it.
+      let refused = false;
       for (;;) {
         try {
           await agent.configure(effective);
@@ -2355,13 +2356,13 @@ export class SessionRuntime {
             },
           });
           effective = without;
+          refused = true;
         }
       }
       this.appliedSettings = effective;
-      // Publish what applies, unless a newer command changed the settings
-      // meanwhile: it stays, and the next turn applies it.
-      const dropped = !isDeepStrictEqual(effective.agentOptions, settings.agentOptions);
-      if (dropped && this.agent === agent && isDeepStrictEqual(this.settings, settings)) {
+      // Publish what applies after a refusal, unless a newer command changed
+      // the settings meanwhile: it stays, and the next turn applies it.
+      if (refused && this.agent === agent && isDeepStrictEqual(this.settings, settings)) {
         await this.revertSettings(effective);
         this.attemptedSettings = effective;
         if (this.modelReportsEnabled) await this.reportModels();
