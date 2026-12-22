@@ -5,7 +5,7 @@ import { Migrator } from 'kysely/migration';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type Db, createDatabase } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
-import * as migration from '../src/db/migrations/0999-merge-instance-policy.js';
+import * as migration from '../src/db/migrations/0938-merge-instance-policy.js';
 import { createTestDatabase, waitForSandboxStart } from './harness.js';
 import {
   createSession,
@@ -14,7 +14,7 @@ import {
   type SettingsTestServer,
 } from './settings-harness.js';
 
-const NAME = '0999-merge-instance-policy';
+const NAME = '0938-merge-instance-policy';
 const GIB = 1024 ** 3;
 
 describe('the migration', () => {

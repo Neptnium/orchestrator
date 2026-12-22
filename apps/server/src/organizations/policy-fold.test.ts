@@ -15,7 +15,7 @@ import {
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { type AppConfig, loadConfig } from '../config/config.js';
-import { foldInstancePolicy } from '../db/migrations/0999-merge-instance-policy.js';
+import { foldInstancePolicy } from '../db/migrations/0938-merge-instance-policy.js';
 import {
   type SandboxTierResolution,
   type SandboxTierSource,
