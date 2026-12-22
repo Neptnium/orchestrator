@@ -747,6 +747,37 @@ describe('CodexDriver (app-server, scripted)', () => {
     });
   });
 
+  it('runs a resumed thread at standard speed while fast mode is off', async () => {
+    const server = new FakeAppServer();
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    // The saved thread may keep the `priority` tier of its last turns.
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      conversation: { id: 'thr-1', directory: dataDir, saveId: () => Promise.resolve() },
+    });
+    const turn = {
+      turnId: 't-1',
+      text: 'test',
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      requestPermission: () => Promise.resolve({ decision: 'deny' as const, optionId: null }),
+    };
+    try {
+      await session.runTurn(turn);
+      await session.runTurn(turn);
+      const tiers = server.received
+        .filter(({ method }) => method === 'turn/start')
+        .map(({ params }) => (params as { serviceTier?: string }).serviceTier);
+      expect(tiers).toEqual(['default', undefined]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('sends browser instructions with thread/start when the tool is available', async () => {
     const server = new FakeAppServer();
     const browserInstructions = 'Run orch-browser --help for the live browser.';

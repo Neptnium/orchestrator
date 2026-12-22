@@ -236,6 +236,22 @@ describe('settings', () => {
     });
   });
 
+  it('takes the options from the snapshot up to its seq (cleared without an event)', () => {
+    const configured = makeEvent(2, 'session.configured', {
+      commandId: fixtureId(4, 1),
+      model: null,
+      effort: null,
+      approvalMode: 'auto',
+      agentOptions: { fastMode: true },
+    });
+    // After an accepted handoff the snapshot (seq 3) has none.
+    expect(foldSettings([configured], DEFAULT_SETTINGS, 3).agentOptions).toEqual({});
+    // A newer event still wins.
+    expect(foldSettings([configured], DEFAULT_SETTINGS, 1).agentOptions).toEqual({
+      fastMode: true,
+    });
+  });
+
   it('keeps only the options a newly chosen model takes', () => {
     const model = {
       id: 'opus',

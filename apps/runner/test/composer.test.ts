@@ -406,9 +406,19 @@ it('applies agent options from attach, changes them by patch and refuses those a
     commandId: randomUUID(),
     agentOptions: { ultracode: false, autoCompactWindow: null },
   };
+  // The refused change is undone and published: the driver still runs the
+  // settings it last applied (those of the attach), not the patch.
+  expect((await h.nth(sessionId, 'session.configured', 3)).payload).toMatchObject({
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true, autoCompactWindow: '1m' },
+  });
   h.server.sendCommand(reset);
-  const configured = await h.nth(sessionId, 'session.configured', 3);
-  expect(configured.payload).not.toHaveProperty('agentOptions');
+  const configured = await h.nth(sessionId, 'session.configured', 4);
+  expect(configured.payload).toMatchObject({
+    commandId: reset.commandId,
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true },
+  });
 });
 
 it('enforces the startup deadline while the driver applies attach settings', async () => {

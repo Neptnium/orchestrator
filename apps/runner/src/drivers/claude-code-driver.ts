@@ -636,6 +636,7 @@ class ClaudeCodeSession implements AgentSession {
       ultracode: this.toggleOption('ultracode')?.currentValue,
     };
     const targetModel = model ?? this.defaultModel;
+    const previousWindow = this.openWindow;
     this.configuring = true;
     try {
       if (agentOptions.autoCompactWindow !== this.openWindow) {
@@ -655,6 +656,8 @@ class ClaudeCodeSession implements AgentSession {
       // The effort picker is model-specific. A refusal after a successful
       // model switch must restore the previous pair before processing input.
       try {
+        // First the window: resuming rebuilds the query with its own choices.
+        if (this.openWindow !== previousWindow) await this.resumeWithWindow(previousWindow);
         if (previousModel !== undefined) await this.selectSetting('model', previousModel);
         for (const id of ['ultracode', 'fast'] as const) {
           const value = previousToggles[id];

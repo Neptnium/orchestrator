@@ -128,11 +128,12 @@ export function useSessionSettings(
   }
   const base = settingsOfSession(session);
   const baseOptions = JSON.stringify(base.agentOptions);
+  const baseSeq = session?.lastSeq ?? 0;
   const folded = useMemo(
-    () => foldSettings(events, base),
+    () => foldSettings(events, base, baseSeq),
     // `base` is rebuilt each render: depend on its fields.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [events, base.model, base.effort, base.approvalMode, baseOptions],
+    [events, base.model, base.effort, base.approvalMode, baseOptions, baseSeq],
   );
   const applied = useMemo(() => appliedConfigureCommands(events), [events]);
   const live = pending.filter((entry) => entry.commandId === null || !applied.has(entry.commandId));

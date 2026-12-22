@@ -585,6 +585,8 @@ class CodexSession implements AgentSession {
   private appliedSettings = this.settings;
   /** Whether a turn of this app-server already sent a service tier. */
   private serviceTierSent = false;
+  /** Whether the thread was resumed (it keeps the tier its last turns used). */
+  private threadResumed = false;
   private rejectLogin: ((error: Error) => void) | null = null;
   private readonly loginWaiters = new Map<
     string,
@@ -698,6 +700,7 @@ class CodexSession implements AgentSession {
     if (threadId !== undefined && threadId !== started.thread.id) {
       throw new Error('Codex resumed an unexpected thread');
     }
+    this.threadResumed = threadId !== undefined;
     this.threadId = started.thread.id;
     if (threadId === undefined) await this.ctx.conversation?.saveId(this.threadId);
     this.defaultModel = ModelIdSchema.safeParse(started.model).data ?? null;
@@ -774,7 +777,8 @@ class CodexSession implements AgentSession {
    * @remarks
    * Fast mode is the `priority` tier. Off is sent as `default` (standard
    * speed, overriding a model whose catalog default is `priority`) when fast
-   * mode was on before or the model is fast by default; otherwise nothing is
+   * mode was on before, the model is fast by default, or the thread was
+   * resumed and no tier was sent yet (it may keep `priority`); otherwise nothing is
    * sent, so Codex keeps its own choice. A tier applies to this turn and the
    * following ones.
    *
@@ -784,8 +788,10 @@ class CodexSession implements AgentSession {
   private serviceTierOverride(model: string | undefined): string | undefined {
     if (this.settings.agentOptions?.fastMode === true) return CODEX_FAST_SERVICE_TIER;
     const defaultTier = model === undefined ? null : this.models.get(model)?.defaultServiceTier;
+    // A resumed thread keeps the tier of its last turns, `priority` included.
     return this.appliedSettings.agentOptions?.fastMode === true ||
-      (defaultTier !== null && defaultTier !== undefined)
+      (defaultTier !== null && defaultTier !== undefined) ||
+      (this.threadResumed && !this.serviceTierSent)
       ? CODEX_DEFAULT_SERVICE_TIER
       : undefined;
   }

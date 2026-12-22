@@ -1225,6 +1225,33 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     },
   );
 
+  it('puts the previous window back when a later step of the same change fails', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      await expect(
+        session.configure?.({
+          model: null,
+          effort: 'xhigh',
+          agentOptions: { autoCompactWindow: '500k' },
+        }),
+      ).rejects.toThrow('thought_level');
+      // Resumed with 500k, then back with Claude Code's own window.
+      expect(agent.seen.resumed).toHaveLength(2);
+      expect(agent.seen.resumed[1]).toBeUndefined();
+      // The window is not changed again by a later selection without one.
+      await session.configure?.({ model: null, effort: null });
+      expect(agent.seen.resumed).toHaveLength(2);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('refuses to change the window while a background task runs', async () => {
     const agent = scriptedAgent({ modelSettings: true, resume: true });
     const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });

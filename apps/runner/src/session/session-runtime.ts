@@ -249,6 +249,11 @@ export class SessionRuntime {
   private approvalMode: ApprovalMode | undefined;
   private composerWrite: Promise<void> | null = null;
   private attemptedSettings: AgentSettings = { model: null, effort: null };
+  /**
+   * Settings the current driver instance last applied, null until it applied
+   * any. A refused change goes back to them (see `applySettings`).
+   */
+  private appliedSettings: AgentSettings | null = null;
   private modelReportsEnabled = false;
   private lastModelReport: AgentModelCatalog | null = null;
   /** Why no agent is running, reported when a prompt arrives anyway. */
@@ -2000,6 +2005,7 @@ export class SessionRuntime {
       });
       // A new driver instance has none of the previous one's selection.
       this.attemptedSettings = { model: null, effort: null };
+      this.appliedSettings = null;
       const active = await Promise.race([
         this.applySettings(agent, this.settings, null, startupSignal),
         interrupted,
@@ -2145,7 +2151,11 @@ export class SessionRuntime {
     signal: AbortSignal,
   ): Promise<boolean> {
     signal.throwIfAborted();
-    if (isDeepStrictEqual(settings, this.attemptedSettings)) return this.agent === agent;
+    if (isDeepStrictEqual(settings, this.attemptedSettings)) {
+      // A driver started on the defaults has applied them.
+      if (turnId === null) this.appliedSettings ??= settings;
+      return this.agent === agent;
+    }
     try {
       if (agent.configure === undefined) throw new Error('The driver cannot change settings');
       // Options the driver cannot apply at all (for example those of the
@@ -2169,9 +2179,10 @@ export class SessionRuntime {
         ),
       );
       const { agentOptions: _requested, ...selection } = settings;
-      await agent.configure(
-        Object.keys(agentOptions).length === 0 ? selection : { ...selection, agentOptions },
-      );
+      const effective =
+        Object.keys(agentOptions).length === 0 ? selection : { ...selection, agentOptions };
+      await agent.configure(effective);
+      this.appliedSettings = effective;
     } catch (error) {
       if (this.agent !== agent) return false;
       if (error instanceof FatalDriverError) throw error;
@@ -2185,11 +2196,45 @@ export class SessionRuntime {
           fatal: false,
         },
       });
+      // The driver kept its previous selection: record and publish it, so
+      // the session (and a later recovery) does not show the refused one.
+      if (this.agent === agent && this.appliedSettings !== null) {
+        await this.revertSettings(this.appliedSettings);
+        this.attemptedSettings = this.appliedSettings;
+        if (this.modelReportsEnabled) await this.reportModels();
+        return this.agent === agent;
+      }
     }
     if (this.agent !== agent) return false;
     this.attemptedSettings = settings;
     if (this.modelReportsEnabled) await this.reportModels();
     return this.agent === agent;
+  }
+
+  /**
+   * Puts back the settings the driver still runs with after it refused a
+   * change, and writes them as a `session.configured` (with an id of its
+   * own: no command asked for it), the whole configuration in effect.
+   *
+   * @param applied - Settings the driver last applied.
+   */
+  private async revertSettings(applied: AgentSettings): Promise<void> {
+    const { session } = this.store.state;
+    session.model = applied.model;
+    session.effort = applied.effort;
+    if (applied.agentOptions === undefined) delete session.agentOptions;
+    else session.agentOptions = applied.agentOptions;
+    await this.store.save().catch((error: unknown) => {
+      this.failStorage(error);
+    });
+    await this.emit({
+      type: 'session.configured',
+      payload: {
+        commandId: randomUUID(),
+        ...this.settings,
+        approvalMode: session.approvalMode ?? DEFAULT_APPROVAL_MODE,
+      },
+    });
   }
 
   /**

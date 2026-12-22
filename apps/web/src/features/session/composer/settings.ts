@@ -122,22 +122,37 @@ export function agentOptionsPatch(
  * which is only the starting point (and the answer for sessions whose
  * `session.created` predates the settings).
  *
+ * Agent options are taken from the snapshot up to `baseSeq`: the server
+ * also clears them without an event (an accepted handoff, an attach to a
+ * runner without agent options), so only newer events change them.
+ *
  * @param events - The session's events, in seq order.
  * @param base - The snapshot's settings.
+ * @param baseSeq - Last seq the snapshot covers (its `lastSeq`); 0: none.
  * @returns The settings in effect.
  */
-export function foldSettings(events: readonly SessionEvent[], base: AgentSettings): AgentSettings {
+export function foldSettings(
+  events: readonly SessionEvent[],
+  base: AgentSettings,
+  baseSeq = 0,
+): AgentSettings {
   let settings = base;
   for (const event of events) {
+    const newer = event.seq > baseSeq;
     if (event.type === 'session.created') {
       const { model, effort, approvalMode, agentOptions } = event.payload;
       settings = applySettingsChange(settings, { model, effort, approvalMode });
-      if (agentOptions !== undefined) {
+      if (agentOptions !== undefined && newer) {
         settings = { ...settings, agentOptions: normalizeAgentOptions(agentOptions) };
       }
     } else if (event.type === 'session.configured') {
       const { model, effort, approvalMode, agentOptions } = event.payload;
-      settings = { model, effort, approvalMode, agentOptions: normalizeAgentOptions(agentOptions) };
+      settings = {
+        model,
+        effort,
+        approvalMode,
+        agentOptions: newer ? normalizeAgentOptions(agentOptions) : settings.agentOptions,
+      };
     }
   }
   return settings;
