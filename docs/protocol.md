@@ -1448,9 +1448,11 @@ and access").
 Every answer under `/api`, errors included, carries `x-orch-build`
 (`WEB_BUILD_HEADER`): the build id of the web app the server serves, read at
 startup from the `build-id` file (`WEB_BUILD_ID_FILE`) the web build writes
-next to its `index.html`. The id is new at every build and is only a time and
-random bytes (`WEB_BUILD_ID_PATTERN`); a server without a built web app sends
-no header. The web app compares it with the id it was built with
+next to its `index.html`. The id is the start of the SHA-256 of the built
+files (`WEB_BUILD_ID_PATTERN`): the same sources give the same id on every
+server of a release, and any change to the built app changes it. A server
+without a built web app, or with a missing or unreadable `build-id`, sends no
+header and starts as usual. The web app compares it with the id it was built with
 (`__ORCH_BUILD_ID__`): once an answer differs, it shows "A new version is
 available." with a Reload button, and a response it cannot parse is reported
 as "This page needs a reload after the update." It never reloads by itself,
