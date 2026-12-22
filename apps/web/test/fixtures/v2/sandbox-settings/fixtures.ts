@@ -6,7 +6,12 @@ import {
 } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
 import { error, json } from '../responses.ts';
-import { sandboxSettings, sandboxSettingsDefaults, sandboxSettingsReadOnly } from './data.ts';
+import {
+  sandboxSettings,
+  sandboxSettingsDefaults,
+  sandboxSettingsReadOnly,
+  sandboxSettingsWithPolicy,
+} from './data.ts';
 
 declare module '../contracts.ts' {
   interface MockApiOptions {
@@ -22,6 +27,11 @@ export default {
       name: 'sandbox settings, read only',
       schema: SandboxSettingsViewSchema,
       value: sandboxSettingsReadOnly,
+    },
+    {
+      name: 'sandbox settings, with policy refinements',
+      schema: SandboxSettingsViewSchema,
+      value: sandboxSettingsWithPolicy,
     },
     {
       name: 'sandbox settings, defaults',
@@ -48,12 +58,29 @@ export default {
             : options.sandboxSettings;
         const update = SandboxSettingsUpdateSchema.safeParse(request.body);
         if (!update.success) return error(400, 'Bad Request', update.error.message);
+        // As the server does: settings saved, the disk cap kept in the policy,
+        // and the policy's refinement of each control saved cleared.
+        const { diskBytes, ...settings } = update.data;
+        const saved = (key: string) => key in settings;
         return json(200, {
           ...current,
-          values: { ...current.values, ...update.data },
+          values: { ...current.values, ...settings },
           origins: {
             ...current.origins,
-            ...Object.fromEntries(Object.keys(update.data).map((key) => [key, 'user'])),
+            ...Object.fromEntries(Object.keys(settings).map((key) => [key, 'user'])),
+          },
+          policy: {
+            requireHardenedSandbox: saved('sandboxes.isolation')
+              ? false
+              : current.policy.requireHardenedSandbox,
+            allowedImageRegistries: saved('sandboxes.imageRegistries')
+              ? null
+              : current.policy.allowedImageRegistries,
+            allowDockerfileBuilds: saved('sandboxes.dockerfileBuilds')
+              ? null
+              : current.policy.allowDockerfileBuilds,
+            pidsLimit: saved('sandboxes.pidsLimit') ? null : current.policy.pidsLimit,
+            diskBytes: diskBytes === undefined ? current.policy.diskBytes : diskBytes,
           },
         });
       },

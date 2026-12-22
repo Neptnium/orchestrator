@@ -5,6 +5,8 @@ import {
   type InstallationSettings,
   type Me,
   type OrganizationPolicy,
+  type SandboxPolicyRefinements,
+  StoredOrganizationPolicySchema,
   SANDBOX_RESOURCE_TIERS,
   SANDBOX_SETTING_KEYS,
   type SandboxComputeTier,
@@ -22,6 +24,7 @@ import { apiError } from '../common/api-error.js';
 import type { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
 import type { Db, DbOrTx, Tx } from '../db/database.js';
+import { supportsCap } from '../organizations/policy-checks.js';
 import type { SandboxProvider } from '../sandbox/sandbox-provider.js';
 import {
   lockInstallationSettings,
@@ -217,12 +220,15 @@ function pick(values: InstallationSettings): SandboxSettingValues {
 
 function view(
   effective: EffectiveSandboxSettings,
+  policy: SandboxPolicyRefinements,
+  config: AppConfig,
   provider: string,
   canManage: boolean,
 ): SandboxSettingsView {
   const variables = Object.fromEntries(
     SANDBOX_SETTING_KEYS.map((key) => [key, INSTALLATION_SETTINGS[key].legacyVariable]),
   ) as Record<SandboxSettingKey, string>;
+  const capped = supportsCap(config, 'diskBytes');
   return {
     values: pick(effective.values),
     origins: effective.origins,
@@ -230,7 +236,64 @@ function view(
     ceiling: sandboxSettingsFrom(effective.values).resourceMax,
     provider,
     canManage,
+    policy,
+    disk: {
+      capped,
+      volumeBytes: capped ? config.sandbox.kubernetes.volumeMiB * 1024 ** 2 : null,
+    },
   };
+}
+
+/**
+ * Reads what the workspace policy adds on top of the server's sandbox
+ * settings: the fields of the former Policies page that Settings ›
+ * Sandboxes now edits from one control each.
+ * @param db - Database or transaction for the read.
+ * @returns The refinements; none when no organization exists yet.
+ */
+export async function readPolicyRefinements(db: DbOrTx): Promise<SandboxPolicyRefinements> {
+  // One organization per installation (organizations_singleton).
+  const row = await db
+    .selectFrom('organizations')
+    .select('policy')
+    .orderBy('is_default', 'desc')
+    .executeTakeFirst();
+  const policy = row === undefined ? {} : StoredOrganizationPolicySchema.parse(row.policy);
+  return {
+    requireHardenedSandbox: policy.requireHardenedSandbox === true,
+    allowedImageRegistries: policy.allowedImageRegistries ?? null,
+    allowDockerfileBuilds: policy.allowDockerfileBuilds ?? null,
+    pidsLimit: policy.sandboxResources?.pidsLimit ?? null,
+    diskBytes: policy.sandboxResources?.diskBytes ?? null,
+  };
+}
+
+/**
+ * Gives the policy once a save of Settings › Sandboxes made its controls the
+ * one place of their values: the refinement of each control saved is
+ * removed (the value saved is the value in effect), and the disk cap is set
+ * or removed.
+ * @param stored - The policy as stored.
+ * @param update - The settings saved.
+ * @returns The policy to store.
+ */
+export function withOneHome(
+  stored: OrganizationPolicy,
+  update: SandboxSettingsUpdate,
+): OrganizationPolicy {
+  const next: OrganizationPolicy = { ...stored };
+  if ('sandboxes.isolation' in update) delete next.requireHardenedSandbox;
+  if ('sandboxes.imageRegistries' in update) delete next.allowedImageRegistries;
+  if ('sandboxes.dockerfileBuilds' in update) delete next.allowDockerfileBuilds;
+  const resources = { ...next.sandboxResources };
+  if ('sandboxes.pidsLimit' in update) delete resources.pidsLimit;
+  if (update.diskBytes !== undefined) {
+    if (update.diskBytes === null) delete resources.diskBytes;
+    else resources.diskBytes = update.diskBytes;
+  }
+  if (Object.keys(resources).length === 0) delete next.sandboxResources;
+  else next.sandboxResources = resources;
+  return next;
 }
 
 /**
@@ -247,7 +310,13 @@ export async function sandboxSettingsView(
   provider: string,
   canManage: boolean,
 ): Promise<SandboxSettingsView> {
-  return view(await readEffective(db, config), provider, canManage);
+  return view(
+    await readEffective(db, config),
+    await readPolicyRefinements(db),
+    config,
+    provider,
+    canManage,
+  );
 }
 
 /**

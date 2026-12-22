@@ -18,6 +18,7 @@ import { json } from '../../../test/fixtures/v2/responses';
 import {
   sandboxSettings,
   sandboxSettingsReadOnly,
+  sandboxSettingsWithPolicy,
 } from '../../../test/fixtures/v2/sandbox-settings/data';
 
 const page = SANDBOX_SETTINGS_PAGE_PATH;
@@ -235,4 +236,68 @@ it('shows the saved settings in the fields it did not edit', async () => {
   expect(field<HTMLTextAreaElement>('Registries projects may pull their image from')!.value).toBe(
     'ghcr.io',
   );
+});
+
+it('checks the order of the tiers before saving, as the server does', async () => {
+  await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) => {
+      if (request.pathname === SANDBOX_SETTINGS_ROUTE) return json(200, fourCpus);
+      if (request.pathname === policyPath) return json(200, emptyPolicy);
+      return undefined;
+    },
+  });
+  await waitFor(() => sizeInputs().length === 6);
+  // Starting CPU 3, automatic maximum 2: refused under the field, not saved.
+  typeInto(sizeInputs()[0]!, '3');
+  typeInto(sizeInputs()[2]!, '2');
+  expect(hasText('Must be at least the starting size (3 vCPU).')).toBe(true);
+  expect(button('Save size').disabled).toBe(true);
+  // The approval maximum is checked against the nearest typed tier below it.
+  typeInto(sizeInputs()[2]!, '');
+  typeInto(sizeInputs()[4]!, '2');
+  expect(hasText('Must be at least the starting size (3 vCPU).')).toBe(true);
+  typeInto(sizeInputs()[4]!, '4');
+  expect(button('Save size').disabled).toBe(false);
+});
+
+it('shows each control with the value in effect, the policy included, and saves one place', async () => {
+  const app = await renderApp({
+    route: page,
+    mock: { ...instanceAdmin, sandboxSettings: sandboxSettingsWithPolicy },
+  });
+  const registries = await waitFor(() =>
+    field<HTMLTextAreaElement>('Registries projects may pull their image from'),
+  );
+  // In effect: the server's list narrowed by the policy's, Dockerfile builds
+  // forbidden by the policy, hardened required by it, the lower process cap.
+  expect(registries.value).toBe('ghcr.io');
+  expect(
+    document
+      .querySelector('form[aria-label="Project images"] [role=switch]')
+      ?.getAttribute('aria-checked'),
+  ).toBe('false');
+  expect(
+    document.querySelector<HTMLSelectElement>('form[aria-label="Isolation"] select')?.value,
+  ).toBe('hardened');
+  expect(field<HTMLInputElement>('Disk of one sandbox (GiB)')!.value).toBe('20');
+  expect(
+    hasText('Set by the workspace policy (Policies page): saving here makes this the one setting.'),
+  ).toBe(true);
+
+  // One place: the value saved is the server's; the server clears the policy's.
+  typeInto(registries, 'ghcr.io\nregistry.example.com');
+  click(button('Save project images'));
+  await waitFor(() => named('[role=status]', 'Project images saved.') !== null);
+  typeInto(field<HTMLInputElement>('Disk of one sandbox (GiB)')!, '');
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  const saves = app.requests.filter(
+    ({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE,
+  );
+  expect(saves.map(({ body }) => body)).toEqual([
+    { 'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'] },
+    { diskBytes: null },
+  ]);
 });

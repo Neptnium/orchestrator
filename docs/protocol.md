@@ -8617,8 +8617,14 @@ size tiers of the organization's policy. Schemas:
   `instance`), body `SandboxSettingsUpdate` (the settings to change, others
   kept): saves the changed values with the origin `user`, records one
   `settings.update` audit event naming them, and answers the
-  `SandboxSettingsView`. A largest sandbox below the starting size answers
-  400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
+  `SandboxSettingsView`. Isolation, project images and the process cap have
+  one place: saving `sandboxes.isolation`, `sandboxes.imageRegistries`,
+  `sandboxes.dockerfileBuilds` or `sandboxes.pidsLimit` also removes the
+  policy's refinement of it, and `diskBytes` (null removes it) sets the
+  policy's disk cap, through the policy's own save (audited as
+  `organization.policy_update`), after the settings: a failure there leaves
+  the policy's value on top, tighter. A largest sandbox below the starting
+  size answers 400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
   answers 400 `sandbox_isolation_unsupported`: Docker's prerequisite check
   (seccomp) fails, or on Kubernetes `ORCH_KUBERNETES_POD_PIDS_LIMIT` is unset
   or above the processes of one sandbox (checked when isolation or processes
@@ -8629,6 +8635,13 @@ size tiers of the organization's policy. Schemas:
   Until the import has marked the `sandboxes` area, a setting that has no
   row saved in the app or imported keeps the environment's value (origin
   `environment`), never the default.
+  `policy` gives what the workspace policy adds on top
+  (`requireHardenedSandbox`, `allowedImageRegistries`,
+  `allowDockerfileBuilds`, and the caps `pidsLimit` and `diskBytes` of
+  `sandboxResources`), and `disk` whether the provider enforces a disk cap
+  (`capped`, Kubernetes with volume quotas) and the volume that bounds it.
+  The page shows the value in effect of each control
+  (`effectiveSandboxControls`: the rule provisioning enforces).
 - `PUT /api/organizations/:id/policies/sandbox-size`
   (`organization.policies.manage`, resolver `organization`), body
   `SandboxSizeUpdate` (`default`, `autoApproveMax`, `approvalMax`; a tier

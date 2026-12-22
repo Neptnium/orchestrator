@@ -15,6 +15,8 @@ import {
   type SandboxProfile,
   type SandboxSettingsUpdate,
   type SandboxSettingsView,
+  type OrganizationPolicy,
+  StoredOrganizationPolicySchema,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { type AuditOrigin, insertAuditEvent, userActor } from '../audit/audit-record.js';
@@ -34,6 +36,7 @@ import {
   readSandboxSettings,
   requireIsolationPrerequisites,
   sandboxSettingsView,
+  withOneHome,
   writeSandboxSettings,
 } from './sandbox-settings.js';
 import { SandboxesService } from './sandboxes.service.js';
@@ -205,12 +208,12 @@ export class AdminSandboxesService {
    *   (see `writeSandboxSettings` and `requireIsolationPrerequisites`).
    */
   async saveSettings(
-    user: Pick<Me, 'id' | 'email'>,
+    user: Me,
     update: SandboxSettingsUpdate,
     origin: AuditOrigin,
   ): Promise<SandboxSettingsView> {
     await requireIsolationPrerequisites(update, this.provider);
-    return this.db.transaction().execute(async (tx) => {
+    await this.db.transaction().execute(async (tx) => {
       const changed = await writeSandboxSettings(tx, this.config, user, update);
       if (changed.length > 0) {
         await insertAuditEvent(tx, {
@@ -222,8 +225,51 @@ export class AdminSandboxesService {
           metadata: { settings: changed },
         });
       }
-      return sandboxSettingsView(tx, this.config, this.provider.name, true);
     });
+    // Then the policy: what a control saved is the value in effect. After the
+    // settings, so that a failure here leaves the policy's refinement on top
+    // of the saved value: tighter, never looser.
+    await this.foldPolicy(user, update, origin);
+    return sandboxSettingsView(this.db, this.config, this.provider.name, true);
+  }
+
+  /**
+   * Removes the policy's refinements of the controls a save of Settings ›
+   * Sandboxes made their one place, and sets the disk cap, through the
+   * policy's own save (its locks and checks), audited as a policy update.
+   * Nothing is written when the policy already holds the result.
+   * @param user - The instance administrator saving.
+   * @param update - The settings saved.
+   * @param origin - Where the request came from, for the audit log.
+   */
+  private async foldPolicy(
+    user: Me,
+    update: SandboxSettingsUpdate,
+    origin: AuditOrigin,
+  ): Promise<void> {
+    const row = await this.db
+      .selectFrom('organizations')
+      .select(['id', 'policy'])
+      .orderBy('is_default', 'desc')
+      .executeTakeFirst();
+    if (row === undefined) return;
+    const stored = StoredOrganizationPolicySchema.parse(row.policy);
+    const next = withOneHome(stored, update);
+    const fields = (Object.keys({ ...stored, ...next }) as (keyof OrganizationPolicy)[]).filter(
+      (field) => JSON.stringify(stored[field]) !== JSON.stringify(next[field]),
+    );
+    if (fields.length === 0) return;
+    await this.audit.audited(
+      {
+        action: 'organization.policy_update',
+        actor: userActor(user),
+        target: { kind: 'organization', id: row.id },
+        organizationId: row.id,
+        origin,
+        metadata: { policyFields: fields },
+      },
+      () => this.policies.replace(user, null, (current) => withOneHome(current, update)),
+    );
   }
 
   /**

@@ -12,6 +12,8 @@ import {
   type SandboxSizeUpdate,
   SandboxIdleMinutesSchema,
   SandboxRegistrySchema,
+  effectiveSandboxControls,
+  GIB,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -43,6 +45,7 @@ import {
   shownAmount,
   inheritedTiers,
   shownSize,
+  tierOrderError,
   type SizeResource,
   type TierDraft,
   toFieldText,
@@ -270,6 +273,10 @@ function SizeForm({
   const above = values.some(
     ({ resource, value }) => checkCeiling(resource, value, view.ceiling)?.kind === 'above',
   );
+  // The order the server checks before saving, shown under the field.
+  const outOfOrder = values.some(
+    ({ tier, resource }) => tierOrderError(draft, tier, resource) !== null,
+  );
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (values.some(({ value }) => value === null)) {
@@ -309,6 +316,7 @@ function SizeForm({
                     resource={resource}
                     text={text[tier][resource]}
                     inherited={inherited?.[tier][resource]}
+                    orderError={tierOrderError(draft, tier, resource)}
                     view={view}
                     canManage={view.canManage}
                     onRaiseLimit={focusCeiling}
@@ -339,7 +347,12 @@ function SizeForm({
       </SettingsGroup>
       {canEdit ? (
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" variant="primary" touchTarget disabled={above || save.isPending}>
+          <Button
+            type="submit"
+            variant="primary"
+            touchTarget
+            disabled={above || outOfOrder || save.isPending}
+          >
             {save.isPending ? 'Saving…' : 'Save size'}
           </Button>
           <Feedback feedback={feedback} />
@@ -358,6 +371,7 @@ function TierField({
   resource,
   text,
   inherited,
+  orderError,
   view,
   canManage,
   onRaiseLimit,
@@ -367,6 +381,7 @@ function TierField({
   resource: SizeResource;
   text: string;
   inherited: number | undefined;
+  orderError: string | null;
   view: SandboxSettingsView;
   canManage: boolean;
   onRaiseLimit: () => void;
@@ -405,7 +420,7 @@ function TierField({
             ? 'Enter a positive number.'
             : check?.kind === 'above'
               ? check.message
-              : undefined
+              : (orderError ?? undefined)
         }
         hint={check?.kind === 'at' ? check.message : undefined}
         onChange={(event) => {
@@ -430,8 +445,16 @@ function TierField({
 /** Draft text of the server's settings, by key. */
 type ServerDraft = Partial<Record<SandboxSettingKey, string>>;
 
+/**
+ * The field of the disk cap of one sandbox: a value of the workspace policy,
+ * edited on the Server limits card like a setting.
+ */
+const DISK = 'policy.diskBytes' as SandboxSettingKey;
+
 function draftOf(view: SandboxSettingsView): ServerDraft {
   const { values } = view;
+  // The four single-home controls show the value in effect.
+  const effective = effectiveSandboxControls(values, view.policy);
   const max = values['sandboxes.resourceMax'];
   return {
     'sandboxes.defaultCpus': toFieldText('cpus', values['sandboxes.defaultCpus']),
@@ -439,12 +462,13 @@ function draftOf(view: SandboxSettingsView): ServerDraft {
       'memoryBytes',
       values['sandboxes.defaultMemoryBytes'],
     ),
-    'sandboxes.pidsLimit': String(values['sandboxes.pidsLimit']),
+    'sandboxes.pidsLimit': String(effective.pidsLimit.value),
     'sandboxes.maxRunning': String(values['sandboxes.maxRunning']),
     'sandboxes.idleStopMinutes': String(values['sandboxes.idleStopMinutes']),
-    'sandboxes.isolation': values['sandboxes.isolation'],
-    'sandboxes.imageRegistries': values['sandboxes.imageRegistries'].join('\n'),
-    'sandboxes.dockerfileBuilds': String(values['sandboxes.dockerfileBuilds']),
+    'sandboxes.isolation': effective.isolation.value,
+    'sandboxes.imageRegistries': effective.imageRegistries.value.join('\n'),
+    'sandboxes.dockerfileBuilds': String(effective.dockerfileBuilds.value),
+    [DISK]: view.policy.diskBytes === null ? '' : String(view.policy.diskBytes / GIB),
     // The two halves of the largest sandbox are edited as two fields.
     ...({
       'ceiling.cpus': toFieldText('cpus', max?.cpus),
@@ -564,9 +588,14 @@ interface ServerFields {
   dockerfileBuilds: () => ReactNode;
   ceiling: () => ReactNode;
   startingSize: () => ReactNode;
+  /** The disk cap of one sandbox (a value of the workspace policy). */
+  disk: () => ReactNode;
 }
 
 function ServerLimitsCard({ view }: { view: SandboxSettingsView }) {
+  // The disk cap only binds where the provider enforces it; elsewhere it is
+  // shown when the policy holds one, so that it can be removed.
+  const disk = view.disk.capped || view.policy.diskBytes !== null;
   return (
     <ServerCard
       title="Server limits"
@@ -580,6 +609,7 @@ function ServerLimitsCard({ view }: { view: SandboxSettingsView }) {
           {field.startingSize()}
           {view.provider !== 'kubernetes' &&
             field.number('sandboxes.pidsLimit', 'Processes in one sandbox', '1')}
+          {disk && field.disk()}
         </>
       )}
     />
@@ -639,12 +669,21 @@ function ServerCard({
     }));
     setEdited((current) => new Set([...current, setting]));
   };
+  const controls = effectiveSandboxControls(view.values, view.policy);
+  const decidedByPolicy: Partial<Record<SandboxSettingKey, boolean>> = {
+    'sandboxes.isolation': controls.isolation.source === 'policy',
+    'sandboxes.imageRegistries': controls.imageRegistries.source === 'policy',
+    'sandboxes.dockerfileBuilds': controls.dockerfileBuilds.source === 'policy',
+    'sandboxes.pidsLimit': controls.pidsLimit.source === 'policy',
+  };
   const origin = (key: SandboxSettingKey): string =>
-    originText(view.origins[key], view.variables[key]);
+    decidedByPolicy[key] === true
+      ? 'Set by the workspace policy (Policies page): saving here makes this the one setting.'
+      : originText(view.origins[key], view.variables[key]);
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const changed = all.filter((key) => edited.has(key));
-    if (changed.length === 0) {
+    if (changed.length === 0 && !edited.has(DISK)) {
       setFeedback({ error: false, message: 'Nothing to save.' });
       return;
     }
@@ -652,6 +691,15 @@ function ServerCard({
     if (typeof update === 'string') {
       setFeedback({ error: true, message: update });
       return;
+    }
+    if (edited.has(DISK)) {
+      const text = (draft[DISK] ?? '').trim();
+      const gib = Number(text);
+      if (text !== '' && (!Number.isFinite(gib) || gib <= 0)) {
+        setFeedback({ error: true, message: 'Enter the disk cap in GiB, or leave it empty.' });
+        return;
+      }
+      update.diskBytes = text === '' ? null : Math.round(gib * GIB);
     }
     setFeedback(null);
     save.mutate(update);
@@ -772,6 +820,32 @@ function ServerCard({
           {origin('sandboxes.resourceMax')}
         </p>
       </div>
+    ),
+    disk: () => (
+      <TextField
+        key={DISK}
+        className="py-2.5 mobile:[&_input]:h-10"
+        type="number"
+        inputMode="decimal"
+        label="Disk of one sandbox (GiB)"
+        step="any"
+        min={0}
+        placeholder={
+          view.disk.volumeBytes === null
+            ? 'No cap'
+            : toFieldText('memoryBytes', view.disk.volumeBytes)
+        }
+        readOnly={readOnly}
+        value={value(DISK) ?? ''}
+        hint={
+          view.disk.capped
+            ? `Empty: the volume of a sandbox${view.disk.volumeBytes === null ? '' : ` (${shownAmount('memoryBytes', view.disk.volumeBytes)})`}.`
+            : 'This provider cannot enforce a disk cap, and sessions are refused while one is set: empty it.'
+        }
+        onChange={(event) => {
+          set(DISK, event.target.value);
+        }}
+      />
     ),
     startingSize: () => (
       <div className="flex flex-col gap-1 py-2.5">

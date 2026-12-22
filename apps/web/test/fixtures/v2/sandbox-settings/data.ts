@@ -48,6 +48,14 @@ export const sandboxSettings: SandboxSettingsView = SandboxSettingsViewSchema.pa
   ceiling: resourceCeiling,
   provider: 'docker',
   canManage: true,
+  policy: {
+    requireHardenedSandbox: false,
+    allowedImageRegistries: null,
+    allowDockerfileBuilds: null,
+    pidsLimit: null,
+    diskBytes: null,
+  },
+  disk: { capped: false, volumeBytes: null },
 });
 
 /** The same settings for an organization administrator: read only. */
@@ -71,4 +79,24 @@ export const sandboxSettingsDefaults: SandboxSettingsView = SandboxSettingsViewS
   },
   origins: origins({}),
   ceiling: { cpus: 2, memoryBytes: 2 * GIB },
+});
+
+/**
+ * The workspace policy refines every single-home control: it requires
+ * hardened sandboxes, narrows the registries, forbids Dockerfile builds and
+ * caps processes and disk, on Kubernetes with volume quotas. The page shows
+ * the values in effect, each marked as set by the policy.
+ */
+export const sandboxSettingsWithPolicy: SandboxSettingsView = SandboxSettingsViewSchema.parse({
+  ...sandboxSettings,
+  values: { ...sandboxSettings.values, 'sandboxes.dockerfileBuilds': true },
+  provider: 'kubernetes',
+  policy: {
+    requireHardenedSandbox: true,
+    allowedImageRegistries: ['ghcr.io'],
+    allowDockerfileBuilds: false,
+    pidsLimit: 256,
+    diskBytes: 20 * GIB,
+  },
+  disk: { capped: true, volumeBytes: 50 * GIB },
 });

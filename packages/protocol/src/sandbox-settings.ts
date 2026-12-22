@@ -66,6 +66,27 @@ export const SandboxSettingOriginSchema = z.union([
 /** One of the origins of {@link SandboxSettingOriginSchema}. */
 export type SandboxSettingOrigin = z.infer<typeof SandboxSettingOriginSchema>;
 
+/**
+ * What the workspace policy adds on top of the server's sandbox settings,
+ * for the controls of Settings › Sandboxes that show the value in effect:
+ * null (or false) where the policy sets nothing.
+ */
+export const SandboxPolicyRefinementsSchema = z.object({
+  /** The policy requires hardened sandboxes, whatever the server's isolation. */
+  requireHardenedSandbox: z.boolean(),
+  /** The registries the policy narrows project images to. */
+  allowedImageRegistries: z.array(z.string()).nullable(),
+  /** False when the policy forbids Dockerfile builds. */
+  allowDockerfileBuilds: z.boolean().nullable(),
+  /** The policy's cap on the processes of one sandbox. */
+  pidsLimit: z.int().positive().nullable(),
+  /** The policy's cap on the disk of one sandbox, in bytes. */
+  diskBytes: z.int().positive().nullable(),
+});
+
+/** The workspace policy's refinements, see {@link SandboxPolicyRefinementsSchema}. */
+export type SandboxPolicyRefinements = z.infer<typeof SandboxPolicyRefinementsSchema>;
+
 /** Response of `GET` and `PUT` {@link SANDBOX_SETTINGS_ROUTE}. */
 export const SandboxSettingsViewSchema = z.object({
   /** Each setting's value. */
@@ -83,6 +104,13 @@ export const SandboxSettingsViewSchema = z.object({
   provider: z.string().min(1).max(100),
   /** Whether the caller may save (an instance administrator). */
   canManage: z.boolean(),
+  /** What the workspace policy adds on top (the policy's old Policies page fields). */
+  policy: SandboxPolicyRefinementsSchema,
+  /**
+   * Whether the provider enforces a disk cap per sandbox (Kubernetes with
+   * volume quotas), and the volume size that bounds it, in bytes.
+   */
+  disk: z.object({ capped: z.boolean(), volumeBytes: z.int().positive().nullable() }),
 });
 
 /** The sandbox settings as the page reads them, see {@link SandboxSettingsViewSchema}. */
@@ -92,8 +120,18 @@ export type SandboxSettingsView = z.infer<typeof SandboxSettingsViewSchema>;
  * Body of `PUT` {@link SANDBOX_SETTINGS_ROUTE}: the settings to change. A
  * missing key keeps its value. The server also refuses a largest sandbox
  * below the starting size.
+ *
+ * @remarks
+ * Isolation, project images and the process cap have one control each on
+ * the page: saving `sandboxes.isolation`, `sandboxes.imageRegistries`,
+ * `sandboxes.dockerfileBuilds` or `sandboxes.pidsLimit` also clears the
+ * policy's refinement of it, so the value saved is the value in effect.
+ * `diskBytes` is the disk cap of one sandbox, kept in the policy (null
+ * removes it).
  */
-export const SandboxSettingsUpdateSchema = SandboxSettingValuesSchema.partial();
+export const SandboxSettingsUpdateSchema = SandboxSettingValuesSchema.partial().extend({
+  diskBytes: z.int().positive().nullable().optional(),
+});
 
 /** A change of sandbox settings, see {@link SandboxSettingsUpdateSchema}. */
 export type SandboxSettingsUpdate = z.infer<typeof SandboxSettingsUpdateSchema>;
@@ -121,3 +159,60 @@ export const SandboxSizeUpdateSchema = z.strictObject({
 
 /** The size tiers being saved, see {@link SandboxSizeUpdateSchema}. */
 export type SandboxSizeUpdate = z.infer<typeof SandboxSizeUpdateSchema>;
+
+/** Where the value in effect of a control comes from. */
+export type SandboxControlSource = 'server' | 'policy';
+
+/** The value in effect of each single-home control of Settings › Sandboxes. */
+export interface EffectiveSandboxControls {
+  /** Isolation of new sandboxes, and whether the policy is what makes it hardened. */
+  isolation: { value: SandboxSettingValues['sandboxes.isolation']; source: SandboxControlSource };
+  /** Registries project images may come from: the server's, narrowed by the policy's. */
+  imageRegistries: { value: string[]; source: SandboxControlSource };
+  /** Whether projects may build their image from a Dockerfile. */
+  dockerfileBuilds: { value: boolean; source: SandboxControlSource };
+  /** Processes one sandbox may run: the lower of the server's and the policy's. */
+  pidsLimit: { value: number; source: SandboxControlSource };
+}
+
+/**
+ * Gives what a sandbox gets from each single-home control: the rule the
+ * server enforces (`sandboxProfileFor`, `sandboxImageRefusal` with
+ * `imagePolicyViolations`, `sandboxResourcesFor`), so the page shows the
+ * value in effect and where it comes from.
+ * @param values - The server's sandbox settings.
+ * @param policy - What the workspace policy adds on top.
+ * @returns The values in effect.
+ */
+export function effectiveSandboxControls(
+  values: Pick<
+    SandboxSettingValues,
+    | 'sandboxes.isolation'
+    | 'sandboxes.imageRegistries'
+    | 'sandboxes.dockerfileBuilds'
+    | 'sandboxes.pidsLimit'
+  >,
+  policy: SandboxPolicyRefinements,
+): EffectiveSandboxControls {
+  const server = values['sandboxes.imageRegistries'];
+  const narrowed = policy.allowedImageRegistries;
+  const pids = values['sandboxes.pidsLimit'];
+  return {
+    isolation:
+      values['sandboxes.isolation'] === 'hardened' || !policy.requireHardenedSandbox
+        ? { value: values['sandboxes.isolation'], source: 'server' }
+        : { value: 'hardened', source: 'policy' },
+    imageRegistries:
+      narrowed === null || server.every((registry) => narrowed.includes(registry))
+        ? { value: server, source: 'server' }
+        : { value: server.filter((registry) => narrowed.includes(registry)), source: 'policy' },
+    dockerfileBuilds:
+      values['sandboxes.dockerfileBuilds'] && policy.allowDockerfileBuilds === false
+        ? { value: false, source: 'policy' }
+        : { value: values['sandboxes.dockerfileBuilds'], source: 'server' },
+    pidsLimit:
+      policy.pidsLimit !== null && policy.pidsLimit < pids
+        ? { value: policy.pidsLimit, source: 'policy' }
+        : { value: pids, source: 'server' },
+  };
+}

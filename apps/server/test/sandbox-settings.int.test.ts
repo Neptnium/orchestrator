@@ -5,11 +5,21 @@ import {
   sandboxSizePolicyPath,
   SandboxSettingsViewSchema,
   type SandboxSettingsView,
+  effectiveSandboxControls,
+  type OrganizationPolicy,
+  type ProjectSandboxImage,
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { JsonLogger } from '../src/common/logger.js';
 import { createDatabase } from '../src/db/database.js';
+import { OrganizationPoliciesService } from '../src/organizations/organization-policies.service.js';
+import {
+  imagePolicyViolations,
+  sandboxProfileFor,
+  sandboxResourcesFor,
+} from '../src/organizations/policy-checks.js';
+import { sandboxImageRefusal } from '../src/sandbox/sandbox-registry.service.js';
 import {
   readSandboxSettings,
   readSandboxSettingsAtStart,
@@ -265,4 +275,105 @@ it('uses the environment, never the default, while the import has not marked the
   expect(view.origins['sandboxes.maxRunning']).toBe('environment');
   expect(view.values['sandboxes.idleStopMinutes']).toBe(45);
   expect(view.origins['sandboxes.resourceMax']).toBe('user');
+});
+
+it('keeps what a sandbox gets when each control saves its value in effect (seeded matrix)', async () => {
+  const policies = test.server.app.get(OrganizationPoliciesService);
+  const policyPath = `/api/organizations/${organizationId}/policies`;
+  const registries = ['ghcr.io', 'registry.example.test', 'other.test'];
+  // What provisioning and project saves enforce, through their own functions.
+  const enforced = async () => {
+    const layers = await policies.layers(test.db, organizationId);
+    const settings = await readSandboxSettings(test.db, test.config);
+    const allowed = (image: ProjectSandboxImage) =>
+      sandboxImageRefusal(settings, image) === null &&
+      imagePolicyViolations(layers, image).length === 0;
+    return {
+      profile: sandboxProfileFor(layers, settings.profile),
+      registries: registries.map((registry) =>
+        allowed({ kind: 'image', reference: `${registry}/app:1` }),
+      ),
+      dockerfile: allowed({ kind: 'dockerfile', path: 'Dockerfile' }),
+      resources: sandboxResourcesFor(layers, undefined, test.config, settings),
+    };
+  };
+  const servers = [
+    {
+      'sandboxes.isolation': 'standard',
+      'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.test'],
+      'sandboxes.dockerfileBuilds': true,
+      'sandboxes.pidsLimit': 512,
+    },
+    {
+      'sandboxes.isolation': 'hardened',
+      'sandboxes.imageRegistries': ['ghcr.io'],
+      'sandboxes.dockerfileBuilds': false,
+      'sandboxes.pidsLimit': 1024,
+    },
+  ] as const;
+  const refinements: OrganizationPolicy[] = [
+    {},
+    {
+      requireHardenedSandbox: true,
+      allowedImageRegistries: ['ghcr.io', 'other.test'],
+      allowDockerfileBuilds: false,
+      sandboxResources: { pidsLimit: 256, diskBytes: 10 * GIB },
+    },
+  ];
+  for (const server of servers) {
+    for (const policy of refinements) {
+      const label = JSON.stringify({ server, policy });
+      await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, server);
+      await test.api.json('PUT', policyPath, policy);
+      const before = await enforced();
+
+      // The page shows what is enforced.
+      const view = await read();
+      const effective = effectiveSandboxControls(view.values, view.policy);
+      expect(effective.isolation.value, label).toBe(before.profile);
+      expect(
+        registries.map((registry) => effective.imageRegistries.value.includes(registry)),
+        label,
+      ).toEqual(before.registries);
+      expect(effective.dockerfileBuilds.value, label).toBe(before.dockerfile);
+      expect(effective.pidsLimit.value, label).toBe(before.resources.pidsLimit);
+
+      // Saving each control with that value makes it the one place, and
+      // changes nothing a sandbox gets.
+      const saved = SandboxSettingsViewSchema.parse(
+        await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+          'sandboxes.isolation': effective.isolation.value,
+          'sandboxes.imageRegistries': effective.imageRegistries.value,
+          'sandboxes.dockerfileBuilds': effective.dockerfileBuilds.value,
+          'sandboxes.pidsLimit': effective.pidsLimit.value,
+          diskBytes: view.policy.diskBytes,
+        }),
+      );
+      expect(await enforced(), label).toEqual(before);
+      expect(saved.policy, label).toEqual({
+        requireHardenedSandbox: false,
+        allowedImageRegistries: null,
+        allowDockerfileBuilds: null,
+        pidsLimit: null,
+        diskBytes: view.policy.diskBytes,
+      });
+    }
+  }
+  // The policy changes were audited as such.
+  const audits = await test.db
+    .selectFrom('audit_events')
+    .select('metadata')
+    .where('action', '=', 'organization.policy_update')
+    .where('actor_kind', '=', 'user')
+    .orderBy('occurred_at', 'desc')
+    .execute();
+  expect(
+    audits.map(({ metadata }) => [...(metadata as { policyFields: string[] }).policyFields].sort()),
+  ).toContainEqual([
+    'allowDockerfileBuilds',
+    'allowedImageRegistries',
+    'requireHardenedSandbox',
+    'sandboxResources',
+  ]);
+  await test.api.json('PUT', policyPath, {});
 });
