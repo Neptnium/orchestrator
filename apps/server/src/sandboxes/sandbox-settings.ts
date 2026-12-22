@@ -22,6 +22,7 @@ import { apiError } from '../common/api-error.js';
 import type { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
 import type { Db, DbOrTx } from '../db/database.js';
+import type { SandboxProvider } from '../sandbox/sandbox-provider.js';
 import {
   lockInstallationSettings,
   readImportedAreas,
@@ -256,6 +257,38 @@ export function sandboxSettingsRefusals(values: SandboxSettingValues): string[] 
 }
 
 /**
+ * Lists why the sandbox provider could not run the isolation of a set of
+ * sandbox settings: hardened Kubernetes pods need the kubelet's podPidsLimit
+ * (`ORCH_KUBERNETES_POD_PIDS_LIMIT`) at most the processes of one sandbox,
+ * the rule the configuration applied to `ORCH_SANDBOX_PROFILE` and the
+ * provider applies to every hardened pod. Docker's prerequisites are the
+ * engine's, checked by the provider itself.
+ * @param values - The settings after the change.
+ * @param config - The configuration: the provider and the kubelet's limit.
+ * @returns One message per refusal.
+ */
+export function isolationRefusals(
+  values: Pick<SandboxSettingValues, 'sandboxes.isolation' | 'sandboxes.pidsLimit'>,
+  config: Pick<AppConfig, 'sandbox'>,
+): string[] {
+  if (config.sandbox.provider !== 'kubernetes' || values['sandboxes.isolation'] !== 'hardened') {
+    return [];
+  }
+  const pod = config.sandbox.kubernetes.podPidsLimit;
+  const pids = values['sandboxes.pidsLimit'];
+  if (pod === undefined) {
+    return [
+      'Hardened sandboxes on Kubernetes need ORCH_KUBERNETES_POD_PIDS_LIMIT, the podPidsLimit of the kubelet on sandbox nodes.',
+    ];
+  }
+  return pod > pids
+    ? [
+        `Hardened sandboxes on Kubernetes need the processes in one sandbox (${String(pids)}) to be at least the kubelet podPidsLimit (${String(pod)}).`,
+      ]
+    : [];
+}
+
+/**
  * Saves sandbox settings from Settings › Sandboxes and records one
  * `settings.update` audit event naming the changed settings, in the same
  * transaction. Values equal to the current ones are not written.
@@ -268,9 +301,11 @@ export function sandboxSettingsRefusals(values: SandboxSettingValues): string[] 
  * @param user - The administrator saving.
  * @param update - The settings to change.
  * @param origin - Where the request came from, for the audit log.
- * @param provider - The sandbox provider's name, for the answer.
+ * @param provider - The sandbox provider: its name for the answer, and its
+ *   prerequisite check before hardened isolation is saved.
  * @returns The settings after the change.
- * @throws HttpException 400 `sandbox_settings_invalid` when the largest sandbox would be below the starting size.
+ * @throws HttpException 400 `sandbox_settings_invalid` when the largest sandbox would be below the starting size;
+ *   400 `sandbox_isolation_unsupported` when the provider cannot run hardened sandboxes.
  */
 export async function saveSandboxSettings(
   db: Db,
@@ -278,8 +313,20 @@ export async function saveSandboxSettings(
   user: Pick<Me, 'id' | 'email'>,
   update: SandboxSettingsUpdate,
   origin: AuditOrigin,
-  provider: string,
+  provider: Pick<SandboxProvider, 'name' | 'checkPrerequisites'>,
 ): Promise<SandboxSettingsView> {
+  // The check the server runs at start-up (Docker: seccomp), before the
+  // transaction: it asks the engine, and no lock is held while it does.
+  if (update['sandboxes.isolation'] === 'hardened') {
+    try {
+      await provider.checkPrerequisites?.('hardened');
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw apiError(400, `Hardened isolation is not available: ${reason}`, {
+        code: 'sandbox_isolation_unsupported',
+      });
+    }
+  }
   return db.transaction().execute(async (tx) => {
     await lockInstallationSettings(tx);
     const current = pick((await readEffective(tx, config)).values);
@@ -287,6 +334,14 @@ export async function saveSandboxSettings(
     const refusals = sandboxSettingsRefusals(next);
     if (refusals.length > 0) {
       throw apiError(400, refusals.join(' '), { code: 'sandbox_settings_invalid' });
+    }
+    // Only a change of isolation or processes is checked: a save of another
+    // card must not fail on what the environment changed meanwhile.
+    if ('sandboxes.isolation' in update || 'sandboxes.pidsLimit' in update) {
+      const unsupported = isolationRefusals(next, config);
+      if (unsupported.length > 0) {
+        throw apiError(400, unsupported.join(' '), { code: 'sandbox_isolation_unsupported' });
+      }
     }
     const changed = SANDBOX_SETTING_KEYS.filter(
       (key) => key in update && !sameSettingValue(current[key], next[key]),
@@ -304,7 +359,7 @@ export async function saveSandboxSettings(
         metadata: { settings: changed },
       });
     }
-    return view(await readEffective(tx, config), provider, true);
+    return view(await readEffective(tx, config), provider.name, true);
   });
 }
 

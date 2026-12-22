@@ -78,8 +78,9 @@ export class AdminSandboxesController {
    * @param body - `SandboxSettingsUpdate`.
    * @param request - For the audit origin.
    * @returns `SandboxSettingsView` after the change.
-   * @throws HttpException 400 for an invalid body, or `sandbox_settings_invalid`
-   *   when the largest sandbox would be below the starting size.
+   * @throws HttpException 400 for an invalid body, `sandbox_settings_invalid`
+   *   when the largest sandbox would be below the starting size, or
+   *   `sandbox_isolation_unsupported` when the provider cannot run hardened sandboxes.
    */
   @Put('api/settings/sandboxes')
   saveSettings(
@@ -93,7 +94,7 @@ export class AdminSandboxesController {
       user,
       parseInput(SandboxSettingsUpdateSchema, body),
       this.audit.origin(request),
-      this.provider.name,
+      this.provider,
     );
   }
 

@@ -8596,7 +8596,11 @@ size tiers of the organization's policy. Schemas:
   kept): saves the changed values with the origin `user`, records one
   `settings.update` audit event naming them, and answers the
   `SandboxSettingsView`. A largest sandbox below the starting size answers
-  400 `sandbox_settings_invalid`. Every server reads the store at each use,
+  400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
+  answers 400 `sandbox_isolation_unsupported`: Docker's prerequisite check
+  (seccomp) fails, or on Kubernetes `ORCH_KUBERNETES_POD_PIDS_LIMIT` is unset
+  or above the processes of one sandbox (checked when isolation or processes
+  change). Every server reads the store at each use,
   so a value applies without a restart; the job workers' concurrency
   (provisioning and stops) follows it at the next start.
   Until the import has marked the `sandboxes` area, a setting that has no

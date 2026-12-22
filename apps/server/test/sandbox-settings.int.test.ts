@@ -144,6 +144,29 @@ it('refuses a largest sandbox below the starting size, and keeps the saved value
   expect((await read()).values['sandboxes.defaultCpus']).toBe(2);
 });
 
+it('refuses hardened isolation the sandbox provider cannot run, before saving it', async () => {
+  // As Docker without seccomp: the provider's own start-up check fails.
+  Object.assign(test.provider, {
+    checkPrerequisites: (profile: string) =>
+      profile === 'hardened'
+        ? Promise.reject(new Error('hardened sandboxes require Docker seccomp support'))
+        : Promise.resolve(),
+  });
+  const response = await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, {
+    'sandboxes.isolation': 'hardened',
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({
+    code: 'sandbox_isolation_unsupported',
+    message:
+      'Hardened isolation is not available: hardened sandboxes require Docker seccomp support',
+  });
+  expect((await read()).values['sandboxes.isolation']).toBe('standard');
+  // Standard still saves: the check is for hardened only.
+  await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.isolation': 'standard' });
+  Object.assign(test.provider, { checkPrerequisites: undefined });
+});
+
 it('applies a lower limit of sandboxes running at once to the next session', async () => {
   await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.maxRunning': 1 });
   const project = await createProject(test.api);
