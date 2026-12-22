@@ -84,6 +84,7 @@ import { EnvironmentService } from './environment/environment.service.js';
 import { RunnerEnvironmentController } from './environment/runner-environment.controller.js';
 import { EgressController } from './egress/egress.controller.js';
 import { EgressService } from './egress/egress.service.js';
+import { NetworkSettingsController } from './egress/network-settings.controller.js';
 import { EventLogService } from './events/event-log.service.js';
 import { GitCredentialsService } from './git-credentials/git-credentials.service.js';
 import { RunnerGitController } from './git-credentials/runner-git.controller.js';
@@ -346,6 +347,7 @@ export class AppModule {
         IssueDetailController,
         GitHubAppController,
         EgressController,
+        NetworkSettingsController,
         SsoLoginController,
         SamlLoginController,
         SamlSettingsController,

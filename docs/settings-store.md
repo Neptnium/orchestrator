@@ -121,4 +121,4 @@ Both steps 1 and 2 belong in one change: before it, the readers and the
 store agree because the store mirrors the environment; after it, the store
 decides. The registry and the other areas' files are not edited.
 
-No area has moved yet: every `servedFromStore` is `false`.
+Areas move one at a time; each area file says whether it is served from the store.

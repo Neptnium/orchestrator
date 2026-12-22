@@ -4,7 +4,16 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EGRESS_DECISION_PATH, type EgressDecision, egressAllowed, type Me } from '@app/protocol';
+import {
+  ADMIN_SANDBOXES_PATH,
+  type AdminSandboxList,
+  EGRESS_DECISION_PATH,
+  type EgressDecision,
+  egressAllowed,
+  type Me,
+  NETWORK_SETTINGS_PATH,
+  NetworkSettingsSchema,
+} from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -258,7 +267,135 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
         .deleteFrom('installation_settings')
         .where('key', '=', 'network.allowedHosts')
         .execute();
-      if (rows.length > 0) await db().insertInto('installation_settings').values(rows).execute();
+      if (rows.length > 0) {
+        await db()
+          .insertInto('installation_settings')
+          .values(rows.map((row) => ({ ...row, value: JSON.stringify(row.value) })))
+          .execute();
+      }
+      if (marks.length > 0) {
+        await db().insertInto('installation_settings_imports').values(marks).execute();
+      }
+    }
+  });
+  it('are read and saved by instance administrators on Settings › Network', async () => {
+    const before = NetworkSettingsSchema.parse(await test.api.json('GET', NETWORK_SETTINGS_PATH));
+    expect(before).toMatchObject({
+      egressMode: 'restricted',
+      allowedHosts: { builtIn: false, rules: ['allowed.example', '*.cdn.example:8443'] },
+      legacyVariable: 'ORCH_EGRESS_ALLOWLIST',
+    });
+    expect(['imported', 'user']).toContain(before.source);
+    expect(before.builtInHosts).toContain('registry.npmjs.org');
+    expect((await test.other.request('GET', NETWORK_SETTINGS_PATH)).status).toBe(403);
+    expect(
+      (
+        await test.other.request('PUT', NETWORK_SETTINGS_PATH, {
+          allowedHosts: { builtIn: true, rules: [] },
+        })
+      ).status,
+    ).toBe(403);
+    // Refused: a rule that is no rule, and an unknown field.
+    for (const body of [
+      { allowedHosts: { builtIn: true, rules: ['https://x.example'] } },
+      { allowedHosts: { builtIn: true, rules: [] }, egressMode: 'open' },
+    ]) {
+      expect((await test.api.request('PUT', NETWORK_SETTINGS_PATH, body)).status).toBe(400);
+    }
+
+    const project = await createProject(test.api);
+    const { session, address } = await restrictedSession({ projectId: project.id });
+    await attach(test, session);
+    try {
+      const saved = NetworkSettingsSchema.parse(
+        await test.api.json('PUT', NETWORK_SETTINGS_PATH, {
+          allowedHosts: {
+            builtIn: true,
+            rules: ['Route.Example.', 'route.example', '[2001:db8::1]:8443', '*.svc.example'],
+          },
+        }),
+      );
+      expect(saved).toMatchObject({
+        source: 'user',
+        allowedHosts: {
+          builtIn: true,
+          rules: ['route.example', '[2001:db8::1]:8443', '*.svc.example'],
+        },
+      });
+      expect(saved.updatedAt).not.toBeNull();
+      expect((await decide(address, 'route.example')).allow).toBe(true);
+      expect((await decide(address, 'a.svc.example')).allow).toBe(true);
+      expect((await decide(address, 'registry.npmjs.org')).allow).toBe(true);
+      expect((await decide(address, 'allowed.example')).allow).toBe(false);
+      // The live sandbox list counts the same rules: the built-in list, the
+      // three saved, and the repository host.
+      const listed = await test.api.json<AdminSandboxList>(
+        'GET',
+        `${ADMIN_SANDBOXES_PATH}?state=all`,
+      );
+      expect(listed.rows.find((row) => row.sandboxId === session.sandboxId)?.egress).toEqual({
+        mode: 'restricted',
+        allowlistSize: saved.builtInHosts.length + 3 + 1,
+      });
+
+      const event = await db()
+        .selectFrom('audit_events')
+        .select(['outcome', 'metadata', 'target_kind'])
+        .where('action', '=', 'settings.update')
+        .orderBy('occurred_at', 'desc')
+        .executeTakeFirstOrThrow();
+      // The setting's name, never its value.
+      expect(event).toEqual({
+        outcome: 'success',
+        metadata: { settings: ['network.allowedHosts'] },
+        target_kind: 'instance',
+      });
+    } finally {
+      await test.api.json('PUT', NETWORK_SETTINGS_PATH, {
+        allowedHosts: { builtIn: false, rules: ['allowed.example', '*.cdn.example:8443'] },
+      });
+    }
+    expect((await decide(address, 'allowed.example')).allow).toBe(true);
+  });
+
+  it('show the environment as the source while it still decides', async () => {
+    const rows = await db()
+      .selectFrom('installation_settings')
+      .selectAll()
+      .where('key', '=', 'network.allowedHosts')
+      .execute();
+    const marks = await db()
+      .selectFrom('installation_settings_imports')
+      .selectAll()
+      .where('area', '=', 'network')
+      .execute();
+    try {
+      await db()
+        .deleteFrom('installation_settings_imports')
+        .where('area', '=', 'network')
+        .execute();
+      await db()
+        .deleteFrom('installation_settings')
+        .where('key', '=', 'network.allowedHosts')
+        .execute();
+      expect(
+        NetworkSettingsSchema.parse(await test.api.json('GET', NETWORK_SETTINGS_PATH)),
+      ).toMatchObject({
+        source: 'environment',
+        updatedAt: null,
+        allowedHosts: { builtIn: false, rules: ['allowed.example', '*.cdn.example:8443'] },
+      });
+    } finally {
+      await db()
+        .deleteFrom('installation_settings')
+        .where('key', '=', 'network.allowedHosts')
+        .execute();
+      if (rows.length > 0) {
+        await db()
+          .insertInto('installation_settings')
+          .values(rows.map((row) => ({ ...row, value: JSON.stringify(row.value) })))
+          .execute();
+      }
       if (marks.length > 0) {
         await db().insertInto('installation_settings_imports').values(marks).execute();
       }

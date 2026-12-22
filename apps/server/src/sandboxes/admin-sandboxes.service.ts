@@ -20,6 +20,7 @@ import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { readInstallationEgressRulesOnce } from '../egress/installation-egress-rules.js';
 import type { ProjectRow } from '../db/schema.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { allowedProjectHosts, sandboxProfileFor } from '../organizations/policy-checks.js';
@@ -418,7 +419,7 @@ export class AdminSandboxesService {
           ? []
           : projectSettingsOf({ settings: row.project_settings }).egress.allowedHosts;
       allowlistSize =
-        this.config.egress.allowlist.length +
+        (await readInstallationEgressRulesOnce(layersCache, this.db, this.config)).length +
         allowedProjectHosts(policy, hosts).length +
         (repository === null ? 0 : 1);
     }

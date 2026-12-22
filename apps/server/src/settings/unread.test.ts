@@ -33,6 +33,9 @@ describe('the settings store', () => {
   it('is only filled at start-up and typed in the schema: no reader yet', () => {
     expect(importsOfSettings()).toEqual([
       'db/schema.ts -> ../settings/installation-settings-store.js',
+      'egress/installation-egress-rules.ts -> ../settings/installation-settings-store.js',
+      'egress/network-settings.controller.ts -> ../settings/areas/network.js',
+      'egress/network-settings.controller.ts -> ../settings/installation-settings-store.js',
       'server.ts -> ./settings/environment-import.js',
     ]);
   });

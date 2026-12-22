@@ -9,7 +9,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../config/config.js';
 import { parseEgressAllowlist } from '../../egress/egress-allowlist.js';
-import { INSTALLATION_SETTINGS_AREAS, areasServedFromStore, environmentSettings } from './index.js';
+import { INSTALLATION_SETTINGS_AREAS, environmentSettings } from './index.js';
 
 const BASE = { ORCH_DATABASE_URL: 'postgres://unused', NODE_ENV: 'production' };
 
@@ -187,9 +187,5 @@ describe('areas', () => {
       }),
     );
     expect(keys.sort()).toEqual([...INSTALLATION_SETTING_KEYS].sort());
-  });
-
-  it('are all still read from the configuration: nothing reads the store yet', () => {
-    expect(areasServedFromStore()).toEqual(new Set());
   });
 });

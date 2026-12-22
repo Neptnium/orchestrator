@@ -79,3 +79,33 @@ export async function readInstallationEgressRules(
   if (!storeDecidesAllowedHosts(snapshot, importedAreas)) return [...config.egress.allowlist];
   return allowedHostRules(snapshot.values[ALLOWED_HOSTS_KEY]);
 }
+
+/** One read per scope object, see {@link readInstallationEgressRulesOnce}. */
+const readsByScope = new WeakMap<object, Promise<EgressRule[]>>();
+
+/**
+ * {@link readInstallationEgressRules}, read once for a scope: a caller that
+ * needs the rules for many rows of one answer (the live sandbox list)
+ * passes an object that lives as long as that answer.
+ *
+ * @remarks
+ * The read is shared, not cached across answers: once the scope object is
+ * gone, so is the read.
+ *
+ * @param scope - An object owned by one answer.
+ * @param db - Database or transaction for the read.
+ * @param config - The configuration, for the environment's allowlist.
+ * @returns The rules every restricted sandbox may reach.
+ */
+export function readInstallationEgressRulesOnce(
+  scope: object,
+  db: DbOrTx,
+  config: Pick<AppConfig, 'egress'>,
+): Promise<EgressRule[]> {
+  let read = readsByScope.get(scope);
+  if (read === undefined) {
+    read = readInstallationEgressRules(db, config);
+    readsByScope.set(scope, read);
+  }
+  return read;
+}
