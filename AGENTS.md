@@ -63,7 +63,8 @@ Run the stack: see README.md, "Quick start".
 - The server never execs into containers. The runner dials out.
 - Pin exact dependency versions. Check library APIs against the installed
   version (`node_modules/<pkg>`), not from memory.
-- Never commit secrets. `.env*` files are ignored, except `.env.example`.
+- Never commit secrets. `.env*` files are ignored, except `.env.example` and
+  `.env.secrets.example`, which hold placeholders only.
   `scripts/check-staged-secrets.sh` runs as a pre-commit hook
   (`pnpm hooks:install`).
 - Docker resources created by tests must carry the `orch.managed` label and be

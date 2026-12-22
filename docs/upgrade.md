@@ -65,19 +65,18 @@ start. Plan enough capacity to finish the rollout on the new version.
 
 ## Settings copied from the environment
 
-Sandbox sizes, limits, retention periods and similar behaviour are moving
-from the server's environment to settings stored in Postgres, one area at a
-time (see [Installation settings](settings-store.md)). Nothing changes for an
-operator at this step: the server still runs with the values of its
-environment.
+Sandbox sizes, limits, retention periods and similar behaviour moved from
+the server's environment to settings stored in Postgres, one area at a time
+(see [Installation settings](settings-store.md)). Keep your `.env` as it is:
+the variables are listed under [Environment cleanup](#environment-cleanup).
 
-At each start the server copies the variables that differ from their default
-to the table `installation_settings`, and keeps the copy in step with the
-environment. Keep your `.env` as it is. When a later version starts reading
-an area from the table, it imports these values once, logs a warning that
-names the variables it took and the settings page that now holds them, and
-records an audit event. From then on those variables are ignored and can be
-removed.
+While an area is still read from the environment, each start copies its
+variables that differ from their default to the table
+`installation_settings`, and keeps the copy in step with the environment.
+When the server starts reading an area from the table, it imports these
+values once, logs a warning that names the variables it took and the
+settings page that now holds them, and records an audit event. From then on
+those variables are ignored and can be removed.
 
 If the copy fails, the server logs
 `settings could not be imported from the environment` and starts anyway; the
@@ -102,6 +101,176 @@ hold another value`, naming `ORCH_EGRESS_ALLOWLIST` and
 `restricted.yml`. A server first started in open mode imports the built-in
 list, so turning on restricted egress later with an allowlist in the
 environment needs that list set in the app too.
+
+## Environment cleanup
+
+The server's environment now holds only what belongs to hosting: addresses,
+ports, the database, storage, Docker or Kubernetes, TLS, images and keys
+([Environment reference](install.md#environment-reference)).
+`deploy/compose/.env.example` lists those variables alone, and
+`deploy/compose/.env.secrets.example` is a new starting point for the secrets
+file. The other variables became a value built into the product, or a
+setting changed in the app.
+
+**Keep your env files as they are.** Nothing has to be done before or during
+the upgrade: an env file the previous release started with starts this one.
+
+- **Compose** still passes these variables, with the default its file
+  always gave each one. The first start of this release therefore reads
+  what the previous one read, an empty line of `.env` still means that
+  default, and the entries keep taking precedence over the same names in
+  the secrets file, as before. A default is never imported and logs
+  nothing. Only `.env.example` got shorter.
+- **A variable that became a setting** is imported once
+  ([above](#settings-copied-from-the-environment)): the start-up log names
+  it and the page that now holds it. After that it is ignored; if it still
+  says something else than the setting, each start logs
+  `environment variables ignored`, with the variable and its page.
+- **A variable whose value is now built in** still applies if you had
+  changed it, in this release and the next one. Each start then logs
+  `environment variables deprecated`, with the names. The release after
+  that ignores the variable.
+- **A value that is not valid** is never applied, and in most cases no
+  longer stops the server. For a setting that was not imported yet, the
+  start logs an error, `environment variables refused`, with the variable,
+  the page where the setting is saved and what applies instead. That is
+  always the setting's default, where it is at least as strict as anything
+  the value could have asked: for the allowed hosts, the built-in list alone
+  when the value named it (`default`) or asked for everything (`*`); for
+  the registries and Dockerfile builds, none; for the largest sandbox, the
+  starting size. Nothing is stored for it. For a constant, or a setting
+  imported at an earlier start, the start logs the warning
+  `environment variables not valid`: the built-in value or the saved setting
+  applies.
+- **Five kinds of values still stop the server**, as they did before, while
+  their setting was not imported yet. They decide where data goes, who may
+  sign in or how sandboxes are isolated, and their default could be more
+  open than what you asked:
+  - `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`
+    that are not an address: the vendor's own address would receive what
+    you meant for your gateway;
+  - `ORCH_MODEL_GATEWAY_ONLY` that is not `true` or `false`;
+  - `ORCH_SANDBOX_PROFILE` that is not `standard` or `hardened`;
+  - `ORCH_SESSION_TTL_HOURS` that is not a whole number of hours: the
+    default could keep people signed in longer;
+  - an `ORCH_EGRESS_ALLOWLIST` with a rule that is not one, when the list
+    replaced the built-in list (it has neither the word `default` nor a bare
+    `*`): the built-in list could open hosts you had closed.
+
+  One of the first four set to nothing (a Secret key that is present but
+  not filled in) counts as a value that is not valid, as it did before.
+  Compose and the chart never pass one empty when you set nothing.
+  The error names the variable, the values it accepts and the page. The
+  server stops before it imports anything, so correct the value or remove
+  it, and start again. An installation that runs today holds none of these
+  values, and after the import the variable is ignored whatever it says.
+
+Once a start logs none of these messages for a variable, remove it from
+`.env`. The new `.env.example` shows what remains.
+
+| Variable                                   | Now      | Value, or where it is set                                                                    |
+| ------------------------------------------ | -------- | -------------------------------------------------------------------------------------------- |
+| `ORCH_MAX_USER_STREAMS`                    | Built in | 100 live streams per person                                                                  |
+| `ORCH_MAX_TOKEN_STREAMS`                   | Built in | 32 live streams per API token                                                                |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`              | Built in | 32 MiB per reassembled runner event                                                          |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`           | Built in | 64 MiB of reassembly for all runners                                                         |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`          | Built in | 256 MiB of buffered events per session                                                       |
+| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`     | Built in | 16 MiB of waiting frames per runner                                                          |
+| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`    | Built in | 1024 waiting frames per runner                                                               |
+| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`          | Built in | 128 MiB of waiting frames for all runners                                                    |
+| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`         | Built in | 16384 waiting frames for all runners                                                         |
+| `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` | Built in | 20 live browser frames a second per stream                                                   |
+| `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND`  | Built in | 8 MiB of live browser frames a second per stream                                             |
+| `ORCH_RUNNER_CLOCK_SKEW_SECONDS`           | Built in | 300 seconds ahead for a runner clock                                                         |
+| `ORCH_USAGE_ACCOUNTS_PER_DRIVER`           | Built in | 10 usage readings per person and agent                                                       |
+| `ORCH_PUSH_SUBSCRIPTIONS_PER_USER`         | Built in | 10 browsers registered for push per person                                                   |
+| `ORCH_SESSION_HISTORY_PAGE_MAX_BYTES`      | Built in | 4 MiB per page of session history                                                            |
+| `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`    | Built in | 86400 seconds of idle life for a gateway token                                               |
+| `ORCH_GITHUB_POLL_INTERVAL_SECONDS`        | Built in | 60 seconds between refreshes of a pull request without a webhook                             |
+| `ORCH_STOP_TIMEOUT_SECONDS`                | Built in | 10 seconds before a stopping container is killed                                             |
+| `ORCH_MONITOR_INTERVAL_MS`                 | Built in | 2000 ms between two readings of the sandbox states                                           |
+| `ORCH_MAX_SESSIONS_PER_SANDBOX`            | Built in | 4 sessions sharing one sandbox                                                               |
+| `ORCH_SANDBOX_ORPHAN_STOP_MINUTES`         | Built in | 30 minutes before a Docker runner without a server suspends its sandbox; never on Kubernetes |
+| `ORCH_AGENT_STARTUP_TIMEOUT_MS`            | Built in | 30000 ms for an agent to start                                                               |
+| `ORCH_AGENT_CANCEL_GRACE_MS`               | Built in | 15000 ms for a cancelled turn to finish                                                      |
+| `ORCH_AGENT_DETACH_GRACE_MS`               | Built in | 2000 ms for a turn to finish when detaching                                                  |
+| `ORCH_AGENT_STOP_GRACE_MS`                 | Built in | 3000 ms between SIGTERM and SIGKILL of an agent                                              |
+| `ORCH_REPO_HEAD_LOOKUP`                    | Built in | On: a new project's default branch is read from its repository                               |
+| `ORCH_TOOL_OUTPUT_INLINE_BYTES`            | Built in | 16384 bytes of tool output kept inline                                                       |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`               | Built in | 100 MiB per stored file                                                                      |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`           | Built in | 200 attachments not sent yet per person                                                      |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`           | Built in | 1 GiB of attachments not sent yet per person                                                 |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`     | Built in | 10000 attachments kept per person                                                            |
+| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`   | Built in | 6 hours of life for an attachment never sent                                                 |
+| `ORCH_SANDBOX_CPUS`                        | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_MEMORY_MB`                   | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_RESOURCE_MAX`                | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_PIDS_LIMIT`                  | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_MAX_SANDBOXES`                       | Setting  | Settings › Sandboxes › Running at once                                                       |
+| `ORCH_SANDBOX_IDLE_STOP_MINUTES`           | Setting  | Settings › Sandboxes › Stop when idle                                                        |
+| `ORCH_SANDBOX_PROFILE`                     | Setting  | Settings › Sandboxes › Isolation                                                             |
+| `ORCH_SANDBOX_ALLOWED_REGISTRIES`          | Setting  | Settings › Sandboxes › Project images                                                        |
+| `ORCH_SANDBOX_DOCKERFILE_BUILDS`           | Setting  | Settings › Sandboxes › Project images                                                        |
+| `ORCH_SESSION_TTL_HOURS`                   | Setting  | Settings › Sign-in › Stay signed in for                                                      |
+| `ORCH_EGRESS_ALLOWLIST`                    | Setting  | Settings › Network › Allowed hosts                                                           |
+| `ORCH_SESSION_HISTORY_MAX_BYTES`           | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_BLOB_MAX_SESSION_BYTES`              | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_BLOB_MAX_STORE_BYTES`                | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`     | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`     | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_AUDIT_RETENTION_DAYS`                | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_MODEL_USAGE_RETENTION_DAYS`          | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_MODEL_GATEWAY_ONLY`                  | Setting  | Settings › Agents and models › Model access                                                  |
+| `ORCH_MODEL_GATEWAY_ANTHROPIC_URL`         | Setting  | Settings › Agents and models › Providers                                                     |
+| `ORCH_MODEL_GATEWAY_OPENAI_URL`            | Setting  | Settings › Agents and models › Providers                                                     |
+
+Other changes to the example files and the deployment:
+
+- `ORCH_FAKE_AGENT_ENABLED` and `ORCH_FAKE_SPEED` left the example file and
+  compose no longer gives them a default. They are still read when set
+  ([Fake agent](install.md#fake-agent)), so an installation that offers the
+  fake agent keeps it.
+- The GitHub App and agent credential variables are imported once
+  ([below](#github-app-and-agent-credentials-of-the-environment)). A GitHub
+  App that is incomplete or not valid no longer stops the server either: it
+  is not used and not imported, and the start logs
+  `the GitHub App of the environment was refused` as an error, with what is
+  wrong. An agent credential variable left empty is read as not set.
+- Variables retired by earlier releases stay ignored, each with its own
+  start-up warning: `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES` (the server
+  learns from each image whether its runner supports orchestrator prompts),
+  the [agent host variables](#agent-host-mode-removed), and the deprecated
+  selectors `ORCH_EVENT_BUS` and `ORCH_BLOB_STORE`
+  ([Blob store and event bus](#blob-store-and-event-bus)).
+- The Vault and AWS Secrets Manager variables are described in
+  [the install guide](install.md#keys-model-providers-and-secret-providers)
+  instead of the example file. They are read as before.
+- `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` may not exceed 1800 with Docker: a
+  runner that cannot reach the server suspends its sandbox after 30
+  minutes. An installation that had also raised
+  `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` keeps both values while that variable
+  applies.
+- **Sandbox variables that had to agree** no longer stop the server when
+  they do not. A ceiling (`ORCH_SANDBOX_RESOURCE_MAX`) below the starting
+  size is read as the starting size, resource by resource. Hardened
+  isolation on Kubernetes without a kubelet `podPidsLimit` that covers a
+  sandbox (`ORCH_KUBERNETES_POD_PIDS_LIMIT`) starts the server, which
+  creates no hardened Pod until the limit is declared and logs
+  `hardened sandboxes cannot start` as an error; Settings › Sandboxes
+  refuses to save that combination.
+- **The installer** writes `ORCH_SANDBOX_PROFILE` to a new `.env` only for
+  `--sandbox-profile hardened`; the first start imports it.
+- **Helm.** `server.fakeAgentEnabled`, `sandbox.orphanStopMinutes`,
+  `sandbox.profile`, `sandbox.cpus`, `sandbox.memoryMiB`,
+  `sandbox.resourceMax` and `sandbox.maxActive` left `values.yaml`. A values
+  file that sets them still installs, and its values are passed to the
+  server: the sandbox values are imported once into Settings › Sandboxes,
+  and `sandbox.profile=hardened` still requires `sandbox.podPidsLimit`.
+  When your values file is silent, the chart still writes these entries
+  with their former defaults, as it always did, so that they keep taking
+  precedence over the same names in `server.existingSecret`: a key of that
+  Secret the chart used to mask does not start to apply. A default is never
+  imported.
 
 ## Projects adding their own hosts
 
@@ -216,8 +385,9 @@ audit events. From then on those variables are ignored: the server never
 edits your files, logs at each start that a variable still set is ignored,
 and you can remove them once every server runs this version. When you
 remove the `ORCH_GITHUB_*` variables, remove `ORCH_GIT_HOST=github` too if
-your environment sets it: that selector alone makes the server ask for an App
-id and key, and it stops at start. Removing an
+your environment sets it: left alone, that selector no longer stops the
+server, but each start logs that the GitHub App variables are not valid.
+Removing an
 imported connection or account in the app does not bring its variable back.
 
 What stays the same: sessions without an account use the imported account as

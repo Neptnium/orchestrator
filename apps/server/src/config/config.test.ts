@@ -1,12 +1,13 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseEnv } from 'node:util';
 import { APP_SLUG, MAX_BROWSER_FRAME_RATE } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { LARGEST_BROWSER_FRAME_BYTES } from '../browser/frame-rate-limiter.js';
 import { DEFAULT_GITHUB_API_URL, loadConfig, retiredAgentHostVariables } from './config.js';
+import { legacyVariableDefault, REFUSED_MESSAGE, startUpRefusals } from './legacy-environment.js';
+import { HARDENED_UNGUARDED_MESSAGE, startUpNotices } from './start-up-notices.js';
 
 const base = {
   ORCH_DATABASE_URL: 'postgres://x',
@@ -43,6 +44,10 @@ describe('config', () => {
     expect(
       loadConfig({ ...base, NODE_ENV: 'development', ORCH_FAKE_AGENT_ENABLED: 'false' })
         .fakeAgentEnabled,
+    ).toBe(false);
+    // Compose passes the variable as the .env wrote it: an empty line means not set.
+    expect(
+      loadConfig({ ...base, NODE_ENV: 'production', ORCH_FAKE_AGENT_ENABLED: '' }).fakeAgentEnabled,
     ).toBe(false);
   });
 
@@ -98,10 +103,27 @@ describe('config', () => {
     expect(sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES).toBe(minutes);
   });
 
-  it('rejects orphan stop deadlines shorter than the runner connect timeout', () => {
+  it('refuses a runner connect timeout longer than the orphan stop deadline', () => {
+    // A Docker runner without a server suspends its sandbox after 30 minutes.
+    expect(() => loadConfig({ ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '1801' })).toThrow(
+      /ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS must be at most 1800/,
+    );
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '1800' }).sandbox
+        .runnerConnectTimeoutSeconds,
+    ).toBe(1800);
+    // Kubernetes pods are not suspended by their runner: nothing to compare with.
+    expect(
+      loadConfig({
+        ...base,
+        ORCH_SANDBOX_PROVIDER: 'kubernetes',
+        ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '3600',
+      }).sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES,
+    ).toBe('0');
+    // The deprecated variable still applies, and the error names the variable that stays.
     const env = { ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '240' };
     expect(() => loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '3.5' })).toThrow(
-      /ORCH_SANDBOX_ORPHAN_STOP_MINUTES.*ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS/,
+      /ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS must be at most 210/,
     );
     expect(
       loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '4' }).sandbox.runnerEnv
@@ -109,26 +131,131 @@ describe('config', () => {
     ).toBe('4');
   });
 
-  it('requires a kubelet PID limit within the configured sandbox ceiling for hardened', () => {
+  it('starts when hardened Kubernetes sandboxes lack their kubelet PID limit, and says none can start', () => {
+    // The isolation is a setting now: this combination no longer stops the
+    // server. Nothing runs unguarded (the provider refuses each hardened pod
+    // without the limit, kubernetes-sandbox-provider.test.ts, and Settings ›
+    // Sandboxes refuses to save it, sandbox-settings.test.ts); the start
+    // says so as an error while the environment still decides the isolation.
     const hardened = {
       ...base,
       ORCH_SANDBOX_PROVIDER: 'kubernetes',
       ORCH_SANDBOX_PROFILE: 'hardened',
       ORCH_KUBERNETES_USER_NAMESPACES: 'true',
     };
-    expect(() => loadConfig(hardened)).toThrow('ORCH_KUBERNETES_POD_PIDS_LIMIT');
-    expect(() => loadConfig({ ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '513' })).toThrow(
-      'ORCH_KUBERNETES_POD_PIDS_LIMIT',
-    );
-    expect(
-      loadConfig({ ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '512' }).sandbox,
-    ).toMatchObject({
+    const unguarded = [
+      {
+        level: 'error',
+        message: HARDENED_UNGUARDED_MESSAGE,
+        fields: {
+          variables: [
+            { variable: 'ORCH_SANDBOX_PROFILE', page: 'Settings › Sandboxes › Isolation' },
+            { variable: 'ORCH_SANDBOX_PIDS_LIMIT', page: 'Settings › Sandboxes › Size' },
+          ],
+        },
+      },
+    ];
+    for (const env of [hardened, { ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '513' }]) {
+      const config = loadConfig(env);
+      expect(config.sandbox.profile).toBe('hardened');
+      expect(startUpNotices(env, config, new Set())).toEqual(unguarded);
+      // Once the Sandboxes area is imported its page decides, and checks the same.
+      expect(startUpNotices(env, config, new Set(['sandboxes']))).toEqual([]);
+    }
+    const guarded = { ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '512' };
+    expect(loadConfig(guarded).sandbox).toMatchObject({
       profile: 'hardened',
       kubernetes: { userNamespaces: true, podPidsLimit: 512 },
     });
-    expect(() => loadConfig({ ...base, ORCH_SANDBOX_PROFILE: 'invalid' })).toThrow(
-      'ORCH_SANDBOX_PROFILE',
-    );
+    expect(startUpNotices(guarded, loadConfig(guarded), new Set())).toEqual([]);
+    // Docker's prerequisites are the engine's: the provider checks them at start.
+    const docker = { ...base, ORCH_SANDBOX_PROFILE: 'hardened' };
+    expect(startUpNotices(docker, loadConfig(docker), new Set())).toEqual([]);
+  });
+
+  it('refuses to start on a profile that is not valid, until the isolation was imported', () => {
+    // Standard isolation could be weaker than what was meant, and hardened
+    // isolation, once imported, would stop every later start on a host that
+    // cannot run it, whatever the variable says by then. So nothing stands
+    // in: the start is refused before anything is stored.
+    const env = { ...base, ORCH_SANDBOX_PROFILE: 'hardend' };
+    expect(loadConfig(env).sandbox.profile).toBe('standard');
+    expect(startUpRefusals(env)).toEqual([
+      'ORCH_SANDBOX_PROFILE: expected standard or hardened. ' +
+        'Correct it, or remove it and set Settings › Sandboxes › Isolation in the app',
+    ]);
+    expect(startUpNotices(env, loadConfig(env), new Set())).toEqual([]);
+    // Corrected or removed, the server starts.
+    expect(startUpRefusals({ ...base, ORCH_SANDBOX_PROFILE: 'hardened' })).toEqual([]);
+    expect(startUpRefusals(base)).toEqual([]);
+    // Once the Sandboxes area was imported its page decides: the variable is ignored.
+    expect(startUpRefusals(env, new Set(['sandboxes']))).toEqual([]);
+    expect(
+      startUpNotices(env, loadConfig(env), new Set(['sandboxes'])).map(({ level }) => level),
+    ).toEqual(['warn']);
+  });
+
+  it('starts when the sandbox size variables no longer agree', () => {
+    // An operator removed ORCH_SANDBOX_CPUS and ORCH_SANDBOX_MEMORY_MB (the
+    // defaults apply: 2 vCPU, 2048 MiB) and left a smaller ceiling behind.
+    const { sandbox } = loadConfig({
+      ...base,
+      ORCH_SANDBOX_RESOURCE_MAX: JSON.stringify({ cpus: 1, memoryBytes: 8 * 1024 ** 3 }),
+    });
+    // Each resource of the ceiling is at least the starting value, as
+    // Settings › Sandboxes reads a stored ceiling.
+    expect(sandbox.resourceMax).toEqual({ cpus: 2, memoryBytes: 8 * 1024 ** 3 });
+    expect(loadConfig(base).sandbox.resourceMax).toEqual({
+      cpus: 2,
+      memoryBytes: 2048 * 1024 ** 2,
+    });
+    expect(loadConfig({ ...base, ORCH_SANDBOX_RESOURCE_MAX: '  ' }).sandbox.resourceMax).toEqual({
+      cpus: 2,
+      memoryBytes: 2048 * 1024 ** 2,
+    });
+    // A ceiling that is not one gives no ceiling above the starting size.
+    for (const value of ['4', '{"cpus":4}', 'not json', '{"cpus":-1,"memoryBytes":1}']) {
+      const env = { ...base, ORCH_SANDBOX_CPUS: '3', ORCH_SANDBOX_RESOURCE_MAX: value };
+      expect(loadConfig(env).sandbox.resourceMax, value).toEqual({
+        cpus: 3,
+        memoryBytes: 2048 * 1024 ** 2,
+      });
+      expect(startUpNotices(env, loadConfig(env), new Set())[0]?.level, value).toBe('error');
+    }
+  });
+
+  it('falls back to the safe side for the other sandbox variables that are not valid', () => {
+    const env = {
+      ...base,
+      ORCH_SANDBOX_PROVIDER: 'kubernetes',
+      // Kubernetes counts CPU in millicores.
+      ORCH_SANDBOX_CPUS: '0.0001',
+      ORCH_SANDBOX_MEMORY_MB: '1',
+      ORCH_SANDBOX_PIDS_LIMIT: '4',
+      ORCH_MAX_SANDBOXES: '0',
+      ORCH_SANDBOX_IDLE_STOP_MINUTES: '-1',
+      ORCH_SANDBOX_ALLOWED_REGISTRIES: 'registry.example.com,not a registry!',
+      ORCH_SANDBOX_DOCKERFILE_BUILDS: 'yes',
+    };
+    const { sandbox } = loadConfig(env);
+    expect(sandbox).toMatchObject({
+      cpus: 2,
+      memoryBytes: 2048 * 1024 ** 2,
+      pidsLimit: 512,
+      maxActive: 5,
+      idleStopMinutes: 0,
+      dockerfileBuilds: false,
+    });
+    // No registry at all, rather than the part of the list that could be read.
+    expect([...sandbox.allowedRegistries]).toEqual([]);
+    const [refused, ...others] = startUpNotices(env, loadConfig(env), new Set());
+    expect(others).toEqual([]);
+    expect(refused?.level).toBe('error');
+    expect(refused?.message).toBe(REFUSED_MESSAGE);
+    expect(JSON.stringify(refused?.fields)).toContain('ORCH_SANDBOX_ALLOWED_REGISTRIES');
+    expect(JSON.stringify(refused?.fields)).toContain('Settings › Sandboxes › Project images');
+    // The same fraction of a CPU is a valid size with Docker.
+    expect(loadConfig({ ...base, ORCH_SANDBOX_CPUS: '0.0001' }).sandbox.cpus).toBe(0.0001);
   });
 
   it('provisions a secure endpoint even when compatibility accepts plaintext runners', () => {
@@ -153,7 +280,6 @@ describe('config', () => {
     ['ORCH_KUBERNETES_EGRESS_CIDRS', '192.0.2.0/36'],
     ['ORCH_KUBERNETES_SERVER_PORT', '0'],
     ['ORCH_INSTANCE_ID', 'invalid-label-'],
-    ['ORCH_SANDBOX_CPUS', '0.0001'],
   ])('rejects invalid Kubernetes configuration for %s', (key, value) => {
     expect(() =>
       loadConfig({ ...base, ORCH_SANDBOX_PROVIDER: 'kubernetes', [key]: value }),
@@ -239,39 +365,27 @@ describe('config', () => {
     });
   });
 
-  it('F14: leaves time to drain a default Compose runner before stopping its sandbox', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('F14: leaves time to drain a runner before stopping its sandbox', () => {
     const detachBudgetMs =
-      Number(example.ORCH_AGENT_DETACH_GRACE_MS) + Number(example.ORCH_AGENT_STOP_GRACE_MS);
+      legacyVariableDefault('ORCH_AGENT_DETACH_GRACE_MS') +
+      legacyVariableDefault('ORCH_AGENT_STOP_GRACE_MS');
     expect(detachBudgetMs).toBeLessThan(loadConfig(base).sandbox.stopTimeoutSeconds * 1000);
   });
 
-  it('SEC-02: bounds inbound runner frames by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-02: bounds inbound runner frames with built-in limits', () => {
     expect(loadConfig(base).runnerInbound).toEqual({
-      connectionBytes: Number(example.ORCH_RUNNER_INBOUND_CONNECTION_BYTES),
-      connectionFrames: Number(example.ORCH_RUNNER_INBOUND_CONNECTION_FRAMES),
-      totalBytes: Number(example.ORCH_RUNNER_INBOUND_TOTAL_BYTES),
-      totalFrames: Number(example.ORCH_RUNNER_INBOUND_TOTAL_FRAMES),
+      connectionBytes: 16 * 1024 ** 2,
+      connectionFrames: 1024,
+      totalBytes: 128 * 1024 ** 2,
+      totalFrames: 16_384,
     });
-    expect(loadConfig(base).runnerInbound.connectionBytes).toBe(16 * 1024 ** 2);
-    expect(() => loadConfig({ ...base, ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '0' })).toThrow(
-      /ORCH_RUNNER_INBOUND_TOTAL_FRAMES/,
-    );
+    // A value that is not valid no longer stops the server: the built-in limit applies.
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '0' }).runnerInbound.totalFrames,
+    ).toBe(16_384);
   });
 
-  it('caps the rate of a browser stream by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
-    expect(loadConfig(base).browserRelay).toEqual({
-      framesPerSecond: Number(example.ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND),
-      bytesPerSecond: Number(example.ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND),
-    });
+  it('caps the rate of a browser stream with built-in limits', () => {
     expect(loadConfig(base).browserRelay).toEqual({
       framesPerSecond: 2 * MAX_BROWSER_FRAME_RATE,
       bytesPerSecond: 8 * 1024 ** 2,
@@ -283,58 +397,44 @@ describe('config', () => {
         ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: String(LARGEST_BROWSER_FRAME_BYTES),
       }).browserRelay,
     ).toEqual({ framesPerSecond: 5, bytesPerSecond: LARGEST_BROWSER_FRAME_BYTES });
-    expect(() => loadConfig({ ...base, ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: '0' })).toThrow(
-      /ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND/,
-    );
-    // Below the largest valid frame, such a frame could never pass.
-    expect(() =>
+    // Below the largest valid frame, such a frame could never pass: the value is ignored.
+    expect(
       loadConfig({
         ...base,
+        ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: '0',
         ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: String(LARGEST_BROWSER_FRAME_BYTES - 1),
-      }),
-    ).toThrow(/ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND/);
+      }).browserRelay,
+    ).toEqual({ framesPerSecond: 2 * MAX_BROWSER_FRAME_RATE, bytesPerSecond: 8 * 1024 ** 2 });
   });
 
-  it('SEC-09: allows runner clocks 5 minutes ahead by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-09: allows runner clocks 5 minutes ahead', () => {
     expect(loadConfig(base).runnerClockSkewSeconds).toBe(300);
-    expect(Number(example.ORCH_RUNNER_CLOCK_SKEW_SECONDS)).toBe(300);
     expect(
       loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '30' }).runnerClockSkewSeconds,
     ).toBe(30);
-    expect(() => loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '0' })).toThrow(
-      /ORCH_RUNNER_CLOCK_SKEW_SECONDS/,
-    );
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '0' }).runnerClockSkewSeconds,
+    ).toBe(300);
   });
 
-  it('SEC-09: keeps 10 usage accounts per user and driver by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-09: keeps 10 usage accounts per user and driver', () => {
     expect(loadConfig(base).usage.maxAccountsPerDriver).toBe(10);
-    expect(Number(example.ORCH_USAGE_ACCOUNTS_PER_DRIVER)).toBe(10);
     expect(
       loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '3' }).usage.maxAccountsPerDriver,
     ).toBe(3);
-    expect(() => loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '0' })).toThrow(
-      /ORCH_USAGE_ACCOUNTS_PER_DRIVER/,
-    );
+    expect(
+      loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '0' }).usage.maxAccountsPerDriver,
+    ).toBe(10);
   });
 
-  it('SEC-09: keeps 10 push subscriptions per user by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-09: keeps 10 push subscriptions per user', () => {
     expect(loadConfig(base).push.maxSubscriptionsPerUser).toBe(10);
-    expect(Number(example.ORCH_PUSH_SUBSCRIPTIONS_PER_USER)).toBe(10);
     expect(
       loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '2' }).push.maxSubscriptionsPerUser,
     ).toBe(2);
-    expect(() => loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '0' })).toThrow(
-      /ORCH_PUSH_SUBSCRIPTIONS_PER_USER/,
-    );
+    expect(
+      loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '0' }).push.maxSubscriptionsPerUser,
+    ).toBe(10);
   });
 
   it('lists every invalid variable', () => {
@@ -368,18 +468,21 @@ describe('config: git host', () => {
     .toString();
   const app = { ...base, ORCH_GITHUB_APP_ID: '424242', ORCH_GITHUB_APP_PRIVATE_KEY: pem };
 
+  /**
+   * What is wrong with the GitHub App of an environment. The App is then
+   * refused: not used, not imported, and never a reason to stop the server
+   * (the connections live in Settings › Source control).
+   */
   function problem(env: Record<string, string>): string {
-    try {
-      loadConfig(env);
-    } catch (error) {
-      const message = (error as Error).message;
-      // Whatever is wrong, the key never appears in the message.
-      for (const line of pem.split('\n').filter((part) => part.length > 20)) {
-        expect(message).not.toContain(line);
-      }
-      return message;
+    const config = loadConfig(env);
+    expect(config.gitHost).toEqual({ provider: 'none' });
+    expect(config.gitHostProblems.length).toBeGreaterThan(0);
+    const message = config.gitHostProblems.join('; ');
+    // Whatever is wrong, the key never appears in the message.
+    for (const line of pem.split('\n').filter((part) => part.length > 20)) {
+      expect(message).not.toContain(line);
     }
-    throw new Error('expected the configuration to be refused');
+    return message;
   }
 
   it('is not configured by default: the server needs no GitHub setting', () => {
@@ -439,7 +542,7 @@ describe('config: git host', () => {
       'git hub.com',
     ]) {
       expect(problem({ ...app, ORCH_GITHUB_HOST: invalid })).toBe(
-        'Invalid configuration: ORCH_GITHUB_HOST: must be the host of repository URLs, ' +
+        'ORCH_GITHUB_HOST: must be the host of repository URLs, ' +
           'for example github.com (no scheme, no path, no default port)',
       );
     }
@@ -513,9 +616,7 @@ describe('config: git host', () => {
           ORCH_GITHUB_APP_ID: '424242',
           ORCH_GITHUB_APP_PRIVATE_KEY_FILE: join(dir, 'missing.pem'),
         }),
-      ).toBe(
-        'Invalid configuration: ORCH_GITHUB_APP_PRIVATE_KEY_FILE: cannot read the file (ENOENT)',
-      );
+      ).toBe('ORCH_GITHUB_APP_PRIVATE_KEY_FILE: cannot read the file (ENOENT)');
       expect(problem({ ...app, ORCH_GITHUB_APP_PRIVATE_KEY_FILE: file })).toContain(
         'set either this or ORCH_GITHUB_APP_PRIVATE_KEY_FILE, not both',
       );
@@ -526,7 +627,7 @@ describe('config: git host', () => {
 
   it('refuses an incomplete GitHub App configuration', () => {
     expect(problem({ ...base, ORCH_GIT_HOST: 'github' })).toBe(
-      'Invalid configuration: ORCH_GITHUB_APP_ID: required for the GitHub git host; ' +
+      'ORCH_GITHUB_APP_ID: required for the GitHub git host; ' +
         'ORCH_GITHUB_APP_PRIVATE_KEY: required for the GitHub git host (or ORCH_GITHUB_APP_PRIVATE_KEY_FILE)',
     );
     expect(problem({ ...base, ORCH_GITHUB_APP_ID: '424242' })).toContain(
@@ -541,7 +642,7 @@ describe('config: git host', () => {
     const lines = pem.split('\n');
     const damaged = [lines[0], 'AAAA', ...lines.slice(2)].join('\n');
     expect(problem({ ...app, ORCH_GITHUB_APP_PRIVATE_KEY: damaged })).toBe(
-      'Invalid configuration: ORCH_GITHUB_APP_PRIVATE_KEY: not an unencrypted PEM private key',
+      'ORCH_GITHUB_APP_PRIVATE_KEY: not an unencrypted PEM private key',
     );
     const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' })
       .privateKey.export({ type: 'pkcs8', format: 'pem' })
@@ -574,7 +675,13 @@ describe('config: git host', () => {
     const weak = problem({ ...app, ORCH_GITHUB_WEBHOOK_SECRET: 'short-secret' });
     expect(weak).toContain('ORCH_GITHUB_WEBHOOK_SECRET');
     expect(weak).not.toContain('short-secret');
-    expect(problem({ ...app, ORCH_GIT_HOST: 'gitlab' })).toContain('ORCH_GIT_HOST');
+    expect(problem({ ...app, ORCH_GIT_HOST: 'gitlab' })).toBe(
+      'ORCH_GIT_HOST: must be none or github',
+    );
+    // A valid App, or none at all, has nothing to report.
+    expect(loadConfig(app).gitHostProblems).toEqual([]);
+    expect(loadConfig(base).gitHostProblems).toEqual([]);
+    expect(loadConfig({ ...app, ORCH_GIT_HOST: 'none' }).gitHostProblems).toEqual([]);
     expect(problem({ ...app, ORCH_GITHUB_APP_ID: 'a b/c' })).toContain('ORCH_GITHUB_APP_ID');
   });
 });

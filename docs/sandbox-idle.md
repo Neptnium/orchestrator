@@ -1,7 +1,7 @@
 # Idle sandboxes
 
-Set `ORCH_SANDBOX_IDLE_STOP_MINUTES` on each server to enable idle stops
-by default. The project General settings can override the timeout, disable
+Set **Settings → Sandboxes → Stop when idle** to enable idle stops by
+default. The project General settings can override the timeout, disable
 it with zero, or inherit the instance value. The default is off.
 
 The Postgres monitor considers a sandbox once its runner advertises sleep

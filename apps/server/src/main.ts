@@ -1,5 +1,7 @@
 import { JsonLogger } from './common/logger.js';
 import { loadConfig, retiredAgentHostVariables } from './config/config.js';
+import { startUpRefusals } from './config/legacy-environment.js';
+import { readImportMarks, startUpNotices } from './config/start-up-notices.js';
 import { tracingLogFields } from './observability/observability-config.js';
 import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
@@ -31,6 +33,20 @@ if (retired.length > 0) {
     variables: retired,
   });
 }
+// Variables that left the environment do not stop the server. Once per
+// start it says which ones still apply for now, which values it refused (an
+// error while the environment would still have decided) and which it ignores.
+const imported = await readImportMarks(config.databaseUrl);
+for (const notice of startUpNotices(process.env, config, imported)) {
+  logger[notice.level](notice.message, notice.fields);
+}
+// The exception: a value that decides where data goes, who may sign in or
+// how sandboxes are isolated, is not valid, and has no default at least as
+// strict, while the environment still decides it. The previous release
+// refused it the same way. Stopping here, before the server runs its
+// imports, stores nothing: correcting the variable and starting again works.
+const refusals = startUpRefusals(process.env, imported);
+if (refusals.length > 0) throw new Error(`Invalid configuration: ${refusals.join('; ')}`);
 let tracing: TracingHandle | null = null;
 if (config.tracing !== null) {
   // Loaded only when configured: without an endpoint the SDK is never imported.

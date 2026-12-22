@@ -10,24 +10,12 @@ import {
   EgressModeSchema,
   type EgressMode,
   type EgressRule,
-  MAX_ARTIFACT_BYTES,
   type ModelGatewayApi,
-  SandboxProfileSchema,
-  SandboxOrphanStopMinutesSchema,
   type SandboxProfile,
-  SandboxRegistrySchema,
-  SandboxComputeLimitsSchema,
   type SandboxComputeLimits,
-  MAX_SANDBOX_SESSIONS,
 } from '@app/protocol';
 import { z } from 'zod';
-import {
-  DEFAULT_RELAY_BYTES_PER_SECOND,
-  DEFAULT_RELAY_FRAMES_PER_SECOND,
-  type FrameRateLimits,
-  LARGEST_BROWSER_FRAME_BYTES,
-} from '../browser/frame-rate-limiter.js';
-import { parseEgressAllowlist } from '../egress/egress-allowlist.js';
+import type { FrameRateLimits } from '../browser/frame-rate-limiter.js';
 import {
   readExternalSecretsConfig,
   type ExternalSecretsConfig,
@@ -43,17 +31,17 @@ import {
 } from '../observability/observability-config.js';
 import type { InboundLimits } from '../runner-gateway/inbound-budget.js';
 import type { KubernetesSandboxConfig } from '../sandbox/kubernetes-sandbox-provider.js';
-import { MIN_SANDBOX_MEMORY_MIB } from '../sandbox/sandbox-resources.js';
+import {
+  AGENT_DEADLINE_VARIABLES,
+  booleanVariable as bool,
+  readLegacyEnvironment,
+} from './legacy-environment.js';
 
 /** Injection token of the validated {@link AppConfig}. */
 export const APP_CONFIG = Symbol('APP_CONFIG');
 
 /** Placeholder password shipped in `.env.example`; the server warns while it is in use. */
 export const PLACEHOLDER_ADMIN_PASSWORD = 'change-me-now';
-
-const bool = z
-  .enum(['true', 'false', '1', '0'])
-  .transform((value) => value === 'true' || value === '1');
 
 /**
  * An optional variable where an empty value means "not set": compose passes
@@ -186,21 +174,12 @@ const ConfigSchema = z.object({
         return z.NEVER;
       });
     }),
-  ORCH_MAX_USER_STREAMS: z.coerce.number().int().min(1).max(10_000).default(100),
-  ORCH_MAX_TOKEN_STREAMS: z.coerce.number().int().min(1).max(10_000).default(32),
-  ORCH_SESSION_TTL_HOURS: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .default(24 * 30),
   ORCH_INSTANCE_ID: z
     .string()
     .regex(/^[a-z0-9][a-z0-9_.-]*$/)
     .default('default'),
   ORCH_SANDBOX_PROVIDER: z.enum(['docker', 'kubernetes']).default('docker'),
   ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: optional(z.enum(['all', 'none'])),
-  ORCH_SANDBOX_ORPHAN_STOP_MINUTES: optional(SandboxOrphanStopMinutesSchema),
-  ORCH_SANDBOX_PROFILE: SandboxProfileSchema.default('standard'),
   ORCH_KUBERNETES_NAMESPACE: kubernetesNamespace.default('default'),
   ORCH_KUBERNETES_KUBECONFIG: optional(z.string().trim().min(1)),
   ORCH_KUBERNETES_SERVER_NAMESPACE: optional(kubernetesNamespace),
@@ -219,8 +198,6 @@ const ConfigSchema = z.object({
     .regex(/^[0-9A-Za-z][0-9A-Za-z_.-]*$/)
     .default('orch-sandboxes-restricted'),
   ORCH_EGRESS_MODE: optional(EgressModeSchema),
-  // Checked by parseEgressAllowlist, whose error names the invalid entries.
-  ORCH_EGRESS_ALLOWLIST: optional(z.string()),
   ORCH_EGRESS_TOKEN_FILE: optional(z.string().regex(/^\//, 'Expected an absolute path')),
   ORCH_EGRESS_PROXY_URL: z
     .string()
@@ -239,36 +216,14 @@ const ConfigSchema = z.object({
     }, 'Expected http://host:port, without credentials or path'),
   ORCH_SANDBOX_IMAGE: z.string().default('orch-sandbox:local'),
   ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
-  ORCH_SANDBOX_ALLOWED_REGISTRIES: z
-    .string()
-    .default('')
-    .transform((value) =>
-      value
-        .split(',')
-        .map((part) => part.trim())
-        .filter(Boolean),
-    )
-    .pipe(z.array(SandboxRegistrySchema)),
-  ORCH_SANDBOX_DOCKERFILE_BUILDS: bool.default(false),
   // Retired: ignored with a warning (the server learns the capability per image).
   ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: optional(z.string()),
-  CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
-  ANTHROPIC_API_KEY: z.string().min(1).optional(),
-  OPENAI_API_KEY: z.string().min(1).optional(),
-  ORCH_SANDBOX_IDLE_STOP_MINUTES: z.coerce.number().min(0).max(525600).default(0),
-  ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
-  ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(MIN_SANDBOX_MEMORY_MIB).default(2048),
-  ORCH_SANDBOX_RESOURCE_MAX: z.string().optional(),
-  ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
-  ORCH_MAX_SESSIONS_PER_SANDBOX: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(MAX_SANDBOX_SESSIONS)
-    .default(4),
-  ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
+  CLAUDE_CODE_OAUTH_TOKEN: optional(z.string()),
+  ANTHROPIC_API_KEY: optional(z.string()),
+  OPENAI_API_KEY: optional(z.string()),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
-  ORCH_FAKE_AGENT_ENABLED: bool.optional(),
+  // Empty means not set: compose passes it through as the .env wrote it.
+  ORCH_FAKE_AGENT_ENABLED: optional(bool),
   ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
   ORCH_RUNNER_TLS_PORT: z.coerce.number().int().min(0).max(65535).default(3443),
   ORCH_RUNNER_CA_CERT: optional(z.string()),
@@ -276,10 +231,6 @@ const ConfigSchema = z.object({
   ORCH_RUNNER_CA_CERT_FILE: optional(z.string()),
   ORCH_RUNNER_CA_KEY_FILE: optional(z.string()),
   ORCH_FAKE_SPEED: z.string().optional(),
-  ORCH_AGENT_STARTUP_TIMEOUT_MS: z.string().optional(),
-  ORCH_AGENT_CANCEL_GRACE_MS: z.string().optional(),
-  ORCH_AGENT_DETACH_GRACE_MS: z.string().optional(),
-  ORCH_AGENT_STOP_GRACE_MS: z.string().optional(),
   // Deprecated: deduced from ORCH_REDIS_URL. An explicit value still decides (resolveEventBus).
   ORCH_EVENT_BUS: optional(z.enum(['memory', 'redis'])),
   // Checked by resolveEventBus, only once Redis is selected; its errors never print the URL.
@@ -291,17 +242,6 @@ const ConfigSchema = z.object({
       .pipe(z.url())
       .transform((value) => new URL(value).origin),
   ),
-  ORCH_SESSION_HISTORY_PAGE_MAX_BYTES: z.coerce
-    .number()
-    .int()
-    .min(1024)
-    .max(4 * 1024 ** 2)
-    .default(4 * 1024 ** 2),
-  ORCH_SESSION_HISTORY_MAX_BYTES: z.coerce
-    .number()
-    .int()
-    .min(1024)
-    .default(64 * 1024 ** 2),
   // Deprecated: deduced from ORCH_S3_BUCKET. An explicit value still decides (resolveBlobStore).
   ORCH_BLOB_STORE: optional(z.enum(['local', 's3'])),
   ORCH_BLOB_DIR: z.string().default('/var/lib/orch/blobs'),
@@ -313,107 +253,30 @@ const ConfigSchema = z.object({
   ORCH_S3_SECRET_ACCESS_KEY: optional(z.string()),
   ORCH_S3_FORCE_PATH_STYLE: optional(bool),
   ORCH_S3_PREFIX: optional(z.string()),
-  ORCH_BLOB_MAX_OBJECT_BYTES: z.coerce.number().int().positive().default(MAX_ARTIFACT_BYTES),
-  ORCH_BLOB_MAX_SESSION_BYTES: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(512 * 1024 ** 2),
-  ORCH_BLOB_MAX_STORE_BYTES: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(8 * 1024 ** 3),
-  ORCH_ATTACHMENT_MAX_USER_COUNT: z.coerce.number().int().positive().default(200),
-  ORCH_ATTACHMENT_MAX_USER_BYTES: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(1024 ** 3),
-  ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT: z.coerce.number().int().positive().default(10_000),
-  ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(2 * 1024 ** 3),
-  ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS: z.coerce.number().int().min(1).default(6),
-  ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: z.coerce.number().int().min(0).default(0),
-  ORCH_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(0).max(36_500).default(0),
-  ORCH_RUNNER_CHUNK_MAX_BYTES: z.coerce
-    .number()
-    .int()
-    .min(1024)
-    .default(32 * 1024 ** 2),
-  ORCH_RUNNER_CHUNKS_TOTAL_BYTES: z.coerce
-    .number()
-    .int()
-    .min(1024)
-    .default(64 * 1024 ** 2),
-  ORCH_RUNNER_EVENT_LOG_MAX_BYTES: z.coerce
-    .number()
-    .int()
-    .min(1024)
-    .default(256 * 1024 ** 2),
-  ORCH_RUNNER_INBOUND_CONNECTION_BYTES: z.coerce
-    .number()
-    .int()
-    .min(1024)
-    .default(16 * 1024 ** 2),
-  ORCH_RUNNER_INBOUND_CONNECTION_FRAMES: z.coerce.number().int().min(1).default(1024),
-  ORCH_RUNNER_INBOUND_TOTAL_BYTES: z.coerce
-    .number()
-    .int()
-    .min(1024)
-    .default(128 * 1024 ** 2),
-  ORCH_RUNNER_INBOUND_TOTAL_FRAMES: z.coerce.number().int().min(1).default(16384),
-  ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .default(DEFAULT_RELAY_FRAMES_PER_SECOND),
-  ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: z.coerce
-    .number()
-    .int()
-    .min(LARGEST_BROWSER_FRAME_BYTES)
-    .default(DEFAULT_RELAY_BYTES_PER_SECOND),
-  ORCH_RUNNER_CLOCK_SKEW_SECONDS: z.coerce.number().int().min(1).default(300),
-  ORCH_USAGE_ACCOUNTS_PER_DRIVER: z.coerce.number().int().min(1).default(10),
-  ORCH_PUSH_SUBSCRIPTIONS_PER_USER: z.coerce.number().int().min(1).default(10),
   ORCH_WEB_DIST: z.string().default(fileURLToPath(new URL('../../../web/dist', import.meta.url))),
-  ORCH_STOP_TIMEOUT_SECONDS: z.coerce.number().int().min(0).default(10),
-  ORCH_MONITOR_INTERVAL_MS: z.coerce.number().int().min(100).default(2000),
   ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(5).default(180),
-  ORCH_REPO_HEAD_LOOKUP: bool.default(true),
-  ORCH_TOOL_OUTPUT_INLINE_BYTES: z.coerce
-    .number()
-    .int()
-    .min(256)
-    .default(16 * 1024),
-  ORCH_GIT_HOST: optional(z.enum(['none', 'github'])),
-  // The GitHub settings are plain text here and checked by resolveGitHost, only
-  // once GitHub is selected: with ORCH_GIT_HOST=none they must not matter.
+  // The git host and the GitHub settings are plain text here and checked by
+  // resolveGitHost, which never stops the server: the App of the environment
+  // is imported as a connection, then ignored. With ORCH_GIT_HOST=none the
+  // GitHub settings must not matter.
+  ORCH_GIT_HOST: optional(z.string()),
   ORCH_GITHUB_APP_ID: optional(z.string()),
   ORCH_GITHUB_APP_PRIVATE_KEY: optional(z.string()),
   ORCH_GITHUB_APP_PRIVATE_KEY_FILE: optional(z.string()),
   ORCH_GITHUB_API_URL: optional(z.string()),
   ORCH_GITHUB_HOST: optional(z.string()),
   ORCH_GITHUB_WEBHOOK_SECRET: optional(z.string()),
-  ORCH_GITHUB_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
   // Checked by readEnvironmentKeys, whose errors name the variable, never the key.
   ORCH_ENVIRONMENT_KEY: optional(z.string()),
   ORCH_ENVIRONMENT_PREVIOUS_KEYS: optional(z.string()),
-  // Checked by checkedUpstreamUrl.
   ORCH_MODEL_CATALOG_REFRESH_HOURS: z.coerce.number().int().min(1).max(8760).default(24),
-  ORCH_MODEL_GATEWAY_ONLY: bool.default(false),
-  ORCH_MODEL_GATEWAY_ANTHROPIC_URL: z.string().default('https://api.anthropic.com'),
-  ORCH_MODEL_GATEWAY_OPENAI_URL: z.string().default('https://api.openai.com'),
-  ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS: z.coerce
-    .number()
-    .int()
-    .min(60)
-    .default(24 * 60 * 60),
-  ORCH_MODEL_USAGE_RETENTION_DAYS: z.coerce.number().int().min(1).default(400),
 });
+
+/**
+ * Every variable the configuration schema reads. `docs/install.md` lists
+ * the ones that belong to hosting, and a test compares the two.
+ */
+export const CONFIG_VARIABLE_NAMES: readonly string[] = Object.keys(ConfigSchema.shape);
 
 /**
  * Settings of the GitHub App the server acts as (`ORCH_GITHUB_*`).
@@ -485,8 +348,14 @@ export interface S3BlobConfig {
  * Validated server configuration, read from `ORCH_*` environment variables.
  *
  * @remarks
- * Every option is documented in `deploy/compose/.env.example`. The interface
- * implementations (sandbox provider, event bus, blob store) are selected here.
+ * The environment holds what belongs to hosting: `docs/install.md` lists
+ * every variable. The interface implementations (sandbox provider, event
+ * bus, blob store) are selected here.
+ *
+ * Some fields no longer come from a hosting variable. Limits nobody tunes
+ * are built in, and behaviour an administrator changes is a setting stored
+ * in Postgres, for which the field only carries what the environment said
+ * until the setting's area is imported (`legacy-environment.ts`).
  */
 export interface AppConfig {
   /** Postgres connection string. */
@@ -519,7 +388,10 @@ export interface AppConfig {
   allowedHosts: readonly string[];
   /** Concurrent user-facing streams across replicas. */
   streamLimits: { perUser: number; perToken: number };
-  /** Lifetime of a login session. */
+  /**
+   * Lifetime of a login session the environment gives. The setting
+   * `signIn.sessionHours` decides once its area is imported.
+   */
   sessionTtlHours: number;
   /**
    * Identifies this installation in resource labels, so installations never
@@ -615,7 +487,11 @@ export interface AppConfig {
   egress: {
     /** `ORCH_EGRESS_MODE`; `open` (the default) keeps direct egress. */
     mode: EgressMode;
-    /** The installation's allowlist (`ORCH_EGRESS_ALLOWLIST`, parsed). */
+    /**
+     * The allowlist the environment gives (`ORCH_EGRESS_ALLOWLIST`, parsed;
+     * the built-in list without it). The setting `network.allowedHosts`
+     * decides once its area is imported.
+     */
     allowlist: readonly EgressRule[];
     /** URL of the proxy, given to sandboxes as `HTTP_PROXY` and `HTTPS_PROXY`. */
     proxyUrl: string;
@@ -678,9 +554,10 @@ export interface AppConfig {
     referencedTtlHours: number;
   };
   /**
-   * Days the audit log keeps an event (`ORCH_AUDIT_RETENTION_DAYS`); 0, the
-   * default, keeps every event. The hourly `audit.retain` job deletes older
-   * ones and records that it did.
+   * Days the audit log keeps an event, as the environment gives them; 0, the
+   * default, keeps every event. The setting `data.auditRetentionDays`
+   * decides once its area is imported. The hourly `audit.retain` job deletes
+   * older events and records that it did.
    */
   audit: { retentionDays: number };
   /** UTF-8 byte budgets for chunk reassembly per event and across all connections. */
@@ -711,6 +588,14 @@ export interface AppConfig {
   webDist: string;
   /** Git host integration. */
   gitHost: GitHostConfig;
+  /**
+   * What is wrong with the GitHub App of the environment (`ORCH_GIT_HOST`,
+   * `ORCH_GITHUB_*`), naming variables and never a key or a secret; empty
+   * when it is valid or absent. With a problem `gitHost` is `none`: an App
+   * that is incomplete or not valid is never used or imported, and never
+   * stops the server (the connections live in Settings › Source control).
+   */
+  gitHostProblems: readonly string[];
   /** Seconds between refreshes of an open GitHub pull request without a webhook. */
   githubPollIntervalSeconds: number;
   /** Web Push keys (derived from `ORCH_ENVIRONMENT_KEY`) and subscription cap. */
@@ -738,17 +623,22 @@ export interface AppConfig {
     catalogRefreshHours: number;
     /** Whether all real agents must use the model gateway. */
     only: boolean;
-    /** Base URL of each vendor API, without a trailing slash (`ORCH_MODEL_GATEWAY_*_URL`). */
+    /**
+     * Base URL of each vendor API the environment gives, without a trailing
+     * slash. The settings `agents.*BaseUrl` decide once their area is imported.
+     */
     upstreams: Readonly<Record<ModelGatewayApi, string>>;
     /** Credentials for explicitly configured model providers. */
     credentials: ModelProviderCredentials;
     /**
-     * A gateway token expires after this many seconds without a request
-     * (`ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`); its session's end, or its
-     * sandbox's, revokes it before.
+     * A gateway token expires after this many seconds without a request (a
+     * day); its session's end, or its sandbox's, revokes it before.
      */
     tokenIdleSeconds: number;
-    /** Usage rows older than this many days are deleted (`ORCH_MODEL_USAGE_RETENTION_DAYS`). */
+    /**
+     * Days a usage row is kept, as the environment gives them. The setting
+     * `data.usageRetentionDays` decides once its area is imported.
+     */
     usageRetentionDays: number;
   };
   /** Project settings. */
@@ -801,24 +691,22 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
   const c = parsed.data;
+  // Variables that left the environment: read apart, and never a reason to fail.
+  const legacy = readLegacyEnvironment(env);
+  const k = legacy.values;
   const baseline = {
-    cpus: c.ORCH_SANDBOX_CPUS,
-    memoryBytes: c.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
+    cpus: k.ORCH_SANDBOX_CPUS,
+    memoryBytes: k.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
   };
-  const maxSetting = c.ORCH_SANDBOX_RESOURCE_MAX?.trim();
-  let resourceMax = baseline;
-  if (maxSetting) {
-    try {
-      resourceMax = SandboxComputeLimitsSchema.parse(JSON.parse(maxSetting));
-      if (resourceMax.cpus < baseline.cpus || resourceMax.memoryBytes < baseline.memoryBytes) {
-        throw new Error('maximum below sandbox defaults');
-      }
-    } catch {
-      throw new Error(
-        'Invalid configuration: ORCH_SANDBOX_RESOURCE_MAX must be a JSON object with cpus and memoryBytes at least as large as the sandbox defaults',
-      );
-    }
-  }
+  // No ceiling of its own: the largest sandbox is the starting size. A
+  // ceiling written below the starting size is raised to it, resource by
+  // resource, as Settings › Sandboxes reads a stored one: the variables no
+  // longer have to agree for the server to start.
+  const written = k.ORCH_SANDBOX_RESOURCE_MAX ?? baseline;
+  const resourceMax = {
+    cpus: Math.max(baseline.cpus, written.cpus),
+    memoryBytes: Math.max(baseline.memoryBytes, written.memoryBytes),
+  };
   const runnerTls = resolveRunnerTls(c);
   const runnerPort = runnerTls?.port ?? c.ORCH_LISTEN_PORT;
   const runnerServerUrl = resolveRunnerUrl(
@@ -830,18 +718,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     if (!/^[a-z0-9](?:[a-z0-9_.-]{0,61}[a-z0-9])?$/.test(c.ORCH_INSTANCE_ID)) {
       throw new Error('Invalid configuration: ORCH_INSTANCE_ID must be a Kubernetes label value');
     }
-    if (c.ORCH_SANDBOX_CPUS < 0.001) {
-      throw new Error('Invalid configuration: ORCH_SANDBOX_CPUS must be at least one millicpu');
-    }
-    if (
-      c.ORCH_SANDBOX_PROFILE === 'hardened' &&
-      (c.ORCH_KUBERNETES_POD_PIDS_LIMIT === undefined ||
-        c.ORCH_KUBERNETES_POD_PIDS_LIMIT > c.ORCH_SANDBOX_PIDS_LIMIT)
-    ) {
-      throw new Error(
-        'Invalid configuration: hardened Kubernetes sandboxes require ORCH_KUBERNETES_POD_PIDS_LIMIT to declare a kubelet podPidsLimit no greater than ORCH_SANDBOX_PIDS_LIMIT',
-      );
-    }
+    // The isolation and the sizes are settings now (Settings › Sandboxes):
+    // the page refuses hardened isolation without the kubelet's PID limit
+    // and a starting CPU under one millicore, and the provider refuses each
+    // hardened pod it cannot guard. See start-up-notices.ts for the log.
   }
   if ((c.ORCH_ADMIN_EMAIL === undefined) !== (c.ORCH_ADMIN_PASSWORD === undefined)) {
     const missing = c.ORCH_ADMIN_EMAIL === undefined ? 'ORCH_ADMIN_EMAIL' : 'ORCH_ADMIN_PASSWORD';
@@ -850,7 +730,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
         'to seed the admin, or leave both empty to create it on the first-run setup page',
     );
   }
-  const gitHost = resolveGitHost(c);
+  const { gitHost, problems: gitHostProblems } = resolveGitHost(c);
   const observabilityProblems: string[] = [];
   const metrics = readMetricsConfig(
     { host: c.ORCH_METRICS_HOST, port: c.ORCH_METRICS_PORT, token: c.ORCH_METRICS_TOKEN },
@@ -877,45 +757,34 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   } catch (error) {
     throw new Error(`Invalid configuration: ${(error as Error).message}`, { cause: error });
   }
-  let egressAllowlist: EgressRule[];
-  try {
-    egressAllowlist = parseEgressAllowlist(c.ORCH_EGRESS_ALLOWLIST);
-  } catch (error) {
-    throw new Error(`Invalid configuration: ORCH_EGRESS_ALLOWLIST: ${(error as Error).message}`, {
-      cause: error,
-    });
-  }
   if (c.ORCH_EGRESS_MODE === 'restricted' && c.ORCH_EGRESS_TOKEN_FILE === undefined) {
     throw new Error(
       'Invalid configuration: ORCH_EGRESS_TOKEN_FILE: required in restricted egress mode ' +
         '(the file the egress proxy reads its credential from)',
     );
   }
-  const orphanStopMinutes =
-    c.ORCH_SANDBOX_ORPHAN_STOP_MINUTES ?? (c.ORCH_SANDBOX_PROVIDER === 'docker' ? 30 : 0);
+  const orphanStopMinutes = k.ORCH_SANDBOX_ORPHAN_STOP_MINUTES;
   if (orphanStopMinutes > 0 && orphanStopMinutes * 60 < c.ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS) {
     throw new Error(
-      'Invalid configuration: ORCH_SANDBOX_ORPHAN_STOP_MINUTES must be 0 or at least ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS after converting minutes to seconds',
+      `Invalid configuration: ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS must be at most ${String(Math.floor(orphanStopMinutes * 60))}: ` +
+        `a runner that cannot reach the server suspends its sandbox after ${String(orphanStopMinutes)} minutes`,
     );
   }
+  // What the server hands to each runner. The limits are the server's own,
+  // so both sides agree whatever the image's runner was built with.
   const runnerEnv: Record<string, string> = {
     ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL,
     ORCH_SANDBOX_ORPHAN_STOP_MINUTES: String(orphanStopMinutes),
+    ORCH_RUNNER_CHUNK_MAX_BYTES: String(
+      Math.min(k.ORCH_RUNNER_CHUNK_MAX_BYTES, k.ORCH_RUNNER_CHUNKS_TOTAL_BYTES),
+    ),
+    ORCH_RUNNER_EVENT_LOG_MAX_BYTES: String(k.ORCH_RUNNER_EVENT_LOG_MAX_BYTES),
   };
-  for (const key of [
-    'ORCH_FAKE_SPEED',
-    'ORCH_AGENT_STARTUP_TIMEOUT_MS',
-    'ORCH_AGENT_CANCEL_GRACE_MS',
-    'ORCH_AGENT_DETACH_GRACE_MS',
-    'ORCH_AGENT_STOP_GRACE_MS',
-  ] as const) {
-    const value = c[key];
-    if (value !== undefined) runnerEnv[key] = value;
+  if (c.ORCH_FAKE_SPEED !== undefined) runnerEnv.ORCH_FAKE_SPEED = c.ORCH_FAKE_SPEED;
+  // A deadline is the runner's own constant: only one still set is passed on.
+  for (const key of AGENT_DEADLINE_VARIABLES) {
+    if (legacy.set.has(key)) runnerEnv[key] = String(k[key]);
   }
-  runnerEnv.ORCH_RUNNER_CHUNK_MAX_BYTES = String(
-    Math.min(c.ORCH_RUNNER_CHUNK_MAX_BYTES, c.ORCH_RUNNER_CHUNKS_TOTAL_BYTES),
-  );
-  runnerEnv.ORCH_RUNNER_EVENT_LOG_MAX_BYTES = String(c.ORCH_RUNNER_EVENT_LOG_MAX_BYTES);
   return {
     databaseUrl: c.ORCH_DATABASE_URL,
     listenHost: c.ORCH_LISTEN_HOST,
@@ -936,18 +805,18 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     trustedProxies: c.ORCH_TRUSTED_PROXIES,
     publicOrigin: c.ORCH_PUBLIC_ORIGIN,
     allowedHosts: c.ORCH_ALLOWED_HOSTS,
-    sessionTtlHours: c.ORCH_SESSION_TTL_HOURS,
-    streamLimits: { perUser: c.ORCH_MAX_USER_STREAMS, perToken: c.ORCH_MAX_TOKEN_STREAMS },
+    sessionTtlHours: k.ORCH_SESSION_TTL_HOURS,
+    streamLimits: { perUser: k.ORCH_MAX_USER_STREAMS, perToken: k.ORCH_MAX_TOKEN_STREAMS },
     instanceId: c.ORCH_INSTANCE_ID,
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
     fakeAgentEnabled: c.ORCH_FAKE_AGENT_ENABLED ?? env.NODE_ENV !== 'production',
     sandbox: {
-      idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
+      idleStopMinutes: k.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       suspendOnShutdown:
         c.ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN ??
         (c.ORCH_SANDBOX_PROVIDER === 'docker' && eventBus.kind === 'memory' ? 'all' : 'none'),
       provider: c.ORCH_SANDBOX_PROVIDER,
-      profile: c.ORCH_SANDBOX_PROFILE,
+      profile: k.ORCH_SANDBOX_PROFILE,
       kubernetes: {
         namespace: c.ORCH_KUBERNETES_NAMESPACE,
         kubeconfigPath: c.ORCH_KUBERNETES_KUBECONFIG,
@@ -965,21 +834,21 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       network: c.ORCH_SANDBOX_NETWORK,
       restrictedNetwork: c.ORCH_SANDBOX_RESTRICTED_NETWORK,
       image: c.ORCH_SANDBOX_IMAGE,
-      allowedRegistries: new Set(c.ORCH_SANDBOX_ALLOWED_REGISTRIES),
-      dockerfileBuilds: c.ORCH_SANDBOX_DOCKERFILE_BUILDS,
+      allowedRegistries: new Set(k.ORCH_SANDBOX_ALLOWED_REGISTRIES),
+      dockerfileBuilds: k.ORCH_SANDBOX_DOCKERFILE_BUILDS,
       agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
       retiredPromptRunnerImagesSet: c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES !== undefined,
-      cpus: c.ORCH_SANDBOX_CPUS,
+      cpus: k.ORCH_SANDBOX_CPUS,
       memoryBytes: baseline.memoryBytes,
       resourceMax,
-      pidsLimit: c.ORCH_SANDBOX_PIDS_LIMIT,
-      maxActive: c.ORCH_MAX_SANDBOXES,
-      maxSessions: c.ORCH_MAX_SESSIONS_PER_SANDBOX,
+      pidsLimit: k.ORCH_SANDBOX_PIDS_LIMIT,
+      maxActive: k.ORCH_MAX_SANDBOXES,
+      maxSessions: k.ORCH_MAX_SESSIONS_PER_SANDBOX,
       runnerServerUrl,
       runnerTls,
       runnerEnv,
-      stopTimeoutSeconds: c.ORCH_STOP_TIMEOUT_SECONDS,
-      monitorIntervalMs: c.ORCH_MONITOR_INTERVAL_MS,
+      stopTimeoutSeconds: k.ORCH_STOP_TIMEOUT_SECONDS,
+      monitorIntervalMs: k.ORCH_MONITOR_INTERVAL_MS,
       runnerConnectTimeoutSeconds: c.ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS,
     },
     agentCredentials: {
@@ -989,7 +858,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     egress: {
       mode: c.ORCH_EGRESS_MODE ?? 'open',
-      allowlist: egressAllowlist,
+      allowlist: k.ORCH_EGRESS_ALLOWLIST,
       proxyUrl: new URL(c.ORCH_EGRESS_PROXY_URL).origin,
       proxyHost: new URL(c.ORCH_EGRESS_PROXY_URL).hostname.replace(/^\[|\]$/g, ''),
       tokenFile: c.ORCH_EGRESS_TOKEN_FILE ?? null,
@@ -997,98 +866,67 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     eventBus,
     selectorWarnings: { eventBus: eventBusWarning, blobStore: blobStoreWarning },
     history: {
-      maxSessionBytes: c.ORCH_SESSION_HISTORY_MAX_BYTES,
-      maxPageBytes: c.ORCH_SESSION_HISTORY_PAGE_MAX_BYTES,
+      maxSessionBytes: k.ORCH_SESSION_HISTORY_MAX_BYTES,
+      maxPageBytes: k.ORCH_SESSION_HISTORY_PAGE_MAX_BYTES,
     },
     blob: {
       store: blobStore,
       storeExplicit: c.ORCH_BLOB_STORE !== undefined,
       dir: c.ORCH_BLOB_DIR,
       s3,
-      toolOutputInlineBytes: c.ORCH_TOOL_OUTPUT_INLINE_BYTES,
-      maxObjectBytes: c.ORCH_BLOB_MAX_OBJECT_BYTES,
-      maxSessionBytes: c.ORCH_BLOB_MAX_SESSION_BYTES,
-      maxStoreBytes: c.ORCH_BLOB_MAX_STORE_BYTES,
+      toolOutputInlineBytes: k.ORCH_TOOL_OUTPUT_INLINE_BYTES,
+      maxObjectBytes: k.ORCH_BLOB_MAX_OBJECT_BYTES,
+      maxSessionBytes: k.ORCH_BLOB_MAX_SESSION_BYTES,
+      maxStoreBytes: k.ORCH_BLOB_MAX_STORE_BYTES,
     },
     attachments: {
-      maxUserCount: c.ORCH_ATTACHMENT_MAX_USER_COUNT,
-      maxUserBytes: c.ORCH_ATTACHMENT_MAX_USER_BYTES,
-      maxUserTotalCount: c.ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT,
-      maxUserTotalBytes: c.ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES,
-      unreferencedTtlHours: c.ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS,
-      referencedTtlHours: c.ORCH_ATTACHMENT_REFERENCED_TTL_HOURS,
+      maxUserCount: k.ORCH_ATTACHMENT_MAX_USER_COUNT,
+      maxUserBytes: k.ORCH_ATTACHMENT_MAX_USER_BYTES,
+      maxUserTotalCount: k.ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT,
+      maxUserTotalBytes: k.ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES,
+      unreferencedTtlHours: k.ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS,
+      referencedTtlHours: k.ORCH_ATTACHMENT_REFERENCED_TTL_HOURS,
     },
-    audit: { retentionDays: c.ORCH_AUDIT_RETENTION_DAYS },
+    audit: { retentionDays: k.ORCH_AUDIT_RETENTION_DAYS },
     runnerChunks: {
-      maxEventBytes: c.ORCH_RUNNER_CHUNK_MAX_BYTES,
-      maxTotalBytes: c.ORCH_RUNNER_CHUNKS_TOTAL_BYTES,
+      maxEventBytes: k.ORCH_RUNNER_CHUNK_MAX_BYTES,
+      maxTotalBytes: k.ORCH_RUNNER_CHUNKS_TOTAL_BYTES,
     },
     runnerInbound: {
-      connectionBytes: c.ORCH_RUNNER_INBOUND_CONNECTION_BYTES,
-      connectionFrames: c.ORCH_RUNNER_INBOUND_CONNECTION_FRAMES,
-      totalBytes: c.ORCH_RUNNER_INBOUND_TOTAL_BYTES,
-      totalFrames: c.ORCH_RUNNER_INBOUND_TOTAL_FRAMES,
+      connectionBytes: k.ORCH_RUNNER_INBOUND_CONNECTION_BYTES,
+      connectionFrames: k.ORCH_RUNNER_INBOUND_CONNECTION_FRAMES,
+      totalBytes: k.ORCH_RUNNER_INBOUND_TOTAL_BYTES,
+      totalFrames: k.ORCH_RUNNER_INBOUND_TOTAL_FRAMES,
     },
     browserRelay: {
-      framesPerSecond: c.ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND,
-      bytesPerSecond: c.ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND,
+      framesPerSecond: k.ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND,
+      bytesPerSecond: k.ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND,
     },
-    runnerClockSkewSeconds: c.ORCH_RUNNER_CLOCK_SKEW_SECONDS,
-    usage: { maxAccountsPerDriver: c.ORCH_USAGE_ACCOUNTS_PER_DRIVER },
+    runnerClockSkewSeconds: k.ORCH_RUNNER_CLOCK_SKEW_SECONDS,
+    usage: { maxAccountsPerDriver: k.ORCH_USAGE_ACCOUNTS_PER_DRIVER },
     webDist: c.ORCH_WEB_DIST,
     gitHost,
-    githubPollIntervalSeconds: c.ORCH_GITHUB_POLL_INTERVAL_SECONDS,
+    gitHostProblems,
+    githubPollIntervalSeconds: k.ORCH_GITHUB_POLL_INTERVAL_SECONDS,
     push: {
       ...loadPushConfig(environmentKeys, env.ORCH_PUSH_ENCRYPTION_KEY),
-      maxSubscriptionsPerUser: c.ORCH_PUSH_SUBSCRIPTIONS_PER_USER,
+      maxSubscriptionsPerUser: k.ORCH_PUSH_SUBSCRIPTIONS_PER_USER,
     },
     environmentKeys,
     externalSecrets: readExternalSecretsConfig(env),
     modelGateway: {
       catalogRefreshHours: c.ORCH_MODEL_CATALOG_REFRESH_HOURS,
-      only: c.ORCH_MODEL_GATEWAY_ONLY,
+      only: k.ORCH_MODEL_GATEWAY_ONLY,
       credentials: modelProviderCredentials(env),
       upstreams: {
-        anthropic: checkedUpstreamUrl(
-          'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
-          c.ORCH_MODEL_GATEWAY_ANTHROPIC_URL,
-        ),
-        openai: checkedUpstreamUrl(
-          'ORCH_MODEL_GATEWAY_OPENAI_URL',
-          c.ORCH_MODEL_GATEWAY_OPENAI_URL,
-        ),
+        anthropic: k.ORCH_MODEL_GATEWAY_ANTHROPIC_URL,
+        openai: k.ORCH_MODEL_GATEWAY_OPENAI_URL,
       },
-      tokenIdleSeconds: c.ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS,
-      usageRetentionDays: c.ORCH_MODEL_USAGE_RETENTION_DAYS,
+      tokenIdleSeconds: k.ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS,
+      usageRetentionDays: k.ORCH_MODEL_USAGE_RETENTION_DAYS,
     },
-    projects: { repoHeadLookup: c.ORCH_REPO_HEAD_LOOKUP },
+    projects: { repoHeadLookup: k.ORCH_REPO_HEAD_LOOKUP },
   };
-}
-
-/**
- * Checks the base URL of a vendor API the model gateway relays to.
- *
- * @param variable - Name of the variable, for the error.
- * @param value - Configured URL.
- * @returns The URL without a trailing slash.
- * @throws Error naming the variable when the value is not an http(s) URL
- *   without credentials, query or fragment.
- */
-function checkedUpstreamUrl(variable: string, value: string): string {
-  const url = URL.parse(value);
-  if (
-    url === null ||
-    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
-    url.username !== '' ||
-    url.password !== '' ||
-    url.search !== '' ||
-    url.hash !== ''
-  ) {
-    throw new Error(
-      `Invalid configuration: ${variable}: must be an http(s) URL without credentials, query or fragment`,
-    );
-  }
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
 function resolveRunnerTls(c: z.infer<typeof ConfigSchema>): AppConfig['sandbox']['runnerTls'] {
@@ -1277,17 +1115,32 @@ function resolveS3(c: z.infer<typeof ConfigSchema>, store: 'local' | 's3'): S3Bl
  * before this decision. Messages name variables only: the key and the
  * webhook secret never appear in an error.
  *
+ * These variables are on their way out: the App they describe is imported
+ * once as a source control connection, then ignored. So nothing here stops
+ * the server. A selector that names no git host, or an App that is
+ * incomplete or not valid, gives `none` and the list of what is wrong: the
+ * App is not used and not imported, and the start-up log says so.
+ *
  * @param c - Parsed environment.
- * @returns The git host configuration.
- * @throws Error listing every missing or invalid GitHub variable.
+ * @returns The git host configuration, and every missing or invalid
+ *   variable when the environment's App could not be used.
  */
-function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
+function resolveGitHost(c: z.infer<typeof ConfigSchema>): {
+  gitHost: GitHostConfig;
+  problems: string[];
+} {
   const hasApp =
     c.ORCH_GITHUB_APP_ID !== undefined ||
     c.ORCH_GITHUB_APP_PRIVATE_KEY !== undefined ||
     c.ORCH_GITHUB_APP_PRIVATE_KEY_FILE !== undefined;
   const provider = c.ORCH_GIT_HOST ?? (hasApp ? 'github' : 'none');
-  if (provider === 'none') return { provider };
+  if (provider === 'none') return { gitHost: { provider }, problems: [] };
+  if (provider !== 'github') {
+    return {
+      gitHost: { provider: 'none' },
+      problems: ['ORCH_GIT_HOST: must be none or github'],
+    };
+  }
 
   const problems: string[] = [];
   if (c.ORCH_GITHUB_APP_ID === undefined) {
@@ -1334,17 +1187,20 @@ function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
     );
   }
   if (problems.length > 0 || c.ORCH_GITHUB_APP_ID === undefined) {
-    throw new Error(`Invalid configuration: ${problems.join('; ')}`);
+    return { gitHost: { provider: 'none' }, problems };
   }
   return {
-    provider,
-    github: {
-      appId: c.ORCH_GITHUB_APP_ID,
-      privateKey,
-      apiUrl,
-      host,
-      webhookSecret,
+    gitHost: {
+      provider,
+      github: {
+        appId: c.ORCH_GITHUB_APP_ID,
+        privateKey,
+        apiUrl,
+        host,
+        webhookSecret,
+      },
     },
+    problems,
   };
 }
 

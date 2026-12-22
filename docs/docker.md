@@ -24,9 +24,11 @@ The `multi` profile adds the services of [Several servers](#several-servers)
 `minio-data` volume, with the same labels.
 
 Set `ORCH_FAKE_AGENT_ENABLED=true` to offer the fake agent for new sessions.
-Compose and Helm default to `false`. For Helm, set `server.fakeAgentEnabled=true`.
-When running the server directly, the setting defaults to `true` unless
-`NODE_ENV=production`. The end-to-end stack explicitly enables it.
+It is for tests and demonstrations: the example env file does not list it,
+and the released images leave it off. For Helm, set
+`server.fakeAgentEnabled=true`. When running the server directly, the fake
+agent is offered unless `NODE_ENV=production`. The end-to-end stack
+explicitly enables it.
 Existing fake sessions remain readable when the setting is off.
 
 ## Sandbox resources
@@ -51,10 +53,10 @@ multi profile uses this setting by default.
 
 After a server crash, runners keep working and reconnect on their own when the
 server returns. If a runner cannot establish a server connection for 30 minutes,
-it suspends itself. Set `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` to change this timeout
-for newly provisioned runners, or set it to `0` to disable it. A nonzero timeout
-must be at least `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` (180 seconds by default)
-after conversion to seconds. The server rejects shorter settings at startup. A graceful
+it suspends itself. This delay is built in. It must cover the time a new
+runner is given to connect, so `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` (180
+seconds by default) may not exceed 1800: the server rejects a longer wait at
+startup. A graceful
 `docker stop` of an individual sandbox also suspends it. Sandbox containers use
 restart policy `no`. When the server observes a suspended runner with its
 volume intact, it records the sandbox as sleeping.
@@ -120,9 +122,9 @@ header. Build requests contain the context without runtime credentials. See
 
 ### Isolation profiles
 
-Set `ORCH_SANDBOX_PROFILE=standard` or `hardened` for newly created sandboxes.
-The installer accepts `--sandbox-profile hardened` and Helm uses
-`sandbox.profile=hardened`. The organization's policy can require hardened
+Choose standard or hardened isolation for newly created sandboxes under
+**Settings → Sandboxes → Isolation**. The installer accepts
+`--sandbox-profile hardened` for a first install. The organization's policy can require hardened
 sandboxes. A stricter policy takes
 effect when compute is created, including when a sleeping sandbox wakes on
 its existing volume. Recreate running sandboxes to apply a profile change.
@@ -160,7 +162,8 @@ Docker uses its built-in seccomp profile and the configured PID limit.
 Kubernetes uses `RuntimeDefault` seccomp and requires the operator to set
 `podPidsLimit` on all eligible kubelets. Declare that actual limit with
 `ORCH_KUBERNETES_POD_PIDS_LIMIT` or Helm's `sandbox.podPidsLimit`. It must be
-at most `ORCH_SANDBOX_PIDS_LIMIT` (512 by default). The declaration does not
+at most the processes of one sandbox (**Settings → Sandboxes → Size**, 512
+by default). The declaration does not
 change the kubelet configuration.
 
 Kubernetes sets `runAsNonRoot` and UID/GID 1001 in both profiles. On clusters
@@ -271,7 +274,8 @@ compose down --volumes --rmi local
 
 Expect a remapped UID, zero capabilities, `NoNewPrivs: 1`, `Seccomp: 2`,
 and finite CPU, memory and PID limits. Repeat with
-`ORCH_SANDBOX_PROFILE=standard` and use `docker exec "$sandbox" sudo -n id`
+standard isolation (a fresh stack without the variable) and use
+`docker exec "$sandbox" sudo -n id`
 to verify sudo runs as container root. On a disposable rootless daemon
 without CPU delegation, startup should fail with the cgroup prerequisite
 in the installer or server logs. Run the tests on separate daemons to
@@ -292,8 +296,9 @@ sets, no-new-privileges, and seccomp filtering.
 - Kubernetes runtime enforcement and pod user namespaces on a real cluster.
   The provider tests verify both Pod specifications against a fake API. On
   an eligible cluster, follow the [Kubernetes smoke test](kubernetes.md#manual-smoke-test-with-kind)
-  with `ORCH_SANDBOX_PROFILE=hardened`, `ORCH_KUBERNETES_POD_PIDS_LIMIT=512`
-  and `ORCH_KUBERNETES_USER_NAMESPACES=true` set on the server. Use a cluster
+  with hardened isolation chosen in Settings → Sandboxes, and
+  `ORCH_KUBERNETES_POD_PIDS_LIMIT=512` and
+  `ORCH_KUBERNETES_USER_NAMESPACES=true` set on the server. Use a cluster
   with kubelet `podPidsLimit: 512` and user namespace support. After a fake
   turn completes, check the pod's `hostUsers` and runner process:
 
@@ -600,8 +605,8 @@ is only in the proxy's log.
 Agents can request different CPU and memory limits on a running sandbox.
 Admins set three tiers per resource in the policy pages: the default of a new
 sandbox, the automatic approval maximum and the approval maximum.
-`ORCH_SANDBOX_CPUS` and `ORCH_SANDBOX_MEMORY_MB` seed the default, and
-`ORCH_SANDBOX_RESOURCE_MAX` is the installation ceiling no tier can exceed.
+**Settings → Sandboxes → Size** gives the starting size, which seeds the
+default, and the installation ceiling no tier can exceed.
 See [Sandbox resource requests](sandbox-resources.md) for ceilings and approvals.
 
 All addressed by name, unversioned paths (dockerode's default):
@@ -790,13 +795,37 @@ reduces the privileges of the daemon itself.
 
 The `multi` profile runs two servers on one host, for testing what
 ARCHITECTURE.md, "Several servers", describes. Not a production setup: one
-host, one MinIO drive, no TLS. To start it, uncomment the "Several servers"
-block of `.env.example` in your `.env` (it sets `COMPOSE_PROFILES=multi`,
-`ORCH_REDIS_URL`, `ORCH_S3_BUCKET` and the MinIO settings), then:
+host, one MinIO drive, no TLS. To start it, add these lines to your `.env`:
+
+```bash
+COMPOSE_PROFILES=multi
+ORCH_REDIS_URL=redis://redis:6379
+ORCH_S3_BUCKET=orch-blobs
+ORCH_S3_ENDPOINT=http://minio:9000
+ORCH_S3_ACCESS_KEY_ID=orch
+ORCH_S3_SECRET_ACCESS_KEY=change-me-minio
+# Host port of the load balancer (server A alone stays on ORCH_HTTP_PORT).
+ORCH_MULTI_HTTP_PORT=8081
+```
+
+then:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up --build
 ```
+
+With your own Redis and S3-compatible store, set the same variables, on
+every server and with the same `ORCH_INSTANCE_ID`. `ORCH_REDIS_URL` is a
+`redis://` or `rediss://` URL, with its password if any (never logged). The
+bucket must exist. `ORCH_S3_REGION` defaults to `us-east-1` (R2 uses
+`auto`), `ORCH_S3_ENDPOINT` stays empty for AWS S3, and an empty key pair
+uses the AWS SDK's default credential chain. `ORCH_S3_FORCE_PATH_STYLE` is
+on by default with an endpoint, and `ORCH_S3_PREFIX` is empty or made of
+segments ending with `/`. On AWS, add a lifecycle rule that aborts
+incomplete multipart uploads. Switching stores does not move existing
+files. `ORCH_INTERNAL_URL` is how the other servers reach this one
+(`http(s)://host:port` without a path): compose sets it for each server,
+and elsewhere it defaults to the listening address and port.
 
 | Service          | Role                                                                                                                                                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

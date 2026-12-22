@@ -7,6 +7,11 @@ import {
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config/config.js';
+import {
+  legacyEnvironmentNotices,
+  NOT_VALID_MESSAGE,
+  startUpRefusals,
+} from '../src/config/legacy-environment.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -254,9 +259,22 @@ it('defaults to suspension on Docker with a single server and disables it for re
     suspendOnShutdown: 'none',
     runnerEnv: { ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '0' },
   });
-  expect(() => loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '-1' })).toThrow(
-    /ORCH_SANDBOX_ORPHAN_STOP_MINUTES/,
-  );
+  // The orphan stop delay is built in now (30 minutes with Docker, never on
+  // Kubernetes): its variable left the environment. A value that is not
+  // valid no longer stops the server: it is ignored, the built-in delay
+  // applies, and the start says so with a warning that names the variable.
+  const ignored = { ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '-1' };
+  expect(loadConfig(ignored).sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES).toBe('30');
+  expect(legacyEnvironmentNotices(ignored)).toEqual([
+    {
+      level: 'warn',
+      message: NOT_VALID_MESSAGE,
+      fields: { variables: [{ variable: 'ORCH_SANDBOX_ORPHAN_STOP_MINUTES' }] },
+    },
+  ]);
+  expect(startUpRefusals(ignored)).toEqual([]);
+  // Whether a deliberate stop suspends the sandboxes stays a hosting
+  // variable: a value that is not valid still stops the server.
   expect(() => loadConfig({ ...env, ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: 'invalid' })).toThrow(
     /ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN/,
   );

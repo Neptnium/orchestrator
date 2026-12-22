@@ -2,6 +2,11 @@ import { readFileSync } from 'node:fs';
 import { egressAllowed } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/config.js';
+import {
+  legacyEnvironmentNotices,
+  REFUSED_MESSAGE,
+  startUpRefusals,
+} from '../config/legacy-environment.js';
 import { DEFAULT_EGRESS_ALLOWLIST, parseEgressAllowlist, urlHostRule } from './egress-allowlist.js';
 import { egressProxyEnvironment } from './egress-environment.js';
 
@@ -137,9 +142,52 @@ describe('config: egress', () => {
 
   it('refuses an unknown mode, an invalid rule and a proxy URL with credentials or a path', () => {
     expect(() => loadConfig({ ...base, ORCH_EGRESS_MODE: 'closed' })).toThrow(/ORCH_EGRESS_MODE/);
-    expect(() => loadConfig({ ...base, ORCH_EGRESS_ALLOWLIST: '*' })).toThrow(
-      /ORCH_EGRESS_ALLOWLIST/,
-    );
+    // The allowlist left the environment (Settings › Network), so a rule that
+    // is not one no longer stops the server. It is refused all the same: a
+    // wildcard would defeat restricted egress. Nothing of the value is
+    // applied, the built-in list stays alone (so nothing is imported), and
+    // the start-up log says so as an error, naming the variable and the page.
+    for (const value of ['*', 'default,*', 'default,*.com', 'example.com,*']) {
+      const env = { ...base, ORCH_EGRESS_ALLOWLIST: value };
+      const { allowlist } = loadConfig(env).egress;
+      expect(allowlist, value).toEqual(parseEgressAllowlist(undefined));
+      expect(egressAllowed(allowlist, 'example.com', 443), value).toBe(false);
+      expect(legacyEnvironmentNotices(env), value).toEqual([
+        {
+          level: 'error',
+          message: REFUSED_MESSAGE,
+          fields: {
+            variables: [
+              {
+                variable: 'ORCH_EGRESS_ALLOWLIST',
+                page: 'Settings › Network › Allowed hosts',
+                applies: 'the built-in list alone',
+              },
+            ],
+          },
+        },
+      ]);
+      // Once the Network area was imported the app decides: the variable is
+      // ignored like any other that moved, with a warning.
+      expect(
+        legacyEnvironmentNotices(env, new Set(['network'])).map(({ level }) => level),
+        value,
+      ).toEqual(['warn']);
+      expect(startUpRefusals(env), value).toEqual([]);
+    }
+    // A list that replaced the built-in one may be narrower than it: the
+    // built-in list could open hosts the operator had closed. With a rule
+    // that is not one, such a list still stops the start, as it always did,
+    // until the Network area is imported; then it is ignored like the others.
+    for (const value of ['registry.internal,*.com', 'registry.internal,not a host!']) {
+      const env = { ...base, ORCH_EGRESS_ALLOWLIST: value };
+      expect(startUpRefusals(env), value).toEqual([
+        expect.stringMatching(
+          /^ORCH_EGRESS_ALLOWLIST: expected .*Settings › Network › Allowed hosts/,
+        ),
+      ]);
+      expect(startUpRefusals(env, new Set(['network'])), value).toEqual([]);
+    }
     for (const url of ['http://u:p@proxy:3128', 'http://proxy:3128/x', 'https://proxy:3128']) {
       expect(() => loadConfig({ ...base, ORCH_EGRESS_PROXY_URL: url })).toThrow(
         /ORCH_EGRESS_PROXY_URL/,

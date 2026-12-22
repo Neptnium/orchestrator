@@ -7,10 +7,10 @@ sessions keep the image they started with.
 
 ## Use a registry image
 
-The administrator sets `ORCH_SANDBOX_ALLOWED_REGISTRIES` to a comma-separated
-list of exact registry hosts, including the port when required. For example,
-`registry.example.com,registry.example.net:5000,docker.io` allows those
-three registries. Docker Hub names use `docker.io`. An empty list disables
+The administrator lists the registries under **Settings → Sandboxes →
+Project images**: exact registry hosts, including the port when required.
+For example, `registry.example.com`, `registry.example.net:5000` and
+`docker.io` allow those three registries. Docker Hub names use `docker.io`. An empty list disables
 custom registry pulls.
 
 Build and publish the image from the same official sandbox base installed on
@@ -39,8 +39,8 @@ sandbox.
 
 ## Build a repository Dockerfile
 
-Set `ORCH_SANDBOX_DOCKERFILE_BUILDS=true` to allow administrators to select
-**Repository Dockerfile** for their projects. Enable it for repositories
+Turn on Dockerfile builds under **Settings → Sandboxes → Project images** to
+allow administrators to select **Repository Dockerfile** for their projects. Enable it for repositories
 you trust to run build steps on the Docker host. The server reads the
 Dockerfile and its context from the project's default branch over HTTPS.
 Private repositories use a configured source control connection with fetch

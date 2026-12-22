@@ -438,8 +438,7 @@ What the agent process gets:
 The token is bound to the session, its sandbox's current generation and the
 sandbox's address, and revoked when the session stops or ends, the sandbox
 stops, crashes or is provisioned again, or the runner restarts the agent (a
-new token replaces it). It also expires after
-`ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS` (24 hours) without a request: a
+new token replaces it). It also expires after 24 hours without a request: a
 session left idle longer fails its next model request; restart it. When the key
 goes away (or the account becomes a subscription), the next model request of
 its sessions is refused (`key_not_configured`).

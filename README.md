@@ -26,6 +26,13 @@ cp deploy/compose/.env.example deploy/compose/.env
 docker compose -f deploy/compose/docker-compose.yml up --build
 ```
 
+`.env` holds what belongs to hosting: the port, the public address, the
+database, Docker. Every line is optional for a local trial, and
+[the install guide](docs/install.md#environment-reference) lists them all.
+Sandbox sizes, limits and retention are set in the app, under Settings. Keys
+and credentials go in a separate secrets file (see
+[Encryption key](#encryption-key)).
+
 After pulling an update, rebuild with the same Compose profiles you use.
 Include `--profile agents` if you use real agents.
 
@@ -87,7 +94,9 @@ a configuration error naming the missing one.
 
 Project environment values and source control connections (GitHub, GitLab)
 are stored encrypted with `ORCH_ENVIRONMENT_KEY`. The server also uses it to
-seal the internal runner CA signing key unless you supply a CA. On a new
+seal the internal runner CA signing key unless you supply a CA. It lives in
+the secrets file, `.env.secrets`, for which
+`deploy/compose/.env.secrets.example` is a starting point. On a new
 installation, set the key from the repository root. See
 [Runner channel TLS](docs/runner-tls.md) for existing sandboxes and external CAs. The file is
 made readable by you only first, and each step runs only if the one before

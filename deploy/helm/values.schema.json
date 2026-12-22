@@ -12,7 +12,8 @@
       "additionalProperties": false,
       "properties": {
         "fakeAgentEnabled": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Offers the fake agent, for tests and demonstrations. Not set by default; when set, true or false, it wins over ORCH_FAKE_AGENT_ENABLED in server.existingSecret."
         },
         "image": {
           "type": "string"
@@ -167,10 +168,12 @@
         "orphanStopMinutes": {
           "type": "number",
           "minimum": 0,
-          "maximum": 35791
+          "maximum": 35791,
+          "description": "Deprecated: the value is now built in (a sandbox Pod is never suspended by its runner). A value set here still applies in this release and the next one, then is ignored. Accepted so existing values files still validate."
         },
         "profile": {
-          "enum": ["standard", "hardened"]
+          "enum": ["standard", "hardened"],
+          "description": "Deprecated: now set in the app, under Settings > Sandboxes. A value set here is passed to the server once, for the import of that page, then ignored. Accepted so existing values files still validate."
         },
         "userNamespaces": {
           "type": "boolean"
@@ -215,13 +218,16 @@
         },
         "cpus": {
           "type": "number",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "description": "Deprecated: now set in the app, under Settings > Sandboxes. A value set here is passed to the server once, for the import of that page, then ignored. Accepted so existing values files still validate."
         },
         "memoryMiB": {
           "type": "integer",
-          "minimum": 64
+          "minimum": 64,
+          "description": "Deprecated: now set in the app, under Settings > Sandboxes. A value set here is passed to the server once, for the import of that page, then ignored. Accepted so existing values files still validate."
         },
         "resourceMax": {
+          "description": "Deprecated: now set in the app, under Settings > Sandboxes. A value set here is passed to the server once, for the import of that page, then ignored. Accepted so existing values files still validate.",
           "type": ["object", "null"],
           "additionalProperties": false,
           "required": ["cpus", "memoryBytes"],
@@ -232,7 +238,8 @@
         },
         "maxActive": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Deprecated: now set in the app, under Settings > Sandboxes. A value set here is passed to the server once, for the import of that page, then ignored. Accepted so existing values files still validate."
         }
       }
     },

@@ -1,8 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadConfigFromEnv } from './config.js';
+import { ConfigError, DEFAULT_AGENT_DEADLINES, loadConfigFromEnv } from './config.js';
 import { createLogger } from './log.js';
 
 const valid = {
@@ -67,11 +66,38 @@ describe('loadConfigFromEnv', () => {
     ).toThrow(/must be a PEM CA certificate/);
   });
 
-  it('uses the same detach and cleanup defaults as the Compose example', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+  it('agrees with the server on the agent deadlines', () => {
+    // The deadlines are constants of the runner. The server keeps a copy, to
+    // tell a value an operator had changed from a default written out, and
+    // hands a runner any deadline its environment still sets. The two
+    // packages share no module, so the server's copy is read from its source.
+    const server = readFileSync(
+      new URL('../../server/src/config/legacy-environment.ts', import.meta.url),
+      'utf8',
     );
-    expect(loadConfigFromEnv({ ...example, ...valid })).toEqual(loadConfigFromEnv(valid));
+    const copy = (variable: string): number => {
+      const declared = new RegExp(`${variable}: constant\\(([\\d_]+), deadlineMs\\)`).exec(server);
+      expect(declared, variable).not.toBeNull();
+      return Number(declared?.[1]?.replaceAll('_', ''));
+    };
+    const deadlines = {
+      ORCH_AGENT_STARTUP_TIMEOUT_MS: copy('ORCH_AGENT_STARTUP_TIMEOUT_MS'),
+      ORCH_AGENT_CANCEL_GRACE_MS: copy('ORCH_AGENT_CANCEL_GRACE_MS'),
+      ORCH_AGENT_DETACH_GRACE_MS: copy('ORCH_AGENT_DETACH_GRACE_MS'),
+      ORCH_AGENT_STOP_GRACE_MS: copy('ORCH_AGENT_STOP_GRACE_MS'),
+    };
+    expect(deadlines).toEqual({
+      ORCH_AGENT_STARTUP_TIMEOUT_MS: DEFAULT_AGENT_DEADLINES.agentStartupTimeoutMs,
+      ORCH_AGENT_CANCEL_GRACE_MS: DEFAULT_AGENT_DEADLINES.agentCancelGraceMs,
+      ORCH_AGENT_DETACH_GRACE_MS: DEFAULT_AGENT_DEADLINES.agentDetachGraceMs,
+      ORCH_AGENT_STOP_GRACE_MS: DEFAULT_AGENT_DEADLINES.agentStopGraceMs,
+    });
+    // An environment that writes the server's values out, as an env file of
+    // the previous release did, gives the runner it has without them.
+    const written = Object.fromEntries(
+      Object.entries(deadlines).map(([name, value]) => [name, String(value)]),
+    );
+    expect(loadConfigFromEnv({ ...valid, ...written })).toEqual(loadConfigFromEnv(valid));
   });
 
   it('reads optional variables and maps http to ws', () => {
