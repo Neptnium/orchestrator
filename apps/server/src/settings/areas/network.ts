@@ -9,7 +9,8 @@ function ruleKey(rule: EgressRule): string {
 /** Network settings: the hosts sandboxes may reach in restricted egress mode. */
 export const networkArea: InstallationSettingsArea<'network'> = {
   area: 'network',
-  servedFromStore: false,
+  // The egress decision reads the store (`readInstallationEgressRules`).
+  servedFromStore: true,
   fromConfig: ({ egress }) => {
     // ORCH_EGRESS_ALLOWLIST arrives parsed, its `default` word already
     // replaced by the built-in list: find that list again, the rest is what

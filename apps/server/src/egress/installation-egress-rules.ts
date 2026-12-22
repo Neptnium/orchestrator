@@ -1,0 +1,81 @@
+import type { EgressRule, InstallationAllowedHosts } from '@app/protocol';
+import type { AppConfig } from '../config/config.js';
+import type { DbOrTx } from '../db/database.js';
+import {
+  type InstallationSettingsSnapshot,
+  readImportedAreas,
+  readInstallationSettings,
+} from '../settings/installation-settings-store.js';
+import { parseEgressAllowlist } from './egress-allowlist.js';
+
+/** The setting that holds the installation's allowed hosts. */
+const ALLOWED_HOSTS_KEY = 'network.allowedHosts';
+
+/**
+ * The rules an allowed-hosts setting stands for: the built-in list when it
+ * is switched on, then the rules an administrator added.
+ *
+ * @remarks
+ * The built-in list is `DEFAULT_EGRESS_ALLOWLIST`, parsed as the word
+ * `default` of `ORCH_EGRESS_ALLOWLIST` was. A rule both lists hold is kept
+ * once. An allowlist decides by membership, so the order is only for
+ * display.
+ *
+ * @param hosts - The setting's value.
+ * @returns The rules, the built-in ones first.
+ */
+export function allowedHostRules(hosts: InstallationAllowedHosts): EgressRule[] {
+  const rules = new Map<string, EgressRule>();
+  const add = (rule: EgressRule) =>
+    rules.set(`${rule.wildcard ? '*.' : ''}${rule.host}|${String(rule.port ?? '')}`, rule);
+  if (hosts.builtIn) for (const rule of parseEgressAllowlist(undefined)) add(rule);
+  for (const { host, wildcard, port } of hosts.rules) add({ host, wildcard, port });
+  return [...rules.values()];
+}
+
+/**
+ * Whether the store decides the allowed hosts yet, by the import's own rule
+ * (`environment-import.ts`): once the network area is marked as imported,
+ * or once the setting was saved in the app or imported for good.
+ *
+ * @remarks
+ * Before that, the import has not run on this database (or failed): its
+ * warning says the environment stays in effect, and it must, since the
+ * default list in its place could let sandboxes reach hosts the operator
+ * left out of `ORCH_EGRESS_ALLOWLIST`.
+ *
+ * @param snapshot - The installation settings.
+ * @param importedAreas - The areas marked as imported.
+ * @returns True when the stored value (or the default) decides.
+ */
+export function storeDecidesAllowedHosts(
+  snapshot: Pick<InstallationSettingsSnapshot, 'stored'>,
+  importedAreas: ReadonlySet<string>,
+): boolean {
+  const row = snapshot.stored.get(ALLOWED_HOSTS_KEY);
+  return importedAreas.has('network') || (row !== undefined && row.source !== 'environment');
+}
+
+/**
+ * Reads the installation's egress rules: the allowed hosts of Settings ›
+ * Network, from Postgres at each call.
+ *
+ * @remarks
+ * Nothing is cached: an administrator's change applies to the next
+ * connection a sandbox opens. Until the store decides (see
+ * {@link storeDecidesAllowedHosts}), the configuration's
+ * `ORCH_EGRESS_ALLOWLIST` does.
+ *
+ * @param db - Database or transaction for the read.
+ * @param config - The configuration, for the environment's allowlist.
+ * @returns The rules every restricted sandbox may reach.
+ */
+export async function readInstallationEgressRules(
+  db: DbOrTx,
+  config: Pick<AppConfig, 'egress'>,
+): Promise<EgressRule[]> {
+  const snapshot = await readInstallationSettings(db);
+  const importedAreas = await readImportedAreas(db);
+  if (!storeDecidesAllowedHosts(snapshot, importedAreas)) return [...config.egress.allowlist];
+  return allowedHostRules(snapshot.values[ALLOWED_HOSTS_KEY]);
+}

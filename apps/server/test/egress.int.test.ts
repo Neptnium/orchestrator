@@ -4,10 +4,16 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EGRESS_DECISION_PATH, type EgressDecision, type Me } from '@app/protocol';
+import { EGRESS_DECISION_PATH, type EgressDecision, egressAllowed, type Me } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EgressService, type ResolveAddresses } from '../src/egress/egress.service.js';
+import {
+  readStoredInstallationSettings,
+  resetInstallationSetting,
+  writeInstallationSetting,
+} from '../src/settings/installation-settings-store.js';
 import { ApiClient, waitFor } from './harness.js';
 import {
   attach,
@@ -23,6 +29,8 @@ let test: SettingsTestServer;
 let proxy: ApiClient;
 let egress: EgressService;
 let resolve: ResolveAddresses;
+/** The allowlist the server started with (`ORCH_EGRESS_ALLOWLIST`, parsed). */
+let allowlist: AppConfig['egress']['allowlist'];
 /** Address the stub provider gives the next restricted sandbox. */
 let nextAddress = 10;
 /** Directory of the proxy credential the server writes. */
@@ -60,6 +68,7 @@ beforeAll(async () => {
     ORCH_EGRESS_TOKEN_FILE: tokenFile,
   });
   proxy = new ApiClient(test.server.url);
+  allowlist = test.config.egress.allowlist;
   egress = test.server.app.get(EgressService);
   resolve = egress.resolveAddresses;
 });
@@ -122,6 +131,138 @@ describe('a sandbox in restricted mode', () => {
       no_proxy: 'localhost,127.0.0.1,::1,orch-server',
       NODE_USE_ENV_PROXY: '1',
     });
+  });
+});
+
+describe("the installation's allowed hosts (Settings › Network)", () => {
+  /** The database the server runs on. */
+  const db = () => test.server.app.get<Db>(DATABASE);
+
+  it('are imported from ORCH_EGRESS_ALLOWLIST and decide as the variable did', async () => {
+    const stored = (await readStoredInstallationSettings(db())).get('network.allowedHosts');
+    expect(stored).toMatchObject({
+      source: 'imported',
+      value: {
+        builtIn: false,
+        rules: [
+          { host: 'allowed.example', wildcard: false, port: null },
+          { host: 'cdn.example', wildcard: true, port: 8443 },
+        ],
+      },
+    });
+    const marks = await db().selectFrom('installation_settings_imports').select('area').execute();
+    expect(marks.map(({ area }) => area)).toContain('network');
+
+    const { session, address } = await restrictedSession();
+    await attach(test, session);
+    for (const [host, port] of [
+      ['allowed.example', 443],
+      ['allowed.example', 80],
+      ['allowed.example', 22],
+      ['a.cdn.example', 8443],
+      ['a.cdn.example', 443],
+      ['cdn.example', 8443],
+      ['registry.npmjs.org', 443],
+      ['other.example', 443],
+    ] as const) {
+      const expected = egressAllowed(test.config.egress.allowlist, host, port);
+      expect({ host, port, allow: (await decide(address, host, port)).allow }).toEqual({
+        host,
+        port,
+        allow: expected,
+      });
+    }
+  });
+
+  it('apply a saved value at the next decision, with or without the built-in list', async () => {
+    const project = await createProject(test.api);
+    const { session, address } = await restrictedSession({ projectId: project.id });
+    await attach(test, session);
+    const user = await test.api.json<Me>('GET', '/api/auth/me');
+    try {
+      await writeInstallationSetting(
+        db(),
+        'network.allowedHosts',
+        { builtIn: true, rules: [{ host: 'saved.example', wildcard: false, port: null }] },
+        user.id,
+      );
+      expect((await decide(address, 'saved.example')).allow).toBe(true);
+      expect((await decide(address, 'registry.npmjs.org')).allow).toBe(true);
+      // The variable no longer decides.
+      expect((await decide(address, 'allowed.example')).allow).toBe(false);
+
+      await writeInstallationSetting(
+        db(),
+        'network.allowedHosts',
+        { builtIn: false, rules: [] },
+        user.id,
+      );
+      expect((await decide(address, 'saved.example')).allow).toBe(false);
+      expect((await decide(address, 'registry.npmjs.org')).allow).toBe(false);
+      // The repository host is still allowed: it is not part of the setting.
+      expect((await decide(address, 'example.com')).allow).toBe(true);
+
+      // Reset: the default, the built-in list alone.
+      await resetInstallationSetting(db(), 'network.allowedHosts');
+      expect((await decide(address, 'registry.npmjs.org')).allow).toBe(true);
+      expect((await decide(address, 'allowed.example')).allow).toBe(false);
+    } finally {
+      await writeInstallationSetting(
+        db(),
+        'network.allowedHosts',
+        {
+          builtIn: false,
+          rules: [
+            { host: 'allowed.example', wildcard: false, port: null },
+            { host: 'cdn.example', wildcard: true, port: 8443 },
+          ],
+        },
+        user.id,
+      );
+    }
+  });
+
+  it('leave the environment in effect while the import has not run', async () => {
+    const { session, address } = await restrictedSession();
+    await attach(test, session);
+    const rows = await db()
+      .selectFrom('installation_settings')
+      .selectAll()
+      .where('key', '=', 'network.allowedHosts')
+      .execute();
+    const marks = await db()
+      .selectFrom('installation_settings_imports')
+      .selectAll()
+      .where('area', '=', 'network')
+      .execute();
+    try {
+      // As after a failed first import: no mark, at most the copy an
+      // older start made.
+      await db()
+        .deleteFrom('installation_settings_imports')
+        .where('area', '=', 'network')
+        .execute();
+      await db()
+        .updateTable('installation_settings')
+        .set({ source: 'environment' })
+        .where('key', '=', 'network.allowedHosts')
+        .execute();
+      test.config.egress.allowlist = [{ host: 'env-only.example', wildcard: false, port: null }];
+      expect((await decide(address, 'env-only.example')).allow).toBe(true);
+      expect((await decide(address, 'allowed.example')).allow).toBe(false);
+      // Not the default list in its place.
+      expect((await decide(address, 'registry.npmjs.org')).allow).toBe(false);
+    } finally {
+      test.config.egress.allowlist = allowlist;
+      await db()
+        .deleteFrom('installation_settings')
+        .where('key', '=', 'network.allowedHosts')
+        .execute();
+      if (rows.length > 0) await db().insertInto('installation_settings').values(rows).execute();
+      if (marks.length > 0) {
+        await db().insertInto('installation_settings_imports').values(marks).execute();
+      }
+    }
   });
 });
 
