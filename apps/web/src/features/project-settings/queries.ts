@@ -61,7 +61,8 @@ export function inheritedEnvironmentQuery(project: Project) {
 /**
  * Query of an organization's policy, which a project inherits its sandbox
  * size from. Any member may read it (`organization.read`). The key is the
- * one the Policies page uses, so a change saved there shows here.
+ * one the settings pages that edit the policy use, so a change saved there
+ * shows here.
  *
  * @param organizationId - The project's organization.
  * @returns Query options for `GET /api/organizations/:id/policies`.

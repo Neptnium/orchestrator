@@ -42,16 +42,20 @@ changed them).
 
 ## Sandbox capacity
 
-**Settings → Sandboxes → Running at once** caps active session sandboxes
-across the installation (5 by default). The organization's policy exposes `sandboxConcurrency` with
-optional `perUser` and `perProject` caps. A cap left unset adds no restriction.
-For multi-user installations, a recommended per-user
-cap is about 80% of the global cap (4 with the stock cap of 5). A per-project
-cap of 8 is a starting point for installations with a higher global cap.
-Usage settings can also set stricter sandbox quotas for the organization,
-a project, or a member. The per-user policy cap includes the user's
-project-less sandboxes. Sleeping sandboxes are exempt until they wake. A
-wake refused at capacity can be retried after a slot frees up.
+**Settings → Sandboxes → Running at once** sets how much runs at the same
+time, counted across the installation. The server limit caps the sandboxes
+running at once on the server (5 by default). Under it, optional limits cap
+the sandboxes in total, per person and per project, and, under Advanced, the
+sessions open in total and per person. An empty limit adds no restriction.
+These limits used to be set in the usage budgets and the organization's
+policy ([upgrading](upgrade.md#limits-running-at-once)).
+
+For multi-user installations, a per-person limit of about 80% of the server
+limit (4 with the stock 5) keeps one person from taking every slot; a
+per-project limit of 8 is a starting point for installations with a higher
+server limit. The per-person limit counts the person's project-less
+sandboxes too. Sleeping sandboxes are exempt until they wake. A wake refused
+at capacity can be retried after a slot frees up.
 
 ## Docker Compose
 

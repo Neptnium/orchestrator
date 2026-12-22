@@ -419,9 +419,9 @@ it('shows each control with the value in effect, the policy included, and saves 
     document.querySelector<HTMLSelectElement>('form[aria-label="Isolation"] select')?.value,
   ).toBe('hardened');
   expect(field<HTMLInputElement>('Disk of one sandbox (GiB)')!.value).toBe('20');
-  expect(
-    hasText('Set by the workspace policy (Policies page): saving here makes this the one setting.'),
-  ).toBe(true);
+  expect(hasText('Set by the workspace policy: saving here makes this the one setting.')).toBe(
+    true,
+  );
 
   // One place: the value saved is the server's, and the save says it replaces
   // the policy's (fold); a wider list is said before saving.

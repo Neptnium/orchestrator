@@ -2373,7 +2373,11 @@ open project and session streams to recheck access from Postgres.
 
 ### Organization policies
 
-Organization owners and admins edit **Settings → Policies**. The API accepts a
+Organization owners and admins edit each field on the settings page of its
+subject: **Settings → Agents and models** (agents, models, maximum approval
+mode), **Data** (anonymous artifact links), **Sandboxes** (size, caps,
+isolation, project images), **Network** (egress, project hosts, MCP servers)
+and **Source control** (merge rules). The API accepts a
 full policy object via `PUT /api/organizations/:id/policies`; `{}` clears every
 requirement. `GET` and `PUT` return `PolicySettings`, with the stored `policy`,
 `sandboxResourceBounds` and `affectedProjects`. Each affected project has its
@@ -7482,8 +7486,8 @@ with `PATCH /api/projects/:id`:
   An older runner without the `project.mcp` capability cannot attach a project
   session with MCP declarations.
 - The organization's policy can limit the exact MCP declarations.
-  A disallowed configuration blocks new sessions and is reported in
-  **Settings → Policies**. The runner environment route checks again when
+  A disallowed configuration blocks new sessions and is reported on
+  **Settings → Network** (MCP servers). The runner environment route checks again when
   delivering declarations.
 - Agents report MCP tool activity using the existing `tool.call` and
   `tool.result` events. See [Real agents](real-agents.md#project-mcp-servers)

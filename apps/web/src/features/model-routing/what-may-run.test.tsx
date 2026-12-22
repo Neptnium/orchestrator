@@ -186,7 +186,7 @@ it('is read only for an instance administrator who is a member, hidden for a mem
   cleanup();
 
   await renderPage({ allowedAgents: ['codex'] }, 'member', false);
-  await waitFor(() => hasText('Only an admin can manage model routing.'));
+  await waitFor(() => hasText('The server administrator sets model access and routing.'));
   expect(document.querySelector('form[aria-label="What may run"]')).toBeNull();
 });
 

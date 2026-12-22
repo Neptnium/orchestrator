@@ -69,6 +69,25 @@ updated. Reload this tab." with a Reload button; they never reload by
 themselves. During an update with several servers, the notice can show until
 every server runs the same version.
 
+## No rolling update for this release
+
+Several servers (more than one Helm replica, or Compose on several hosts):
+stop every server of the previous version before the first upgraded one
+starts. This release cannot be rolled out one server at a time, whatever
+[Startup and rolling updates](#startup-and-rolling-updates) allows for
+others. The steps that need it:
+
+- [Approvals to merge per team removed](#approvals-to-merge-per-team-removed);
+- ["Require an approved review" removed](#require-an-approved-review-removed);
+- [Web Push key](#web-push-key);
+- [Limits running at once](#limits-running-at-once);
+- [Sandboxes page: one place for isolation, images and caps](#sandboxes-page-one-place-for-isolation-images-and-caps).
+
+Each of these sections says what a server of the previous version would do
+if it still ran. A single Compose or Helm server has nothing to do: it
+restarts as a whole. A browser tab left open on the previous version notices
+the new build and asks to reload.
+
 ## Settings copied from the environment
 
 Sandbox sizes, limits, retention periods and similar behaviour moved from
@@ -282,7 +301,7 @@ Other changes to the example files and the deployment:
 
 The policy's list of host patterns that projects could add ("Limit extra
 egress hosts") becomes one choice: Settings › Network, "Projects can add
-their own hosts", also on the Policies page. A migration
+their own hosts". A migration
 (`project-hosts-checkbox`) turns each stored policy as follows:
 
 - No list: projects could add any host. Unchanged: the choice is on.
@@ -431,7 +450,7 @@ does not expect the imported rows.
 ## Approvals to merge per team removed
 
 The approvals a merge needs are now the organization's number
-(**Settings → Policies**) and the project's own number (project settings),
+(**Settings → Source control**, Merge rules) and the project's own number (project settings),
 the larger of the two. The number per team, which applied to every project a
 team was granted on, is gone.
 
@@ -443,8 +462,7 @@ find that 3 in the project's settings, where its administrators can change
 it. Projects without a team number are untouched. The migration writes no
 audit event.
 
-Several servers: stop every server of the previous version before the first
-upgraded one starts (no rolling update for this step). A server of the
+Several servers: stop them all first ([no rolling update for this release](#no-rolling-update-for-this-release)). A server of the
 previous version can still try to save a number for a team, and the migration
 takes an exclusive lock on `organizations`. A single Compose or Helm server
 has nothing to do.
@@ -455,8 +473,8 @@ and a settings save made at the very moment of the migration can fail once,
 or make the new server fail its first start and succeed at the next.
 
 What changes afterwards: granting a team on a project no longer raises the
-approvals that project needs, and a team's number is no longer shown on the
-Policies page or in the inheritance card. Set the number on the project, or
+approvals that project needs, and a team's number is no longer shown in the
+settings or in the inheritance card. Set the number on the project, or
 on the organization for all of them.
 
 ## "Require an approved review" removed
@@ -477,8 +495,7 @@ was on (its default). Check these projects after the upgrade:
 - to let the agent merge on its own again, set the project's "Approvals to
   merge" to None, if the organization asks for none either.
 
-Several servers: stop every server of the previous version before the first
-upgraded one starts (no rolling update for this step). A server of the
+Several servers: stop them all first ([no rolling update for this release](#no-rolling-update-for-this-release)). A server of the
 previous version reads a missing switch as on, and the migration takes an
 exclusive lock on `projects`. A single Compose or Helm server has nothing to
 do.
@@ -604,8 +621,7 @@ key; a start-up warning says whether to keep it or remove it.
   the stored key. It generates a new VAPID pair and removes every browser
   subscription, which were bound to the old public key. Each user turns push
   notifications off and on again in Settings.
-- Several servers: stop every server of the previous version before the
-  first upgraded one starts (no rolling update for this step). A previous
+- Several servers: stop them all first ([no rolling update for this release](#no-rolling-update-for-this-release)). A previous
   server cannot open the resealed key, and one still serving can store a key
   sealed the old way; an upgraded server reseals such a key when it next
   needs it, but the old server answers 503 meanwhile.
@@ -693,8 +709,7 @@ These limits are now set by the server administrator, and count across the
 installation (there is one organization per installation): an organization
 administrator no longer sets them in the budgets or the policy.
 
-Several servers: stop every server of the previous version before the first
-upgraded one starts (no rolling update for this step). The concurrency
+Several servers: stop them all first ([no rolling update for this release](#no-rolling-update-for-this-release)). The concurrency
 limits and their fields are gone from the budgets and the policy, so the
 Usage and budgets and the Sandbox settings pages of one version cannot read
 the other version's answers. A single Compose or Helm server has nothing to
@@ -714,8 +729,32 @@ Settings › Sandboxes shows the isolation, the project image registries, the
 Dockerfile builds and the process and disk caps in effect, the workspace
 policy's included, and a save there replaces the policy's restriction only
 when it says so. A server of the previous version answers this page without
-those values: upgrade within the release's maintenance window (stop the old
-servers first), and reload a tab left open.
+those values: stop the old servers first ([no rolling update for this release](#no-rolling-update-for-this-release)), and
+reload a tab left open.
+
+## Policies page removed
+
+Settings › Policies is gone: each field of the organization's policy is set
+on the page of its subject, and the search of the settings finds it by its
+old name too. `/settings/organization/policies` and
+`/settings/policy-defaults` open Settings › Agents and models.
+
+| Field of the former Policies page                          | Now                                          |
+| ---------------------------------------------------------- | -------------------------------------------- |
+| Allowed agents, allowed models, maximum approval mode      | Settings › Agents and models, "What may run" |
+| Anonymous artifact links                                   | Settings › Data, "Public links"              |
+| Sandbox size (the tiers)                                   | Settings › Sandboxes › Size                  |
+| Disk and process caps                                      | Settings › Sandboxes, "Server limits"        |
+| Require hardened sandboxes                                 | Settings › Sandboxes, "Isolation"            |
+| Custom image registries, Dockerfile builds                 | Settings › Sandboxes, "Project images"       |
+| Active sandboxes per user / per project                    | Settings › Sandboxes, "Running at once"      |
+| Require restricted egress, hosts projects add, MCP servers | Settings › Network                           |
+| Require review before merging, approvals to merge          | Settings › Source control, "Merge rules"     |
+
+Nothing is migrated by this step. The policy API is unchanged:
+`GET` and `PUT /api/organizations/:id/policies` (and their alias
+`/api/settings/policy-defaults`) keep reading and replacing the whole
+policy for scripts and API clients.
 
 ## Docker Compose
 

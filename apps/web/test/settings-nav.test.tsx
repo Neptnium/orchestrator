@@ -5,6 +5,7 @@ import {
   BUDGETS_SETTINGS_PAGE_PATH,
   CONTEXT_SETTINGS_PAGE_PATH,
   MEMORY_SETTINGS_PAGE_PATH,
+  ORGANIZATION_DATA_SETTINGS_PATH,
   SANDBOX_SETTINGS_PAGE_PATH,
   SIGN_IN_SETTINGS_PAGE_PATH,
   type OrganizationRole,
@@ -112,11 +113,8 @@ const ORGANIZATION = [
   'Usage and budgets',
   'Data',
   'Audit log',
-  'Policies',
 ];
 const INSTANCE = ['Sign-in', 'Agents and models', 'Source control'];
-/** What an organization admin may open: the organization's data is its owners'. */
-const ADMIN_ORGANIZATION = ORGANIZATION.filter((label) => label !== 'Data');
 
 /**
  * Labels of the open page's section tabs, and the current one.
@@ -171,14 +169,17 @@ describe('the settings navigation', () => {
     expect(entries('Personal')).toEqual(PERSONAL);
     expect(entries('Organization')).toEqual(ORGANIZATION);
     expect(entries('Instance')).toEqual(INSTANCE);
-    // Sixteen subjects, and Policies until its last fields have one.
-    expect(PERSONAL.length + ORGANIZATION.length + INSTANCE.length).toBe(17);
+    // Sixteen subjects, and no Policies page.
+    expect(PERSONAL.length + ORGANIZATION.length + INSTANCE.length).toBe(16);
+    expect(named(`${NAV} a`, 'Policies')).toBeNull();
   });
 
   it.each<[string, OrganizationRole, boolean, string[], string[]]>([
     ['an instance admin owner', 'owner', true, ORGANIZATION, INSTANCE],
-    ['an owner', 'owner', false, ORGANIZATION, ['Sign-in', 'Source control']],
-    ['an admin', 'admin', false, ADMIN_ORGANIZATION, ['Source control']],
+    // What may run (Agents and models) and Public links (Data) are for
+    // whoever may change the organization's policy.
+    ['an owner', 'owner', false, ORGANIZATION, INSTANCE],
+    ['an admin', 'admin', false, ORGANIZATION, ['Agents and models', 'Source control']],
     ['a member', 'member', false, ['Knowledge'], []],
     ['a viewer', 'viewer', false, [], []],
   ])('lists for %s only the sections it may open', async (_who, role, admin, org, inst) => {
@@ -314,21 +315,25 @@ describe('the settings navigation', () => {
   });
 
   it('opens a deep link to an organization page in Settings, and Escape leaves for home', async () => {
-    const app = await renderApp({ route: '/settings/organization/policies', mock: ADMIN });
-    await arrive(app, '/settings/organization/policies');
+    const app = await renderApp({ route: '/settings/network', mock: ADMIN });
+    await arrive(app, '/settings/network');
     expect(chrome()).toEqual({ main: false, settings: true, title: 'Settings' });
-    expect(named(`${NAV} a`, 'Policies')?.getAttribute('aria-current')).toBe('page');
+    expect(named(`${NAV} a`, 'Network')?.getAttribute('aria-current')).toBe('page');
     press(document.body, 'Escape');
     await waitFor(() => app.router.state.location.pathname === '/');
     expect(document.querySelector(NAV)).toBeNull();
   });
 
-  it('opens Policies from the address of the former Policy defaults page', async () => {
-    const app = await renderApp({ route: '/settings/policy-defaults', mock: ADMIN });
-    await arrive(app, '/settings/organization/policies');
-    expect(named(`${NAV} a`, 'Policies')?.getAttribute('aria-current')).toBe('page');
-    expect(named(`${NAV} a`, 'Policy defaults')).toBeNull();
-  });
+  it.each(['/settings/organization/policies', '/settings/policy-defaults'])(
+    'opens Agents and models from the former policy address %s',
+    async (route) => {
+      const app = await renderApp({ route, mock: ADMIN });
+      await arrive(app, '/settings/agents');
+      expect(named(`${NAV} a`, 'Agents and models')?.getAttribute('aria-current')).toBe('page');
+      expect(named(`${NAV} a`, 'Policies')).toBeNull();
+      expect(named(`${NAV} a`, 'Policy defaults')).toBeNull();
+    },
+  );
 
   it('returns on Escape to the page before Settings, across groups', async () => {
     const app = await renderApp({ route: '/archived', mock: ADMIN });
@@ -424,18 +429,31 @@ describe('the settings navigation', () => {
     ['Agent instructions', 'Knowledge', AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH],
     ['Context', 'Knowledge', CONTEXT_SETTINGS_PAGE_PATH],
     ['Memory', 'Knowledge', MEMORY_SETTINGS_PAGE_PATH],
-    ['Policy defaults', 'Policies', '/settings/organization/policies'],
     ['Sandbox settings', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
-    // Former field names, from the Policies page.
+    // Former field names, from the former Policies page and the budgets.
     ['Require restricted egress', 'Network', '/settings/network'],
     ['Allowed MCP servers', 'Network', '/settings/network'],
     ['Require review before merging', 'Source control', '/settings/source-control'],
     ['Sandbox resources', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    ['Allowed agents', 'Agents and models', '/settings/agents'],
+    ['Allowed models', 'Agents and models', '/settings/agents'],
+    ['Block anonymous artifact links', 'Data', ORGANIZATION_DATA_SETTINGS_PATH],
+    ['Require hardened sandboxes', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    ['Custom image registries', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    ['Block Dockerfile builds', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    ['Active sandboxes per user', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    ['Concurrent sessions', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
     // New names.
     ['Your data', 'Account', '/settings/data'],
     ['Knowledge', 'Knowledge', AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH],
     ['Merge rules', 'Source control', '/settings/source-control'],
     ['Paused', 'Sandboxes', ADMIN_SANDBOXES_SETTINGS_PAGE_PATH],
+    ['What may run', 'Agents and models', '/settings/agents'],
+    ['Maximum approval mode', 'Agents and models', '/settings/agents'],
+    ['Public links', 'Data', ORGANIZATION_DATA_SETTINGS_PATH],
+    ['Isolation of new sandboxes', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    ['Processes in one sandbox', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    ['Sandboxes per person', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
   ])('finds "%s" in %s and opens the page that holds it', async (term, section, path) => {
     const app = await renderApp({ route: '/settings/tokens', mock: ADMIN });
     typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, term);
@@ -449,6 +467,13 @@ describe('the settings navigation', () => {
     click(result);
     await arrive(app, path);
     expect(named(`${NAV} a`, section)?.getAttribute('aria-current'), term).toBe('page');
+  });
+
+  it('offers no Policies page from the search', async () => {
+    await renderApp({ route: '/settings', mock: ADMIN });
+    typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, 'Policies');
+    expect(links().map(({ label }) => label)).toEqual([]);
+    expect(document.querySelector('main a[href="/settings/organization/policies"]')).toBeNull();
   });
 
   it('marks a former name in the search results', async () => {

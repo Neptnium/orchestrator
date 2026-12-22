@@ -29,12 +29,6 @@ export const invitations = createRoute({
   path: '/settings/organization/invitations',
   component: () => <OrganizationSettings section="invitations" />,
 });
-/** The organization policies page. */
-export const policies = createRoute({
-  getParentRoute: () => shellRoute,
-  path: '/settings/organization/policies',
-  component: () => <OrganizationSettings section="policies" />,
-});
 
 /** The organization provisioning route. */
 export const provisioning = createRoute({

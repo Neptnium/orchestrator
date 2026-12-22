@@ -1,10 +1,11 @@
 import {
+  AGENTS_SETTINGS_PAGE_PATH,
   NETWORK_SETTINGS_PAGE_PATH,
+  ORGANIZATION_DATA_SETTINGS_PATH,
   SANDBOX_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   type OrganizationPolicy,
 } from '@app/protocol';
-import { POLICIES_SETTINGS_PATH } from './redirects';
 
 /** Where a field of the organization policy is edited. */
 export interface PolicyFieldHome {
@@ -25,7 +26,8 @@ export interface PolicyFieldHome {
 
 const network = { path: NETWORK_SETTINGS_PAGE_PATH, page: 'Network' };
 const sourceControl = { path: SOURCE_CONTROL_SETTINGS_PAGE_PATH, page: 'Source control' };
-const policies = { path: POLICIES_SETTINGS_PATH, page: 'Policies' };
+const agents = { path: AGENTS_SETTINGS_PAGE_PATH, page: 'Agents and models' };
+const data = { path: ORGANIZATION_DATA_SETTINGS_PATH, page: 'Data' };
 const sandboxes = { path: SANDBOX_SETTINGS_PAGE_PATH, page: 'Sandboxes' };
 
 /**
@@ -35,30 +37,25 @@ const sandboxes = { path: SANDBOX_SETTINGS_PAGE_PATH, page: 'Sandboxes' };
  * @remarks
  * Typed on every key of {@link OrganizationPolicy}: a new policy field does
  * not compile until it has a page, and a test opens each page and finds the
- * control. The fields still on Policies have no subject page yet: the
- * Sandboxes page edits the server's isolation, registries and Dockerfile
- * builds, and the policy's own ones still apply on top. Running at once has
- * one home, the Sandboxes page.
+ * control. There is no Policies page: each field is edited on the page of
+ * its subject. On Sandboxes, one control shows the server setting and the
+ * policy's restriction in effect, and saving it makes it the one setting.
  */
 export const POLICY_FIELD_HOMES: Record<
   keyof OrganizationPolicy,
   PolicyFieldHome | readonly PolicyFieldHome[]
 > = {
-  allowedAgents: { ...policies, name: 'Allowed agents', control: 'Limit the allowed agents' },
-  allowedModels: {
-    ...policies,
-    name: 'Allowed models',
-    control: 'Require an explicitly allowed model',
-  },
+  allowedAgents: { ...agents, name: 'Allowed agents', control: 'Limit the agents' },
+  allowedModels: { ...agents, name: 'Allowed models', control: 'Limit the models' },
   maxApprovalMode: {
-    ...policies,
+    ...agents,
     name: 'Maximum approval mode',
     control: 'Maximum approval mode',
   },
   allowAnonymousArtifactLinks: {
-    ...policies,
+    ...data,
     name: 'Anonymous artifact links',
-    control: 'Block anonymous artifact links',
+    control: 'Anonymous artifact links',
   },
   sandboxResources: [
     {
@@ -67,7 +64,8 @@ export const POLICY_FIELD_HOMES: Record<
       control: 'CPU (vCPU)',
       scope: 'form[aria-label="Size"]',
     },
-    { ...policies, name: 'Disk and process caps', control: 'Disk (GiB)' },
+    // The disk cap shows where the provider enforces one (or one is set).
+    { ...sandboxes, name: 'Disk and process caps', control: 'Processes in one sandbox' },
   ],
   // Moved to Running at once (migration running-at-once): the policy no
   // longer holds it.
@@ -78,19 +76,19 @@ export const POLICY_FIELD_HOMES: Record<
     scope: 'form[aria-label="Running at once"]',
   },
   requireHardenedSandbox: {
-    ...policies,
+    ...sandboxes,
     name: 'Isolation',
-    control: 'Require hardened sandboxes',
+    control: 'Isolation of new sandboxes',
   },
   allowedImageRegistries: {
-    ...policies,
+    ...sandboxes,
     name: 'Image registries',
-    control: 'Limit custom image registries',
+    control: 'Registries projects may pull their image from',
   },
   allowDockerfileBuilds: {
-    ...policies,
+    ...sandboxes,
     name: 'Dockerfile builds',
-    control: 'Block Dockerfile builds',
+    control: 'Build from a Dockerfile',
   },
   requireRestrictedEgress: {
     ...network,
@@ -114,23 +112,6 @@ export const POLICY_FIELD_HOMES: Record<
     control: 'Approvals to merge',
   },
 };
-
-/**
- * The settings that left the Policies page, grouped by the page that holds
- * them now, in policy field order.
- *
- * @returns One entry per page, with the settings' plain names.
- */
-export function movedPolicySettings(): { path: string; page: string; names: string[] }[] {
-  const pages = new Map<string, { path: string; page: string; names: string[] }>();
-  for (const home of Object.values(POLICY_FIELD_HOMES).flat()) {
-    if (home.path === POLICIES_SETTINGS_PATH) continue;
-    const entry = pages.get(home.path) ?? { path: home.path, page: home.page, names: [] };
-    entry.names.push(home.name);
-    pages.set(home.path, entry);
-  }
-  return [...pages.values()];
-}
 
 /**
  * The pages that edit a policy field.

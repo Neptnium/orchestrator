@@ -91,9 +91,8 @@ function PublicLinksRow({
  * @remarks
  * A change saves at once and sends that field only
  * (`PUT …/policies/public-links`), so what another page changed meanwhile
- * is kept. Shown to those who could open the Policies page (organization
- * administrators) and to those who may change the policy; only an
- * organization owner may switch it, as on the Policies page.
+ * is kept. Shown to organization administrators and to those who may
+ * change the policy; only an organization owner may switch it.
  *
  * @returns The card, its loading or error state, or nothing.
  */

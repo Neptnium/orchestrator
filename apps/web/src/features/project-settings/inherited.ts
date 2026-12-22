@@ -16,12 +16,6 @@ import type { InheritedLink, InheritedSource } from '../../ui/InheritedField';
  * environment variables apply unless the project sets the same name.
  */
 
-/**
- * The page that sets the organization's sandbox size: Sandboxes, Settings
- * tab (it was on Policies).
- */
-export const ORGANIZATION_POLICIES_PATH = SANDBOX_SETTINGS_PAGE_PATH;
-
 /** The page that sets the organization's environment variables. */
 export const ORGANIZATION_SECRETS_PATH = '/settings/organization/secrets';
 
@@ -33,17 +27,6 @@ export const SERVER_DEFAULT: InheritedSource = {
   label: 'Server default',
   note: 'Set by the server administrator',
 };
-
-/**
- * The link to the page that sets the organization's sandbox size
- * (Sandboxes), followed in the app (the settings close, after asking about
- * unsaved changes).
- *
- * @returns The link.
- */
-export function useOrganizationPoliciesLink(): InheritedLink {
-  return useSettingsPageLink(ORGANIZATION_POLICIES_PATH, 'Settings › Sandboxes');
-}
 
 /**
  * The link to the size of sandboxes on Settings › Sandboxes, where the

@@ -8,7 +8,7 @@ import {
 } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { field, named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import { json } from '../../../test/fixtures/v2/responses';
@@ -82,11 +82,7 @@ it('does not request routing settings for a non-admin', async () => {
     respond: (request) =>
       request.pathname === '/api/auth/me' ? json(200, { ...account, admin: false }) : undefined,
   });
-  await waitFor(
-    () =>
-      document.querySelector('[role=alert]')?.textContent ===
-      'Only an admin can manage model routing.',
-  );
+  await waitFor(() => hasText('The server administrator sets model access and routing.'));
   expect(app.requests.some(({ path }) => path === MODEL_ROUTING_SETTINGS_PATH)).toBe(false);
 });
 

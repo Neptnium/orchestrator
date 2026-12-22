@@ -7,9 +7,6 @@ import {
 import { createRoute, redirect } from '@tanstack/react-router';
 import { shellRoute } from '../../app/shell-route';
 
-/** The organization policies page: what has no subject page yet. */
-export const POLICIES_SETTINGS_PATH = '/settings/organization/policies';
-
 /**
  * Former settings addresses and the page that holds their settings now.
  *
@@ -31,9 +28,14 @@ export const SETTINGS_REDIRECTS: readonly { from: string; to: string; why: strin
     why: 'Model routing is part of Agents and models.',
   },
   {
+    from: '/settings/organization/policies',
+    to: AGENTS_SETTINGS_PAGE_PATH,
+    why: 'Every policy field has its subject page; the first of them, what may run, is on Agents and models.',
+  },
+  {
     from: '/settings/policy-defaults',
-    to: POLICIES_SETTINGS_PATH,
-    why: 'Policy defaults were folded into the organization policy (#260).',
+    to: AGENTS_SETTINGS_PAGE_PATH,
+    why: 'Policy defaults were folded into the organization policy (#260), whose fields have their subject pages.',
   },
 ];
 
