@@ -23,6 +23,7 @@ import {
 } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
 import { lockAccountPolicy } from '../agent-accounts/agent-account-access.js';
+import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { checkQuotas, INACTIVE_SANDBOX_STATUSES } from '../budgets/budget-accounting.js';
@@ -401,7 +402,7 @@ export class SessionHandoffService {
           userId: scope.userId,
         },
         await this.policies.layers(tx, scope.organizationId, true),
-        this.config.sandbox.maxActive,
+        (await readSandboxSettings(tx)).maxActive,
         'transfer',
         !INACTIVE_SANDBOX_STATUSES.includes(sandbox.status),
       );

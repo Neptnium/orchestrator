@@ -3,6 +3,7 @@ import {
   type SandboxTokenRevocations,
 } from '../source-control/sandbox-token-revocations.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import {
   mcpPolicyViolations,
   projectPolicyViolations,
@@ -727,13 +728,14 @@ export class ProjectsService {
         const previous = projectSettingsOf(locked);
         const settings = applyProjectSettingsPatch(previous, patch);
         const layers = await this.policies.layers(tx, locked.organization_id, true);
+        const sandboxSettings = await readSandboxSettings(tx);
         const existing = new Set(
-          projectPolicyViolations(layers, previous, this.config).map((violation) =>
+          projectPolicyViolations(layers, previous, this.config, sandboxSettings).map((violation) =>
             JSON.stringify(violation),
           ),
         );
         requirePolicy(
-          projectPolicyViolations(layers, settings, this.config).filter(
+          projectPolicyViolations(layers, settings, this.config, sandboxSettings).filter(
             (violation) => !existing.has(JSON.stringify(violation)),
           ),
         );
@@ -752,7 +754,7 @@ export class ProjectsService {
         }
         const image = patch.sandboxImage;
         if (image !== undefined && image !== null) {
-          const refusal = sandboxImageRefusal(this.config.sandbox, image);
+          const refusal = sandboxImageRefusal(sandboxSettings, image);
           if (refusal !== null) throw new BadRequestException(refusal);
         }
         if (patch.agents !== undefined) await this.settings.checkAgents(actor.id, patch.agents, tx);

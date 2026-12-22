@@ -23,6 +23,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { AuditService } from '../audit/audit.service.js';
+import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -901,12 +902,13 @@ export class AgentLoginsService {
         // A container a crashed attempt left behind has another token.
         await this.provider.remove(loginId, { removeVolume: false });
         const policies = await this.policies.layers(tx, row.probe_organization_id, true);
+        const sandboxSettings = await readSandboxSettings(tx);
         await createSandbox(
           this.provider,
           {
             sandboxId: loginId,
             image: this.config.sandbox.agentsImage,
-            profile: sandboxProfileFor(policies, this.config.sandbox.profile),
+            profile: sandboxProfileFor(policies, sandboxSettings.profile),
             env: {
               ...this.config.sandbox.runnerEnv,
               ...this.runnerTls.environment(),
@@ -919,9 +921,9 @@ export class AgentLoginsService {
               ...(row.model_probe ? { [AGENT_CATALOG_PROBE_ENV]: account?.kind ?? '' } : {}),
             },
             resources: {
-              cpus: this.config.sandbox.cpus,
-              memoryBytes: this.config.sandbox.memoryBytes,
-              pidsLimit: this.config.sandbox.pidsLimit,
+              cpus: sandboxSettings.cpus,
+              memoryBytes: sandboxSettings.memoryBytes,
+              pidsLimit: sandboxSettings.pidsLimit,
             },
             ...(account?.kind === 'oauth_token'
               ? {}

@@ -12,6 +12,7 @@ import {
   type SandboxLocation,
   type SandboxStatus,
   TERMINAL_SESSION_STATUSES,
+  type SandboxProfile,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { type AuditOrigin, userActor } from '../audit/audit-record.js';
@@ -27,6 +28,7 @@ import { allowedProjectHosts, sandboxProfileFor } from '../organizations/policy-
 import { projectSettingsOf } from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SessionsService } from '../sessions/sessions.service.js';
+import { readSandboxSettings } from './sandbox-settings.js';
 import { SandboxesService } from './sandboxes.service.js';
 
 /** Statuses of each state filter; ended sandboxes are never listed. */
@@ -146,12 +148,13 @@ export class AdminSandboxesService {
     organizationId: string | null,
     query: AdminSandboxListQuery,
   ): Promise<AdminSandboxList> {
-    const [rows, reachable] = await Promise.all([
+    const [rows, reachable, { profile }] = await Promise.all([
       this.select(organizationId, null, query.changesFor ?? []),
       this.reachable(),
+      readSandboxSettings(this.db),
     ]);
     const layers = new Map<string, Promise<PolicyLayers>>();
-    const all = await Promise.all(rows.map((row) => this.toRow(row, layers, viewerId)));
+    const all = await Promise.all(rows.map((row) => this.toRow(row, layers, profile, viewerId)));
     const locations = new Map<string, SandboxLocation & { running: number }>();
     for (const row of all) {
       const entry = locations.get(row.location.id) ?? { ...row.location, running: 0 };
@@ -398,6 +401,7 @@ export class AdminSandboxesService {
   private async toRow(
     row: Row,
     layersCache: Map<string, Promise<PolicyLayers>>,
+    installationProfile: SandboxProfile,
     viewerId: string | null = null,
   ): Promise<AdminSandboxRow> {
     // The policy scope provisioning used (`forSandbox`): the project's
@@ -479,7 +483,7 @@ export class AdminSandboxesService {
       egress: { mode: restricted ? 'restricted' : 'open', allowlistSize },
       isolation: {
         unit: row.provider === 'kubernetes' ? 'pod' : 'container',
-        profile: sandboxProfileFor(policy, this.config.sandbox.profile),
+        profile: sandboxProfileFor(policy, installationProfile),
       },
       dockerAccess: 'none',
       injectedSecrets: row.injected_secrets,

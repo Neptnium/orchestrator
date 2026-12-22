@@ -9,6 +9,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { secrets } from '../common/secrets.js';
+import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
@@ -40,7 +41,7 @@ export class ProjectSandboxImages {
    * @param sandbox - Official base and optional image selection captured at session creation.
    * @param signal - Provision attempt signal.
    * @param onBuildLog - Receives the result to persist with the current attempt's lifecycle update.
-   * @param resources - Limits enforced for any build steps.
+   * @param resources - Limits enforced for any build steps; the installation's starting size by default.
    * @returns The verified image id or the configured default.
    * @throws SandboxImageError if the server refuses or cannot prepare the image.
    */
@@ -48,11 +49,12 @@ export class ProjectSandboxImages {
     sandbox: Pick<SandboxRow, 'id' | 'image' | 'image_source'>,
     signal: AbortSignal,
     onBuildLog: (log: SandboxBuildLog) => void,
-    resources: SandboxResources = this.config.sandbox,
+    resources?: SandboxResources,
   ): Promise<string> {
     const { id: sandboxId, image: base, image_source: source } = sandbox;
     if (source === null) return base;
-    const refusal = sandboxImageRefusal(this.config.sandbox, source);
+    const settings = await readSandboxSettings(this.db);
+    const refusal = sandboxImageRefusal(settings, source);
     if (refusal !== null) throw new SandboxImageError(refusal);
     const project = await this.db
       .selectFrom('sessions')
@@ -124,7 +126,7 @@ export class ProjectSandboxImages {
               projectId: project.id,
               context,
               dockerfile: source.path,
-              resources,
+              resources: resources ?? settings,
               ...(this.config.egress.mode === 'restricted' ? { restrictedEgress: true } : {}),
               onOutput: append,
             },
