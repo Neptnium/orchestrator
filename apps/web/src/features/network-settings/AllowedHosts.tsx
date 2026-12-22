@@ -165,7 +165,7 @@ export function AllowedHostsForm({
           )}
         />
         <details className="border-b border-line py-2.5">
-          <summary className="cursor-pointer text-secondary text-ink-2 mobile:flex mobile:min-h-10 mobile:items-center">
+          <summary className="cursor-pointer text-secondary text-ink-2 mobile:py-2.5">
             Show the built-in hosts
           </summary>
           <ul className="m-0 mt-2 grid list-none gap-x-4 gap-y-1 p-0 font-mono text-meta text-ink-2 sm:grid-cols-2">
