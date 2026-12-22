@@ -1167,6 +1167,17 @@ export class FakeGitLab {
     if (merge === undefined || extra !== undefined) return notFound('404 Not found');
     if (part === 'merge' && method === 'PUT')
       return this.acceptMergeRequest(call, project, level, merge);
+    if (part === undefined && method === 'PUT') {
+      if (level < ACCESS.developer) return { status: 403, body: { message: '403 Forbidden' } };
+      const body = (call.request.body ?? {}) as { title?: unknown; description?: unknown };
+      if (typeof body.title === 'string') {
+        merge.title = body.title;
+        // GitLab reads the draft state from the title's prefix.
+        merge.draft = /^\s*(\[draft\]|\(draft\)|draft:|draft\s+-|wip:)/i.test(body.title);
+      }
+      if (typeof body.description === 'string') merge.description = body.description;
+      return { status: 200, body: this.mergeJson(project, merge, true) };
+    }
     if (method !== 'GET') return notFound('404 Not Found');
     if (part === undefined) return { status: 200, body: this.mergeJson(project, merge, true) };
     if (part === 'commits') {

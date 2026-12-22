@@ -5,6 +5,7 @@ import { AdminSandboxesController } from '../src/sandboxes/admin-sandboxes.contr
 import { AdminSandboxesService } from '../src/sandboxes/admin-sandboxes.service.js';
 import { MemoryService } from '../src/memory/memory.service.js';
 import { MergeService } from '../src/pull-requests/merge.service.js';
+import { PullRequestEditService } from '../src/pull-requests/pull-request-edit.service.js';
 import { ContextService } from '../src/context/context.service.js';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
@@ -202,6 +203,10 @@ const delegated = new Map<string, AuditDelegate>([
   [
     'POST /api/runner/sessions/:sessionId/merge',
     delegate('merges', 'runnerMerge', MergeService.prototype, mergeAudit),
+  ],
+  [
+    'PATCH /api/runner/sessions/:sessionId/pull-request',
+    delegate('edits', 'runnerEdit', PullRequestEditService.prototype),
   ],
   [
     'POST /api/sessions/:id/merge-requests',

@@ -1045,6 +1045,7 @@ export class FakeGitHub {
     if ((match = /^\/app-manifests\/([^/]+)\/conversions$/.exec(path)) && method === 'POST') {
       return this.convertManifest(segment(match, 1));
     }
+    if (path === '/graphql' && method === 'POST') return this.graphql(call);
     if ((match = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(path)) !== null) {
       const rest = match[3] ?? '';
       return this.inRepository(call, segment(match, 1), segment(match, 2), (repository, token) =>
@@ -1169,6 +1170,16 @@ export class FakeGitHub {
     if (rest === '/pulls' && method === 'POST') {
       if (!allowed('pull_requests', 'write')) return forbidden;
       return this.createPull(call, repository);
+    }
+    if ((match = /^\/pulls\/(\d+)$/.exec(rest)) && method === 'PATCH') {
+      if (!allowed('pull_requests', 'write')) return forbidden;
+      const pull = repository.pulls.find((candidate) => candidate.number === Number(match?.[1]));
+      if (pull === undefined) return notFound();
+      const body = asRecord(call.request.body) ?? {};
+      if (typeof body.title === 'string') pull.title = body.title;
+      if (typeof body.body === 'string') pull.body = body.body;
+      pull.updatedAt = new Date(this.now()).toISOString();
+      return { status: 200, body: this.pullJson(repository, pull, true) };
     }
     if (
       (match = /^\/pulls\/(\d+)(\/commits|\/reviews|\/comments|\/files)?$/.exec(rest)) &&
@@ -1791,6 +1802,51 @@ export class FakeGitHub {
   }
 
   // --- Helpers ----------------------------------------------------------------
+
+  /**
+   * The GraphQL calls the server makes: the id of a pull request, and its
+   * draft state (`convertPullRequestToDraft`, `markPullRequestReadyForReview`).
+   */
+  private graphql(call: Call): Reply {
+    const { auth } = call;
+    if (auth.kind !== 'installation') {
+      return { status: 401, body: { message: 'Requires authentication' } };
+    }
+    const body = asRecord(call.request.body) ?? {};
+    const query = typeof body.query === 'string' ? body.query : '';
+    const variables = asRecord(body.variables) ?? {};
+    if (query.includes('repository(')) {
+      const repository = this.findRepository(String(variables.owner), String(variables.name));
+      const pull =
+        repository !== undefined && auth.token.repositoryIds.includes(repository.id)
+          ? repository.pulls.find((candidate) => candidate.number === variables.number)
+          : undefined;
+      return {
+        status: 200,
+        body: {
+          data: {
+            repository:
+              pull === undefined || repository === undefined
+                ? null
+                : { pullRequest: { id: `PR_${String(repository.id)}_${String(pull.number)}` } },
+          },
+        },
+      };
+    }
+    const match = /^PR_(\d+)_(\d+)$/.exec(String(variables.id));
+    const repository = this.repositories.find((candidate) => candidate.id === Number(match?.[1]));
+    const pull = repository?.pulls.find((candidate) => candidate.number === Number(match?.[2]));
+    if (
+      repository === undefined ||
+      pull === undefined ||
+      !auth.token.repositoryIds.includes(repository.id) ||
+      !covers(auth.token.permissions.pull_requests, 'write')
+    ) {
+      return { status: 200, body: { errors: [{ message: 'Could not resolve to a node' }] } };
+    }
+    pull.draft = query.includes('convertPullRequestToDraft');
+    return { status: 200, body: { data: { pullRequest: { id: String(variables.id) } } } };
+  }
 
   private findRepository(owner: string, name: string): FakeRepository | undefined {
     return this.repositories.find(

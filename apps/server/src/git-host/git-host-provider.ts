@@ -294,6 +294,19 @@ export interface NewPullRequest {
   draft?: boolean;
 }
 
+/**
+ * What {@link GitHostProvider.updatePullRequest} changes: absent fields stay
+ * as they are.
+ */
+export interface PullRequestUpdate {
+  /** New title. */
+  title?: string;
+  /** New description. */
+  body?: string;
+  /** True: back to draft; false: ready for review. */
+  draft?: boolean;
+}
+
 /** What {@link GitHostProvider.mergePullRequest} merges, and how. */
 export interface MergePullRequestInput {
   /** Merge method; the repository must allow it. */
@@ -741,6 +754,20 @@ export interface GitHostProvider {
   createPullRequest(
     repository: RepositoryRef,
     input: NewPullRequest,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestDetails>;
+
+  /**
+   * Changes the title, description or draft state of an open pull request.
+   * Optional: without it the agent's edit of its pull request is refused as
+   * unsupported.
+   *
+   * @throws GitHostError when the host refuses or fails.
+   */
+  updatePullRequest?(
+    repository: RepositoryRef,
+    number: number,
+    input: PullRequestUpdate,
     options?: GitHostCallOptions,
   ): Promise<PullRequestDetails>;
 

@@ -4,6 +4,7 @@ import { GIT_TOKEN_AUDIT_ACTIONS } from './git-token-audit.js';
 import { KILL_SWITCH_AUDIT_ACTIONS } from './kill-switch.js';
 import { MEMORY_AUDIT_ACTIONS } from './memory.js';
 import { MERGE_AUDIT_ACTIONS } from './merge-requests.js';
+import { PULL_REQUEST_EDIT_AUDIT_ACTIONS } from './pull-request-edit.js';
 import { CONTEXT_AUDIT_ACTIONS } from './context.js';
 import { INSTALLATION_SETTINGS_AUDIT_ACTIONS } from './installation-settings.js';
 
@@ -202,6 +203,7 @@ export const AUDIT_ACTIONS = [
   'sandbox.reset',
   ...GIT_TOKEN_AUDIT_ACTIONS,
   ...MERGE_AUDIT_ACTIONS,
+  ...PULL_REQUEST_EDIT_AUDIT_ACTIONS,
   'sandbox.resources.request',
   'sandbox.resources.decide',
   'sandbox.resources.apply',

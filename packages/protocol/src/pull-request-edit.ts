@@ -87,3 +87,9 @@ export const RunnerPullRequestEditOutcomeSchema = z.discriminatedUnion('outcome'
 
 /** The answer to the agent's pull request edit, see {@link RunnerPullRequestEditOutcomeSchema}. */
 export type RunnerPullRequestEditOutcome = z.infer<typeof RunnerPullRequestEditOutcomeSchema>;
+
+/**
+ * Audit action of the agent's edit of its own pull request: success, a
+ * refusal (`denied`) or the host's failure (`failure`).
+ */
+export const PULL_REQUEST_EDIT_AUDIT_ACTIONS = ['pull_request.edit'] as const;

@@ -954,6 +954,8 @@ export class PullRequestsService {
         draft: details.draft,
         headRef: details.head.ref,
         baseRef: details.base.ref,
+        // Printed by the agent's command; an older runner ignores it.
+        ...(PullRequestUrlSchema.safeParse(details.url).success ? { url: details.url } : {}),
       } satisfies NewRunnerCommand;
       const stored =
         target === null || !this.deliverable(command)
