@@ -150,7 +150,6 @@ function WhatMayRunForm({
     save.mutate(parsed.data);
   };
   const disabled = !canEdit || save.isPending;
-  const blocked = settings.affectedProjects.length;
 
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col gap-3" aria-label="What may run">
@@ -264,12 +263,6 @@ function WhatMayRunForm({
           )}
         />
       </SettingsGroup>
-      {blocked > 0 && (
-        <p className="m-0 text-secondary text-caution">
-          {blocked === 1 ? '1 project does' : `${String(blocked)} projects do`} not follow the
-          organization&rsquo;s policy: their new sessions are refused.
-        </p>
-      )}
       {canEdit ? (
         <div className="flex flex-wrap items-center gap-3">
           <Button type="submit" variant="primary" disabled={save.isPending} touchTarget>
@@ -304,6 +297,11 @@ function WhatMayRunForm({
  * another page changed meanwhile is never written back. Shown to those who
  * could open the Policies page (organization administrators) and to those
  * who may change the policy; editable by the latter only.
+ *
+ * The policy settings' `affectedProjects` are not counted here: they do not
+ * apply the session start's filtering (a role that keeps the legacy Fake
+ * default is reported, though a session may start), so the count would
+ * overstate what these fields block.
  *
  * @returns The card, its loading or error state, or nothing.
  */

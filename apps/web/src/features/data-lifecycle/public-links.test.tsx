@@ -101,3 +101,29 @@ it('offers a retry when the policy cannot be read', async () => {
   await waitFor(() => hasText('Could not load the public links rule'));
   expect(button('Retry')).toBeTruthy();
 });
+
+it('says what switching off does to links already shared', async () => {
+  await renderPage({}, 'owner');
+  await waitFor(linksSwitch);
+  // Off: an "anyone with the link" URL stops opening for everyone, members
+  // included; on again, it opens again while it is still valid.
+  expect(
+    hasText(
+      'Off: links already shared that way stop opening, for everyone, signed in or not; they open again if this is switched back on, while they are still valid.',
+    ),
+  ).toBe(true);
+  expect(hasText('Off: only signed-in members of the organization can open it.')).toBe(false);
+});
+
+it('stays available when the other data settings cannot be read', async () => {
+  await renderApp({
+    route: ORGANIZATION_DATA_SETTINGS_PATH,
+    mock: { organizationAccount: organizationAccount('owner'), dataLifecycle: 'error' },
+    respond: ({ pathname }) =>
+      pathname === policiesPath
+        ? json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] })
+        : undefined,
+  });
+  const toggle = await waitFor(linksSwitch);
+  expect(toggle.disabled).toBe(false);
+});

@@ -51,7 +51,7 @@ function PublicLinksRow({
       <SettingsRow
         label="Anonymous artifact links"
         description={[
-          'On: a published artifact’s link opens for anyone who has it, without signing in. Off: only signed-in members of the organization can open it.',
+          'On: an artifact can be published with a link that opens for anyone who has it, without signing in. Off: links already shared that way stop opening, for everyone, signed in or not; they open again if this is switched back on, while they are still valid. Links for members of the organization are not affected.',
           canEdit ? '' : 'Only an organization owner can change this.',
         ]
           .filter(Boolean)

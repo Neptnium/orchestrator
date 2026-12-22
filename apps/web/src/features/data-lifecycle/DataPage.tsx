@@ -86,22 +86,27 @@ export function DataPage({ organization }: { organization: boolean }) {
       title="Data"
       description={organization ? current?.name : 'Your account'}
     >
-      {organization && id === null && !instanceAdmin ? null : !canRead && !instanceAdmin ? (
+      {organization && id === null && !instanceAdmin ? null : (
         <div className="flex flex-col gap-6">
-          <FieldMessage tone="note">An organization owner can manage these settings.</FieldMessage>
-          {/* An administrator still sees the public links rule, as on the Policies page. */}
-          <PublicLinksCard />
+          {!canRead && !instanceAdmin ? (
+            <FieldMessage tone="note">
+              An organization owner can manage these settings.
+            </FieldMessage>
+          ) : (
+            <Settings
+              key={id ?? 'account'}
+              id={id}
+              organization={organization}
+              canRead={canRead}
+              canManage={canManage}
+              instanceAdmin={instanceAdmin}
+              canEditInstallation={canEditInstallation}
+            />
+          )}
+          {/* Outside the data settings' loading and error states: it reads the
+              policy on its own. An administrator sees it too, as on Policies. */}
+          {organization && id !== null && <PublicLinksCard />}
         </div>
-      ) : (
-        <Settings
-          key={id ?? 'account'}
-          id={id}
-          organization={organization}
-          canRead={canRead}
-          canManage={canManage}
-          instanceAdmin={instanceAdmin}
-          canEditInstallation={canEditInstallation}
-        />
       )}
     </InstanceSettingsLayout>
   );
@@ -188,7 +193,6 @@ function Settings({
       {canManage && data !== undefined && (
         <Exports id={id} exports={data.exports} refresh={refresh} />
       )}
-      {organization && id !== null && <PublicLinksCard />}
       {id === null && data !== undefined && <Deletion deadline={data.deleteAt} refresh={refresh} />}
     </div>
   );

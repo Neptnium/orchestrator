@@ -200,3 +200,36 @@ it('offers a retry when the policy cannot be read', async () => {
   await waitFor(() => hasText('Could not load what may run'));
   expect(button('Retry')).toBeTruthy();
 });
+
+it('does not repeat the blocked-project count of the policy settings', async () => {
+  // That count does not apply the session start's own filtering (a project
+  // whose role keeps the legacy Fake default is counted), so this card does
+  // not show it.
+  await renderApp({
+    route: page,
+    mock: { organizationAccount: organizationAccount('owner', true) },
+    respond: ({ pathname }) =>
+      pathname === policiesPath
+        ? json(200, {
+            policy: { allowedAgents: ['codex'] },
+            instanceDefaults: {},
+            affectedProjects: [
+              {
+                id: team.id,
+                name: 'Legacy',
+                violations: [
+                  {
+                    scope: 'organization',
+                    field: 'agents.worker.driver',
+                    policy: 'allowedAgents',
+                    message: 'The organization policy does not allow fake.',
+                  },
+                ],
+              },
+            ],
+          })
+        : undefined,
+  });
+  await waitFor(() => document.querySelector('form[aria-label="What may run"]'));
+  expect(hasText('not follow the organization')).toBe(false);
+});
