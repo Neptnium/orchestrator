@@ -121,7 +121,8 @@ theme in force), which the application sends with the text.
 A `geojson` block is drawn by the application as vectors; the background
 tiles come from OpenStreetMap's standard tile layer
 (`https://tile.openstreetmap.org`, credited on the map), which therefore
-learns which area is looked at. Without network access to it, the geometry
+learns which area is looked at and, as its tile policy asks of a browser,
+the application's origin (the origin only, never a page's address). Without network access to it, the geometry
 shows on a plain background. TopoJSON and GitHub's styling properties
 (`marker-color`...) are not supported.
 

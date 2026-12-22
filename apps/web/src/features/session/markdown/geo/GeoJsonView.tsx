@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { useAppTheme } from '../../../../ui/use-app-theme';
 import type { RichViewProps } from '../RichBlock';
 import { parseGeoJson, type GeoFeature } from './geojson';
-import { mapTileUrl } from './tiles';
+import { mapTileUrl, tileImage } from './tiles';
 
 /** Credit OpenStreetMap's licence asks for, shown on the map. */
 const MAP_ATTRIBUTION =
@@ -17,24 +17,9 @@ const MAP_ATTRIBUTION =
  */
 const TileImages = L.GridLayer.extend({
   createTile(coords: L.Coords, done: L.DoneCallback): HTMLElement {
-    const tile = document.createElement('img');
-    tile.alt = '';
-    tile.setAttribute('role', 'presentation');
-    const url = mapTileUrl(coords.z, coords.x, coords.y);
-    if (url === null) {
-      done(undefined, tile);
-      return tile;
-    }
-    tile.onload = () => {
-      done(undefined, tile);
-    };
-    tile.onerror = () => {
-      // No tile (no network, or a policy without the tile host): the surface shows.
-      tile.style.visibility = 'hidden';
-      done(new Error('tile not loaded'), tile);
-    };
-    tile.src = url;
-    return tile;
+    return tileImage(mapTileUrl(coords.z, coords.x, coords.y), (tile, loaded) => {
+      done(loaded ? undefined : new Error('tile not loaded'), tile);
+    });
   },
 }) as new (options: L.GridLayerOptions) => L.GridLayer;
 
