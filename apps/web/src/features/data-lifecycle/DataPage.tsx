@@ -18,6 +18,7 @@ import {
   InstallationFields,
   type InstallationFieldSpec,
 } from './InstallationFields';
+import { PublicLinksCard } from './PublicLinksCard';
 import { RetentionCard } from './RetentionCard';
 
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -63,7 +64,8 @@ function formatDate(value: string) {
  * Data settings for the account or the currently selected organization. The
  * organization's page holds one Retention card (the organization's periods,
  * and for the instance administrator the installation's defaults), the
- * installation's storage limits for the instance administrator, and exports.
+ * installation's storage limits for the instance administrator, exports, and
+ * the organization's public links rule.
  * @param props - Whether this is the organization's Data page.
  * @returns Settings navigation and lifecycle controls.
  */
@@ -85,7 +87,11 @@ export function DataPage({ organization }: { organization: boolean }) {
       description={organization ? current?.name : 'Your account'}
     >
       {organization && id === null && !instanceAdmin ? null : !canRead && !instanceAdmin ? (
-        <FieldMessage tone="note">An organization owner can manage these settings.</FieldMessage>
+        <div className="flex flex-col gap-6">
+          <FieldMessage tone="note">An organization owner can manage these settings.</FieldMessage>
+          {/* An administrator still sees the public links rule, as on the Policies page. */}
+          <PublicLinksCard />
+        </div>
       ) : (
         <Settings
           key={id ?? 'account'}
@@ -182,6 +188,7 @@ function Settings({
       {canManage && data !== undefined && (
         <Exports id={id} exports={data.exports} refresh={refresh} />
       )}
+      {organization && id !== null && <PublicLinksCard />}
       {id === null && data !== undefined && <Deletion deadline={data.deleteAt} refresh={refresh} />}
     </div>
   );

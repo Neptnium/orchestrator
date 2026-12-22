@@ -39,6 +39,21 @@ export default [
         fullPage: true,
       },
       {
+        // Public links blocked by the owner; an administrator sees the rule
+        // without the switch.
+        name: 'data-settings-public-links',
+        route: ORGANIZATION_DATA_SETTINGS_PATH,
+        mock: { ...owner, publicationPolicy: true },
+        waitFor: 'text=Anonymous artifact links',
+        fullPage: true,
+      },
+      {
+        name: 'data-settings-public-links-admin',
+        route: ORGANIZATION_DATA_SETTINGS_PATH,
+        mock: { organizationAccount: organizationAccount('admin'), publicationPolicy: true },
+        waitFor: 'text=Anonymous artifact links',
+      },
+      {
         name: 'data-settings-error',
         route: ORGANIZATION_DATA_SETTINGS_PATH,
         mock: { ...owner, dataLifecycle: 'error' },
