@@ -253,8 +253,9 @@ describe('permissions', () => {
   }
 
   it('lists instance administration for an administrator', async () => {
+    // The former page name finds the section that holds single sign-on now.
     const titles = await settingsFor('single sign', {});
-    expect(titles).toContain('Single sign-on');
+    expect(titles).toContain('Sign-in');
   });
 
   it('leaves out administration entries for a non-admin member', async () => {

@@ -403,8 +403,12 @@ export function useSettingsSections() {
       ],
     },
     {
-      // What has no subject page yet: the agents a session may use and
-      // anonymous artifact links.
+      // Temporary, not one of the sixteen subjects: the four policy fields
+      // with no subject page yet (allowed agents and models and the
+      // approval mode ceiling go to Agents and models, anonymous artifact
+      // links to Data). When they move, this entry and its route go, and
+      // `/settings/organization/policies` joins SETTINGS_REDIRECTS, to
+      // Agents and models.
       label: 'Policies',
       icon: 'shield',
       pages: [
