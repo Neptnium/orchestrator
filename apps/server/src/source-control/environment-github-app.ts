@@ -22,6 +22,15 @@ import type { SourceControlConnectionRecord } from './source-control-records.js'
 import type { SourceControlSecrets } from './source-control-secrets.js';
 
 /**
+ * Longest wait for a lock of the import, in milliseconds: another server's
+ * import takes milliseconds. The same bounds as the import of the settings.
+ */
+export const GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS = 5000;
+
+/** Longest run of one statement of the import, in milliseconds. */
+export const GITHUB_APP_IMPORT_STATEMENT_TIMEOUT_MS = 10_000;
+
+/**
  * Returns the base URL a stored connection needs to reach the GitHub of the
  * environment's App.
  *
@@ -89,8 +98,9 @@ function forget(config: AppConfig): void {
  *   imported), logger, the secret store, and the reader of the environment's
  *   connection as the provider's kit describes it.
  * @returns True when the connection was imported by this call.
- * @throws Error when the database refuses a statement; nothing is written
- *   then, and the variables keep working.
+ * @throws Error when the database refuses a statement or a lock is not
+ *   granted in time (the transaction sets its own lock and statement
+ *   timeouts); nothing is written then, and the variables keep working.
  */
 export async function importEnvironmentGitHubApp(input: {
   db: Db;
@@ -98,6 +108,10 @@ export async function importEnvironmentGitHubApp(input: {
   logger: Pick<JsonLogger, 'warn'>;
   secrets: SourceControlSecrets;
   environmentRecord: (db: DbOrTx) => Promise<SourceControlConnectionRecord | null>;
+  /** Longest wait for a lock, in milliseconds; `GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS` by default. */
+  lockTimeoutMs?: number;
+  /** Longest run of one statement, in milliseconds; `GITHUB_APP_IMPORT_STATEMENT_TIMEOUT_MS` by default. */
+  statementTimeoutMs?: number;
 }): Promise<boolean> {
   const { db, config, logger } = input;
   const app = config.gitHost.provider === 'github' ? config.gitHost.github : null;
@@ -128,12 +142,19 @@ export async function importEnvironmentGitHubApp(input: {
     return false;
   }
   const imported = await db.transaction().execute(async (tx) => {
+    // The pool sets no timeout, and this runs before the server listens:
+    // fail rather than wait for a session that keeps the lock.
+    await sql`
+      select set_config('lock_timeout', ${String(input.lockTimeoutMs ?? GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS)}, true),
+        set_config('statement_timeout', ${String(input.statementTimeoutMs ?? GITHUB_APP_IMPORT_STATEMENT_TIMEOUT_MS)}, true)
+    `.execute(tx);
     await sql`
       select pg_advisory_xact_lock(hashtextextended(${ENVIRONMENT_GITHUB_APP_AREA}, 0))
     `.execute(tx);
     if (await environmentConnectionImported(tx)) return false;
     // The environment's App was never counted in the limit of connections:
-    // importing it is not refused for that limit either.
+    // importing it is not refused for that limit, and its row is left out
+    // of the count afterwards (`countActiveConnections`).
     await lockSourceControlConnections(tx);
     const record = await input.environmentRecord(tx);
     if (record === null) return false;

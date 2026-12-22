@@ -21,7 +21,7 @@ import {
   type Repository,
 } from '../git-host/git-host-provider.js';
 import { UnconfiguredGitHostProvider } from '../git-host/unconfigured-git-host-provider.js';
-import { environmentConnectionImported } from './environment-connection.js';
+import { storedConnectionsWithImport } from './environment-connection.js';
 import {
   SOURCE_CONTROL_PROVIDER_KITS,
   type SourceControlProviderKit,
@@ -137,15 +137,9 @@ export class SourceControlRegistry {
    * @returns The connections.
    */
   async connections(db: DbOrTx = this.db): Promise<SourceControlConnectionRecord[]> {
-    const rows = await db
-      .selectFrom('source_control_connections')
-      .selectAll()
-      .where('removed_at', 'is', null)
-      .orderBy('created_at')
-      .orderBy('id')
-      .execute();
+    const { imported, rows } = await storedConnectionsWithImport(db);
     const stored = rows.map(recordOfRow);
-    const environment = await this.environmentRecords(db);
+    const environment = await this.environmentRecords(db, imported);
     return [...stored, ...environment].sort(
       (a, b) =>
         a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
@@ -163,14 +157,10 @@ export class SourceControlRegistry {
     id: string,
     db: DbOrTx = this.db,
   ): Promise<SourceControlConnectionRecord | null> {
-    const found = (await this.environmentRecords(db)).find((record) => record.id === id);
+    const { imported, rows } = await storedConnectionsWithImport(db, id);
+    const found = (await this.environmentRecords(db, imported)).find((record) => record.id === id);
     if (found !== undefined) return found;
-    const row = await db
-      .selectFrom('source_control_connections')
-      .selectAll()
-      .where('id', '=', id)
-      .where('removed_at', 'is', null)
-      .executeTakeFirst();
+    const row = rows[0];
     return row === undefined ? null : recordOfRow(row);
   }
 
@@ -183,16 +173,23 @@ export class SourceControlRegistry {
    * use or removed: the record of the variables is left out, so variables
    * still set do not serve it a second time or bring it back.
    *
+   * Whether it was imported is read with the stored rows, in one statement
+   * (`storedConnectionsWithImport`), and given here.
+   *
    * @param db - Connection or transaction of the read.
+   * @param imported - Whether the environment's App was imported, as read
+   *   with the stored rows.
    * @returns The connections of the environment that are still served from it.
    */
-  private async environmentRecords(db: DbOrTx): Promise<SourceControlConnectionRecord[]> {
+  private async environmentRecords(
+    db: DbOrTx,
+    imported: boolean,
+  ): Promise<SourceControlConnectionRecord[]> {
     const records: SourceControlConnectionRecord[] = [];
     for (const kit of this.kits.values()) {
       records.push(...((await kit.environmentConnections?.(db)) ?? []));
     }
-    if (!records.some(({ id }) => id === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID)) return records;
-    return (await environmentConnectionImported(db))
+    return imported
       ? records.filter(({ id }) => id !== ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID)
       : records;
   }
@@ -204,14 +201,8 @@ export class SourceControlRegistry {
    * @returns True when one is.
    */
   async hasConnections(): Promise<boolean> {
-    if ((await this.environmentRecords(this.db)).length > 0) return true;
-    const row = await this.db
-      .selectFrom('source_control_connections')
-      .select('id')
-      .where('removed_at', 'is', null)
-      .limit(1)
-      .executeTakeFirst();
-    return row !== undefined;
+    const { imported, rows } = await storedConnectionsWithImport(this.db);
+    return rows.length > 0 || (await this.environmentRecords(this.db, imported)).length > 0;
   }
 
   /**

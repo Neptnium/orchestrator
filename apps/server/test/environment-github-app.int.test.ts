@@ -7,9 +7,11 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+  GITHUB_APP_MANIFEST_PATH,
   GitCredentialErrorSchema,
   GitCredentialResponseSchema,
   GitHubConnectionDetailsSchema,
+  MAX_SOURCE_CONTROL_CONNECTIONS,
   type Me,
   type Project,
   runnerGitCredentialPath,
@@ -22,13 +24,19 @@ import {
   SOURCE_CONTROL_CONNECTIONS_PATH,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createGitHostProvider } from '../src/git-host/create-git-host-provider.js';
 import { GitHubSourceControlKit } from '../src/github/github-source-control-kit.js';
 import { ENVIRONMENT_GITHUB_APP_AREA } from '../src/source-control/environment-connection.js';
+import { GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS } from '../src/source-control/environment-github-app.js';
+import {
+  countActiveConnections,
+  SOURCE_CONTROL_CONNECTIONS_LOCK,
+} from '../src/source-control/source-control-limits.js';
 import { SourceControlRegistry } from '../src/source-control/source-control-registry.js';
 import { FakeGitHub } from './fake-github.js';
-import { waitFor, waitForSandboxStart } from './harness.js';
+import { createTestDatabase, waitFor, waitForSandboxStart } from './harness.js';
 import { databaseHolds, RecordingLogger } from './import-fixtures.js';
 import { grantTestRepository } from './repository-grant-fixtures.js';
 import {
@@ -78,7 +86,11 @@ type Started = SettingsTestServer & { logger: RecordingLogger };
 const servers: SettingsTestServer[] = [];
 
 /** Starts a server; the last one of a test drops the database. */
-async function start(env: Record<string, string>, previous?: SettingsTestServer): Promise<Started> {
+async function start(
+  env: Record<string, string>,
+  previous?: SettingsTestServer,
+  database: SettingsTestServer['database'] | undefined = previous?.database,
+): Promise<Started> {
   const logger = new RecordingLogger('error');
   if (previous !== undefined) {
     servers.splice(servers.indexOf(previous), 1);
@@ -86,7 +98,7 @@ async function start(env: Record<string, string>, previous?: SettingsTestServer)
   }
   const test = await startSettingsServer(env, {
     logger,
-    ...(previous === undefined ? {} : { database: previous.database }),
+    ...(database === undefined ? {} : { database }),
   });
   servers.push(test);
   return Object.assign(test, { logger });
@@ -364,6 +376,69 @@ describe('with an encryption key', () => {
     expect(refused.status).toBe(501);
     expect(GitCredentialErrorSchema.parse(refused.body).code).toBe('not_configured');
   });
+
+  it('does not count the imported App in the limit of connections, as before the import', async () => {
+    const test = await start(env());
+    expect(await imported(test)).toBe(true);
+    expect(await countActiveConnections(test.db)).toBe(0);
+    const add = (count: number) =>
+      test.db
+        .insertInto('source_control_connections')
+        .values(
+          Array.from({ length: count }, (_, index) => ({
+            id: randomUUID(),
+            provider: 'github',
+            vcs: 'git',
+            base_url: `https://ghe-${index.toString()}-${randomBytes(3).toString('hex')}.example.com`,
+            display_name: `Stored ${index.toString()}`,
+            status: 'connected' as const,
+            details: JSON.stringify({ appId: String(1000 + index) }),
+            capabilities: JSON.stringify(['repository_fetch']),
+            limitations: JSON.stringify([]),
+            reach: JSON.stringify([]),
+          })),
+        )
+        .execute();
+    const startApp = () =>
+      test.api.request('POST', GITHUB_APP_MANIFEST_PATH, { baseUrl: 'https://ghe.example.com' });
+    // One below the limit, beside the imported App: one more can be connected.
+    await add(MAX_SOURCE_CONTROL_CONNECTIONS - 1);
+    expect(await countActiveConnections(test.db)).toBe(MAX_SOURCE_CONTROL_CONNECTIONS - 1);
+    expect((await startApp()).status).toBe(201);
+    // At the limit: refused, as for any installation.
+    await add(1);
+    const refused = await startApp();
+    expect(refused.status).toBe(409);
+    expect(SourceControlApiErrorSchema.parse(await refused.json()).code).toBe('limit_reached');
+  });
+
+  it('starts on the variables when the import cannot take its lock, and imports at the next start', async () => {
+    // Another session keeps the lock every registration of a connection takes.
+    const database = await createTestDatabase();
+    const holder = new pg.Client({ connectionString: database.url });
+    await holder.connect();
+    let test: Started | undefined;
+    try {
+      await holder.query('begin');
+      await holder.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        SOURCE_CONTROL_CONNECTIONS_LOCK,
+      ]);
+      const before = Date.now();
+      test = await start(env(), undefined, database);
+      // The start did not wait for the lock beyond the import's own timeout.
+      expect(Date.now() - before).toBeLessThan(GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS + 20_000);
+      expect(await imported(test)).toBe(false);
+      expect(told(test, 'the GitHub App of the environment could not be imported')).toHaveLength(1);
+      expect(await listed(test)).toMatchObject({ source: 'environment', repositoryHost: host });
+      await expectStrictSignatures(test);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      await holder.end();
+    }
+    test = await start(env(), test);
+    expect(await imported(test)).toBe(true);
+    expect(await listed(test)).toMatchObject({ source: 'settings', repositoryHost: host });
+  }, 60_000);
 
   it('ignores variables that change after the import, and says so', async () => {
     let test = await start(env());

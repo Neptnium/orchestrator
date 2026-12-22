@@ -27,6 +27,7 @@ import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { GITHUB_APP_MANIFEST_FORM_PATH } from '../src/github/github-app-flow.service.js';
 import type { RunningServer } from '../src/server.js';
+import { countActiveConnections } from '../src/source-control/source-control-limits.js';
 import { SourceControlRegistry } from '../src/source-control/source-control-registry.js';
 import { SourceControlService } from '../src/source-control/source-control.service.js';
 import { type FakeApp, FakeGitHub, type FakeRepository } from './fake-github.js';
@@ -510,14 +511,11 @@ describe('creating and installing the App', () => {
     const started = await start();
     const code = createOnGitHub(started);
     // Meanwhile the server reached its limit (another flow, another provider).
-    const active = await db
-      .selectFrom('source_control_connections')
-      .select((eb) => eb.fn.countAll<string>().as('count'))
-      .where('removed_at', 'is', null)
-      .executeTakeFirstOrThrow();
-    const fillers = Array.from(
-      { length: MAX_SOURCE_CONTROL_CONNECTIONS - Number(active.count) },
-      () => randomUUID(),
+    // Counted as the server counts: the App imported from the environment
+    // is not in the limit.
+    const active = await countActiveConnections(db);
+    const fillers = Array.from({ length: MAX_SOURCE_CONTROL_CONNECTIONS - active }, () =>
+      randomUUID(),
     );
     for (const id of fillers) {
       await db

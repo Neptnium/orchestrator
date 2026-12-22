@@ -1,3 +1,4 @@
+import { ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID } from '@app/protocol';
 import { sql } from 'kysely';
 import type { DbOrTx, Tx } from '../db/database.js';
 
@@ -23,7 +24,9 @@ export async function lockSourceControlConnections(tx: Tx): Promise<void> {
 
 /**
  * Counts the stored connections in use (not removed). The environment's App
- * is not counted.
+ * is not counted, whether it is served from the variables or was imported
+ * as a stored connection (its row keeps the fixed id): an installation at
+ * the limit beside it keeps the room it had.
  *
  * @param db - Connection or transaction; take the lock first to act on it.
  * @returns How many there are.
@@ -33,6 +36,7 @@ export async function countActiveConnections(db: DbOrTx): Promise<number> {
     .selectFrom('source_control_connections')
     .select((eb) => eb.fn.countAll<string>().as('count'))
     .where('removed_at', 'is', null)
+    .where('id', '!=', ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID)
     .executeTakeFirstOrThrow();
   return Number(row.count);
 }

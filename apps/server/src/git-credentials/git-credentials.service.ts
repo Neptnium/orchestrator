@@ -998,17 +998,19 @@ async function settleIn(
   let handed: IssuanceSettlement = 'handed';
   if (result.outcome === 'issued') {
     // The environment's App has no row until it is imported as a stored
-    // connection; from then on its row decides, like any other.
+    // connection; from then on its row decides, like any other. The marker
+    // is read first: read after the row, an import finishing in between
+    // would show no row and then the marker, and refuse a good token.
     const live =
+      (result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID &&
+        !(await environmentConnectionImported(tx))) ||
       (await tx
         .selectFrom('source_control_connections')
         .select('id')
         .where('id', '=', result.connectionId)
         .where('removed_at', 'is', null)
         .forShare()
-        .executeTakeFirst()) !== undefined ||
-      (result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID &&
-        !(await environmentConnectionImported(tx)));
+        .executeTakeFirst()) !== undefined;
     const grant = result.grant;
     let covered = true;
     if (grant !== undefined) {
