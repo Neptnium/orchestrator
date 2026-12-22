@@ -103,9 +103,25 @@ account for their agent and provider (docs/protocol.md, "Agent accounts"):
   (15 minutes at most). Sessions use the volume to run the CLI. Model
   refreshes mount the volume exclusively so the CLI can save rotated credentials.
 
-Without an account, Claude Code sessions fall back to the server's
-`CLAUDE_CODE_OAUTH_TOKEN` (below), and Codex sessions to the device-code
-login inside each sandbox. A session started before you changed your
+Without an account, Claude Code sessions fall back to the server's own
+credential (`CLAUDE_CODE_OAUTH_TOKEN`, below), and Codex sessions to the
+device-code login inside each sandbox.
+
+**The server's own credentials become accounts.** At its first start with an
+encryption key (`ORCH_ENVIRONMENT_KEY`) and a first account, the server
+imports `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`
+from its environment as accounts of the organization, sealed in Postgres and
+open to every member (**Settings → Agent accounts**, organization accounts).
+A session without an account uses them exactly as it used the variables: an
+API key before the subscription token, and a member's own default account
+before either. The server logs one warning that names the variables (never
+their values) and records an audit event per account. From then on the
+variables are ignored and can be removed from `.env.secrets`; the server
+never edits that file. An administrator can rename, replace or remove the
+imported accounts; removing one does not bring the variable back into use.
+Their use is attributed to the account, and the organization's usage limits
+apply to it as to any organization key. Without `ORCH_ENVIRONMENT_KEY`
+nothing is imported, the variables keep working, and each start says why. A session started before you changed your
 default account keeps what it had: restart it to use the new one. Removing
 a sign-in deletes its volume once no running session uses it.
 

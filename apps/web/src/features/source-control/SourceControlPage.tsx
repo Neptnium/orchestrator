@@ -18,6 +18,7 @@ import { IconButton } from '../../ui/IconButton';
 import { Spinner } from '../../ui/Spinner';
 import { meQuery } from '../auth/queries';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
+import { SettingsGroup } from '../instance-settings/SettingsGroup';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { EncryptionKeyHelp } from '../project-settings/EncryptionKeyHelp';
 import { FieldMessage } from '../project-settings/layout';
@@ -33,6 +34,7 @@ import { ConnectionCard } from './ConnectionCard';
 import { callbackErrorText, outcomeText, providerLabel } from './format';
 import { GitHubConnectForm } from './GitHubConnectForm';
 import { GitLabConnectForm } from './GitLabConnectForm';
+import { MergeRules } from './MergeRules';
 import { Notice, type NoticeTone } from './parts';
 import {
   sourceControlKeys,
@@ -71,7 +73,8 @@ export interface SourceControlPageProps {
  * in the frame of every instance settings page ({@link InstanceSettingsLayout}).
  * It lists the connections and connects GitHub (a one-click App)
  * and GitLab (an OAuth application); every provider callback comes back
- * here with its outcome or error in the URL.
+ * here with its outcome or error in the URL. Under them, the merge rules of
+ * the organization ({@link MergeRules}), for those who may change its policy.
  *
  * @param props - The callback's query and its dismiss handler.
  * @returns The page.
@@ -80,10 +83,12 @@ export function SourceControlPage({ query, onDismissQuery }: SourceControlPagePr
   return (
     <InstanceSettingsLayout
       title="Source control"
-      groupTitle="Connections"
-      description="The GitHub and GitLab accounts that hold your projects’ repositories. Workers clone, push and open pull requests through them: each project uses the connection of its repository’s host."
+      description="The GitHub and GitLab accounts that hold your projects’ repositories, and the rules a merge follows. Workers clone, push and open pull requests through these connections."
     >
-      <SourceControlContent query={query} onDismissQuery={onDismissQuery} />
+      <SettingsGroup title="Connections" className="py-4">
+        <SourceControlContent query={query} onDismissQuery={onDismissQuery} />
+      </SettingsGroup>
+      <MergeRules />
     </InstanceSettingsLayout>
   );
 }

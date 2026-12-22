@@ -284,6 +284,59 @@ One difference can show after the fold. If `ORCH_SANDBOX_CPUS` or
 saved, the saved value was silently capped by the new starting value; it now
 applies as saved, still under the ceiling.
 
+## GitHub App and agent credentials of the environment
+
+Two things an operator used to configure only through variables are imported
+into Postgres, sealed with `ORCH_ENVIRONMENT_KEY`, the first time a server of
+this version starts:
+
+| Variables                                                        | Become                                                                  |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `ORCH_GITHUB_*` (the GitHub App)                                 | A connection in **Settings → Source control**, with the same id         |
+| `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | Organization accounts in **Settings → Agent accounts**, open to members |
+
+Keep your `.env` and `.env.secrets` as they are for the upgrade. Each import
+logs one warning that names what it took and where it lives now, and records
+audit events. From then on those variables are ignored: the server never
+edits your files, logs at each start that a variable still set is ignored,
+and you can remove them once every server runs this version. When you
+remove the `ORCH_GITHUB_*` variables, remove `ORCH_GIT_HOST=github` too if
+your environment sets it: that selector alone makes the server ask for an App
+id and key, and it stops at start. Removing an
+imported connection or account in the app does not bring its variable back.
+
+What stays the same: sessions without an account use the imported account as
+they used the variable, the GitHub connection keeps its repository grants and
+its webhook address (`POST /api/webhooks/github`), and no secret is logged or
+stored in clear.
+
+What changes:
+
+- Use of the server's key is attributed to an organization account, so the
+  organization's usage limits now also apply to chats without a project that
+  bill it.
+- The imported GitHub App is ordered like any other connection (the oldest
+  first) when several serve the same repository. A connection you add later
+  no longer takes precedence over it.
+
+An import is skipped, with a warning at each start, and the variables keep
+working: without `ORCH_ENVIRONMENT_KEY`; for the agent credentials, before the
+first account exists; for the GitHub App, when `ORCH_GITHUB_API_URL` is not
+the API address of `ORCH_GITHUB_HOST` ([GitHub](github.md), "Alternative:
+environment variables"). If an import fails, or cannot take its lock within five seconds, the server
+logs it, starts anyway on the variables, and tries again at the next start.
+Servers that were already running stop serving an imported credential from
+their own environment at the same moment: the import is recorded in Postgres
+and read at each request.
+
+Keep `ORCH_ENVIRONMENT_KEY` (or list it in `ORCH_ENVIRONMENT_PREVIOUS_KEYS`
+when you change it): the imported secrets are sealed with it, as every secret
+stored in Postgres is, and the variables no longer stand in for them.
+
+To go back to an earlier version, restore the backup taken before the
+upgrade, as for any downgrade: an earlier server reads the variables again and
+does not expect the imported rows.
+
 ## Upgrading to one organization per deployment
 
 Schedule a maintenance window, stop all old server replicas, and take a

@@ -25,6 +25,7 @@ import {
   GitHostError,
   type GitHostProvider,
 } from '../git-host/git-host-provider.js';
+import { environmentConnectionImported } from '../source-control/environment-connection.js';
 import type { SourceControlProviderKit } from '../source-control/source-control-kit.js';
 import type { SourceControlConnectionRecord } from '../source-control/source-control-records.js';
 import {
@@ -266,7 +267,12 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
       signal === undefined
         ? AbortSignal.timeout(CHECK_TIMEOUT_MS)
         : AbortSignal.any([signal, AbortSignal.timeout(CHECK_TIMEOUT_MS)]);
-    if (connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID) {
+    // Once imported as a stored connection (`importEnvironmentGitHubApp`),
+    // the environment's App is checked like any other, from its row.
+    if (
+      connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID &&
+      !(await environmentConnectionImported(this.db))
+    ) {
       if (this.config.gitHost.provider !== 'github') return;
       const { appId, apiUrl, privateKey } = this.config.gitHost.github;
       await this.db.transaction().execute(async (tx) => {

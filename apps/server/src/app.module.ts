@@ -106,6 +106,7 @@ import {
 } from './source-control/source-control-kit.js';
 import { SourceControlRegistry } from './source-control/source-control-registry.js';
 import { SourceControlController } from './source-control/source-control.controller.js';
+import { MergeRulesController } from './source-control/merge-rules.controller.js';
 import { SourceControlService } from './source-control/source-control.service.js';
 import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.service.js';
 import { IssueDetailController } from './issue-trackers/issue-detail.controller.js';
@@ -347,6 +348,7 @@ export class AppModule {
         SignInSettingsController,
         CuesController,
         SourceControlController,
+        MergeRulesController,
         AuditController,
         IssueTrackersController,
         IssueDetailController,

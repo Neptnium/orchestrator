@@ -17,9 +17,12 @@ import { sql } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
 import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { GitHostError } from '../git-host/git-host-provider.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { environmentConnectionImported } from './environment-connection.js';
+import { importEnvironmentGitHubApp } from './environment-github-app.js';
 import {
   type SourceControlConnectionRecord,
   toSourceControlConnection,
@@ -76,6 +79,7 @@ export class SourceControlService {
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
     @Inject(SourceControlSecrets) private readonly secrets: SourceControlSecrets,
     @Inject(JobsService) private readonly jobs: JobsService,
@@ -85,10 +89,46 @@ export class SourceControlService {
     this.logger = logger.child('source-control');
   }
 
-  /** Registers the job handlers. Call after `JobsService.start`. */
+  /**
+   * Imports the environment's GitHub App as a stored connection, once, then
+   * registers the job handlers. Call after `JobsService.start`.
+   */
   async start(): Promise<void> {
+    await this.importEnvironmentApp();
     await this.jobs.work('source_control.check', (data, job) => this.runCheck(data, job));
     await this.jobs.work('source_control.cleanup', (data) => this.runCleanup(data));
+  }
+
+  /**
+   * Imports the GitHub App of the `ORCH_GITHUB_*` variables
+   * ({@link importEnvironmentGitHubApp}). A failure never stops the start:
+   * it is logged, the variables keep working, and the next start tries again.
+   */
+  private async importEnvironmentApp(): Promise<void> {
+    try {
+      const imported = await importEnvironmentGitHubApp({
+        db: this.db,
+        config: this.config,
+        logger: this.logger,
+        secrets: this.secrets,
+        environmentRecord: async (db) => {
+          const records = await this.registry.kit('github')?.environmentConnections?.(db);
+          return records?.find(({ id }) => id === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID) ?? null;
+        },
+      });
+      if (imported) {
+        // The client built from the variables is not the stored connection's.
+        this.registry.forget(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID);
+        await this.jobs.send('source_control.check', {
+          connectionId: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+        });
+      }
+    } catch (error) {
+      this.logger.warn(
+        'the GitHub App of the environment could not be imported; the ORCH_GITHUB_* variables keep working and the next start tries again',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+    }
   }
 
   /**
@@ -208,7 +248,11 @@ export class SourceControlService {
    *   App, 404 `not_found` when there is no such connection.
    */
   async remove(id: string): Promise<void> {
-    if (id === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID) {
+    // Once imported, the environment's App is a stored connection like any other.
+    if (
+      id === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID &&
+      !(await environmentConnectionImported(this.db))
+    ) {
       throw sourceControlError(
         'environment_managed',
         'This connection comes from the ORCH_GITHUB_* variables: change them and restart instead',

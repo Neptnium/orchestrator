@@ -15,6 +15,7 @@ import {
   accountScope,
   usableAgentAccounts,
 } from '../agent-accounts/agent-account-access.js';
+import { environmentAgentCredentialsInUse } from '../agent-accounts/environment-accounts.js';
 import {
   CLI_CATALOG_MANAGEMENT_REQUIRED,
   newModelExpirations,
@@ -97,9 +98,14 @@ export async function driverAvailabilityFor(
   routingOrganizationId: string | null = scope?.organizationId ?? null,
   options: { requireConnection?: boolean } = {},
 ): Promise<DriverInfo[]> {
+  // The credentials of the environment count until they are imported as
+  // organization accounts. Read from Postgres, before the accounts, so every
+  // server of the installation agrees: one that started before the import
+  // still has the variables in its configuration.
+  const environment = await environmentAgentCredentialsInUse(db, config);
   const routing = await readModelAccessRouting(db, config, routingOrganizationId);
   const accounts = await usableAgentAccounts(db, scope ?? (await accountScope(db, userId)));
-  return driverAvailability(config).map((driver) => {
+  return driverAvailability({ ...config, agentCredentials: environment }).map((driver) => {
     const api = MODEL_GATEWAY_API_OF_DRIVER[driver.id];
     const ready = (row: (typeof accounts)[number] | undefined) =>
       row !== undefined && accountStatus(row, config.environmentKeys) === 'ready';
@@ -116,9 +122,7 @@ export async function driverAvailabilityFor(
     const account = accountFor(null);
     const accountReady = ready(account);
     const environmentKeyFor = (vendor: (typeof MODEL_GATEWAY_APIS)[number]) =>
-      vendor === 'anthropic'
-        ? config.agentCredentials.anthropicApiKey
-        : config.agentCredentials.openaiApiKey;
+      vendor === 'anthropic' ? environment.anthropicApiKey : environment.openaiApiKey;
     if (driver.id === 'gemini-cli') {
       const blocked = routing.gatewayOnly || routing.select('openai').allowlists.length > 0;
       const available = !blocked && accountReady;

@@ -112,10 +112,38 @@ its installations remain on GitHub.
 ## Alternative: environment variables
 
 An App created by hand and configured with `ORCH_GITHUB_*` variables keeps
-working. It appears in the settings as a read-only connection, and is the
-fallback when both serve a repository's host: an App connected from the app
-that is installed on the repository's owner wins
-([protocol.md](protocol.md), "The environment's GitHub App").
+working. At its first start with an encryption key (`ORCH_ENVIRONMENT_KEY`),
+the server imports it: the App becomes a stored connection in **Settings →
+Source control**, like one connected from the app, with its private key and
+webhook secret sealed in Postgres.
+
+- The connection keeps its id, so its repository grants, the projects and
+  the pull requests that use it are unchanged. Its webhook address stays
+  `POST /api/webhooks/github`: nothing to change on GitHub.
+- The server logs one warning that says so, and records an audit event. From
+  then on the `ORCH_GITHUB_*` variables are ignored: remove them from your
+  environment when you like. If your environment also sets
+  `ORCH_GIT_HOST=github`, remove it with them: left alone, that selector
+  makes the server ask for an App id and key, and it stops at start. The
+  server never edits your files. While the variables are still set, each
+  start logs that they are ignored.
+- The imported connection can be checked and removed in the settings like
+  any other. It still does not count in the limit of connections. Removing it does not bring the variables back into use: connect
+  the App again from the app if you need it.
+
+The import is skipped, and the variables keep working as a read-only
+connection, in two cases. The server says which at each start:
+
+- there is no `ORCH_ENVIRONMENT_KEY`, so nothing can be sealed;
+- `ORCH_GITHUB_API_URL` is not the API address a connection uses for
+  `ORCH_GITHUB_HOST` (`https://api.github.com` for `github.com`,
+  `https://HOST/api/v3` for a GitHub Enterprise Server), for example behind
+  a proxy.
+
+While it is served from the variables, the App is the fallback when it and a
+connection made in the app both serve a repository
+([protocol.md](protocol.md), "The environment's GitHub App"). Once imported
+it is ordered like any other connection.
 
 ### Create the GitHub App by hand
 
