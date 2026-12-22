@@ -178,7 +178,12 @@ describe('config', () => {
         message: REFUSED_MESSAGE,
         fields: {
           variables: [
-            { variable: 'ORCH_SANDBOX_PROFILE', page: 'Settings › Sandboxes › Isolation' },
+            {
+              variable: 'ORCH_SANDBOX_PROFILE',
+              page: 'Settings › Sandboxes › Isolation',
+              // The log says what the server runs with instead.
+              applies: 'hardened isolation',
+            },
           ],
         },
       },

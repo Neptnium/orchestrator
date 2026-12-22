@@ -60,6 +60,20 @@ export interface LegacyVariable<Value> {
    * rather than a guess at what was meant. The default otherwise.
    */
   readonly whenRefused?: Value;
+  /** What the server runs with when the value is refused, in words, for the log. */
+  readonly applies?: string;
+  /**
+   * Set for a variable that says where data goes or who may sign in, when
+   * no stricter value can stand in for one that is not valid: such a value
+   * stops the start while the environment still decides the setting, as it
+   * always did, instead of falling back to something more open.
+   */
+  readonly stopsStart?: {
+    /** Tells whether a value that is not valid has no stricter stand-in. */
+    readonly when: (raw: string) => boolean;
+    /** What a valid value looks like, for the message. */
+    readonly expected: string;
+  };
 }
 
 function constant<Value>(
@@ -73,9 +87,28 @@ function constant<Value>(
 function setting<Value>(
   value: NoInfer<Value>,
   schema: z.ZodType<Value>,
-  whenRefused?: NoInfer<Value>,
+  refusal: Pick<LegacyVariable<NoInfer<Value>>, 'whenRefused' | 'applies' | 'stopsStart'> = {},
 ): LegacyVariable<Value> {
-  return { kind: 'setting', schema, value, ...(whenRefused === undefined ? {} : { whenRefused }) };
+  return { kind: 'setting', schema, value, ...refusal };
+}
+
+/**
+ * Tells whether an allowlist that is not valid has no stricter stand-in.
+ *
+ * @remarks
+ * The stand-in is the built-in list. It is stricter than what was written
+ * when the value named that list (`default`) or asked for everything (a
+ * bare `*`). A list that replaced the built-in one may be narrower than it:
+ * falling back would open hosts the operator had closed.
+ * @param raw - The value of `ORCH_EGRESS_ALLOWLIST`.
+ * @returns True when the built-in list could be more open than what was asked.
+ */
+function narrowedAllowlist(raw: string): boolean {
+  const words = raw
+    .split(/[\s,]+/)
+    .filter((word) => word !== '')
+    .map((word) => word.toLowerCase());
+  return !words.includes('default') && !words.includes('*');
 }
 
 const MIB = 1024 ** 2;
@@ -93,6 +126,8 @@ const integer = (min: number, max = Number.MAX_SAFE_INTEGER): z.ZodType<number> 
 
 /** A runner deadline, within what a Node timer accepts. */
 const deadlineMs = integer(1, 2_147_483_647);
+
+const UPSTREAM_URL_EXPECTED = 'an http(s) URL without credentials, query or fragment';
 
 /**
  * Base address of a vendor API the model gateway relays to: `http(s)`,
@@ -214,19 +249,36 @@ export const LEGACY_VARIABLES = {
   ORCH_SANDBOX_CPUS: setting(2, z.coerce.number().positive()),
   ORCH_SANDBOX_MEMORY_MB: setting(2048, integer(MIN_SANDBOX_MEMORY_MIB)),
   // Not valid: no ceiling of its own, so the largest sandbox is the starting size.
-  ORCH_SANDBOX_RESOURCE_MAX: setting<SandboxComputeLimits | null>(null, resourceMax),
+  ORCH_SANDBOX_RESOURCE_MAX: setting<SandboxComputeLimits | null>(null, resourceMax, {
+    applies: 'the starting size as the largest sandbox',
+  }),
   ORCH_SANDBOX_PIDS_LIMIT: setting(512, integer(16)),
   ORCH_MAX_SANDBOXES: setting(5, integer(1)),
   ORCH_SANDBOX_IDLE_STOP_MINUTES: setting(0, z.coerce.number().min(0).max(525_600)),
   // Not valid: hardened, the restrictive side (a host that cannot run it says so).
-  ORCH_SANDBOX_PROFILE: setting<SandboxProfile>('standard', SandboxProfileSchema, 'hardened'),
+  ORCH_SANDBOX_PROFILE: setting<SandboxProfile>('standard', SandboxProfileSchema, {
+    whenRefused: 'hardened',
+    applies: 'hardened isolation',
+  }),
   // Not valid: no registry and no build, which are the defaults.
-  ORCH_SANDBOX_ALLOWED_REGISTRIES: setting<string[]>([], registries),
-  ORCH_SANDBOX_DOCKERFILE_BUILDS: setting(false, booleanVariable),
+  ORCH_SANDBOX_ALLOWED_REGISTRIES: setting<string[]>([], registries, { applies: 'no registry' }),
+  ORCH_SANDBOX_DOCKERFILE_BUILDS: setting(false, booleanVariable, {
+    applies: 'no Dockerfile build',
+  }),
   // Settings › Sign-in.
-  ORCH_SESSION_TTL_HOURS: setting(24 * 30, integer(1)),
+  // Not valid: the default could keep people signed in longer than was asked.
+  ORCH_SESSION_TTL_HOURS: setting(24 * 30, integer(1), {
+    stopsStart: { when: () => true, expected: 'a whole number of hours, 1 or more' },
+  }),
   // Settings › Network.
-  ORCH_EGRESS_ALLOWLIST: setting(parseEgressAllowlist(undefined), egressAllowlist),
+  // Not valid: the built-in list alone, unless it could be more open than what was asked.
+  ORCH_EGRESS_ALLOWLIST: setting(parseEgressAllowlist(undefined), egressAllowlist, {
+    applies: 'the built-in list alone',
+    stopsStart: {
+      when: narrowedAllowlist,
+      expected: 'host rules separated by commas, with the word default for the built-in list',
+    },
+  }),
   // Settings › Data.
   ORCH_SESSION_HISTORY_MAX_BYTES: setting(64 * MIB, integer(1024)),
   ORCH_BLOB_MAX_SESSION_BYTES: setting(512 * MIB, integer(1)),
@@ -237,9 +289,18 @@ export const LEGACY_VARIABLES = {
   ORCH_MODEL_USAGE_RETENTION_DAYS: setting(400, integer(1)),
   // Settings › Agents and models.
   // Not valid: agents go through the gateway, the restrictive side.
-  ORCH_MODEL_GATEWAY_ONLY: setting(false, booleanVariable, true),
-  ORCH_MODEL_GATEWAY_ANTHROPIC_URL: setting('https://api.anthropic.com', upstreamUrl),
-  ORCH_MODEL_GATEWAY_OPENAI_URL: setting('https://api.openai.com', upstreamUrl),
+  ORCH_MODEL_GATEWAY_ONLY: setting(false, booleanVariable, {
+    whenRefused: true,
+    applies: 'model access through the gateway only',
+  }),
+  // Not valid: an address has no stricter stand-in, and the vendor's own
+  // address would send there what was meant for the operator's gateway.
+  ORCH_MODEL_GATEWAY_ANTHROPIC_URL: setting('https://api.anthropic.com', upstreamUrl, {
+    stopsStart: { when: () => true, expected: UPSTREAM_URL_EXPECTED },
+  }),
+  ORCH_MODEL_GATEWAY_OPENAI_URL: setting('https://api.openai.com', upstreamUrl, {
+    stopsStart: { when: () => true, expected: UPSTREAM_URL_EXPECTED },
+  }),
 } as const;
 
 /** Name of a variable that left the environment. */
@@ -276,8 +337,14 @@ export interface LegacyEnvironment {
    * applies; a later release ignores it.
    */
   readonly deprecated: readonly LegacyVariableName[];
-  /** Variables set to a value that is not valid. They are ignored. */
+  /** Variables set to a value that is not valid. It is never applied. */
   readonly invalid: readonly LegacyVariableName[];
+  /**
+   * Those of {@link LegacyEnvironment.invalid} that no stricter value can
+   * stand in for: they stop the start while the environment still decides
+   * their setting ({@link startUpRefusals}).
+   */
+  readonly stopping: readonly LegacyVariableName[];
 }
 
 /**
@@ -322,6 +389,7 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
   const set = new Set<LegacyVariableName>();
   const deprecated: LegacyVariableName[] = [];
   const invalid: LegacyVariableName[] = [];
+  const stopping: LegacyVariableName[] = [];
   for (const name of LEGACY_VARIABLE_NAMES) {
     const variable: LegacyVariable<unknown> = LEGACY_VARIABLES[name];
     const builtIn = legacyVariableDefault(name, env);
@@ -339,6 +407,7 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
       // Never the value that was written, and never a guess: the safe side.
       if (variable.whenRefused !== undefined) values[name] = variable.whenRefused;
       invalid.push(name);
+      if (variable.stopsStart?.when(raw) === true) stopping.push(name);
       continue;
     }
     values[name] = parsed.data;
@@ -347,7 +416,7 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
       deprecated.push(name);
     }
   }
-  return { values: values as LegacyValues, set, deprecated, invalid };
+  return { values: values as LegacyValues, set, deprecated, invalid, stopping };
 }
 
 /** One line to log at start-up about the variables that left the environment. */
@@ -356,8 +425,13 @@ export interface EnvironmentNotice {
   readonly level: 'warn' | 'error';
   /** The message, without any value. */
   readonly message: string;
-  /** The variables concerned and, for a setting, the page that holds it. */
-  readonly fields: { readonly variables: readonly { variable: string; page?: string }[] };
+  /**
+   * The variables concerned and, for a setting, the page that holds it. A
+   * refused value also says what the server runs with instead.
+   */
+  readonly fields: {
+    readonly variables: readonly { variable: string; page?: string; applies?: string }[];
+  };
 }
 
 /** Message of the notice about constants an installation had changed. */
@@ -366,7 +440,7 @@ export const DEPRECATED_MESSAGE =
 
 /** Message of the notice about values refused before their setting was imported. */
 export const REFUSED_MESSAGE =
-  'environment variables refused: their values are not valid. Nothing was applied or imported for them: the safe value applies until the setting is saved in the app';
+  'environment variables refused: their values are not valid. Nothing of them was applied or imported: the stricter value named for each applies until the setting is saved in the app';
 
 /** Message of the notice about values that are not valid and no longer matter. */
 export const NOT_VALID_MESSAGE =
@@ -429,7 +503,7 @@ export function legacyEnvironmentNotices(
   env: NodeJS.ProcessEnv,
   imported: ReadonlySet<string> = new Set(),
 ): EnvironmentNotice[] {
-  const { deprecated, invalid } = readLegacyEnvironment(env);
+  const { deprecated, invalid, stopping } = readLegacyEnvironment(env);
   const settings = settingsByLegacyVariable();
   const notices: EnvironmentNotice[] = [];
   if (deprecated.length > 0) {
@@ -439,14 +513,22 @@ export function legacyEnvironmentNotices(
       fields: { variables: deprecated.map((variable) => ({ variable })) },
     });
   }
-  const refused: { variable: string; page: string }[] = [];
+  const refused: { variable: string; page: string; applies: string }[] = [];
   const ignored: { variable: string; page?: string }[] = [];
   for (const variable of invalid) {
     const setting = legacyVariableKind(variable) === 'setting' ? settings.get(variable) : undefined;
     if (setting === undefined) ignored.push({ variable });
     else if (imported.has(setting.area)) {
       ignored.push({ variable, page: `Settings › ${setting.page}` });
-    } else refused.push({ variable, page: `Settings › ${setting.page}` });
+    } else if (!stopping.includes(variable)) {
+      // One that stops the start is reported by startUpRefusals instead.
+      const { applies }: LegacyVariable<unknown> = LEGACY_VARIABLES[variable];
+      refused.push({
+        variable,
+        page: `Settings › ${setting.page}`,
+        applies: applies ?? 'the default of the setting',
+      });
+    }
   }
   if (refused.length > 0) {
     notices.push({ level: 'error', message: REFUSED_MESSAGE, fields: { variables: refused } });
@@ -455,4 +537,42 @@ export function legacyEnvironmentNotices(
     notices.push({ level: 'warn', message: NOT_VALID_MESSAGE, fields: { variables: ignored } });
   }
   return notices;
+}
+
+/**
+ * Lists the values that must stop the start: not valid, for a setting the
+ * environment still decides, and with no stricter value to stand in.
+ *
+ * @remarks
+ * The one exception to "a variable that left the environment never stops
+ * the server". It concerns where data goes and who may sign in: the address
+ * the model gateway relays to (the vendor's own address would receive what
+ * was meant for the operator's gateway), how long a login lasts, and an
+ * allowlist that replaced the built-in list. The previous release refused
+ * the same values at start-up, so no running installation holds one. Once
+ * the setting's area is imported the variable is ignored whatever it says,
+ * and {@link legacyEnvironmentNotices} reports it as a warning.
+ * @param env - Environment, usually `process.env`.
+ * @param imported - Areas whose import was recorded before this start.
+ *   Without it every area counts as not imported, the strict side.
+ * @returns One message per variable, naming it, what a valid value is and
+ *   the page that holds the setting; never the value. Empty when the server
+ *   may start.
+ */
+export function startUpRefusals(
+  env: NodeJS.ProcessEnv,
+  imported: ReadonlySet<string> = new Set(),
+): string[] {
+  const settings = settingsByLegacyVariable();
+  const refusals: string[] = [];
+  for (const variable of readLegacyEnvironment(env).stopping) {
+    const setting = settings.get(variable);
+    if (setting === undefined || imported.has(setting.area)) continue;
+    const { stopsStart }: LegacyVariable<unknown> = LEGACY_VARIABLES[variable];
+    refusals.push(
+      `${variable}: expected ${stopsStart?.expected ?? 'a valid value'}. ` +
+        `Correct it, or remove it and set Settings › ${setting.page} in the app`,
+    );
+  }
+  return refusals;
 }

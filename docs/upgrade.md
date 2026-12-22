@@ -113,7 +113,7 @@ file. The other variables became a value built into the product, or a
 setting changed in the app.
 
 **Keep your env files as they are.** Nothing has to be done before or during
-the upgrade, and no variable of the table below stops the server:
+the upgrade: an env file the previous release started with starts this one.
 
 - **Compose** still passes these variables, now without a default: one
   reaches the server only when your `.env` sets it. A variable you had put
@@ -127,16 +127,30 @@ the upgrade, and no variable of the table below stops the server:
   changed it, in this release and the next one. Each start then logs
   `environment variables deprecated`, with the names. The release after
   that ignores the variable.
-- **A value that is not valid** no longer stops the server, and is never
-  applied. For a setting that was not imported yet, the start logs an error,
-  `environment variables refused`, with the variable and the page where the
-  setting is saved: nothing is imported for it, and the safe value applies
-  (the setting's default; for model access, through the gateway; for the
-  allowed hosts, the built-in list alone; for the isolation, hardened; for
-  the registries and Dockerfile builds, none). For a constant, or a setting
-  imported at an earlier start, the start logs the warning
+- **A value that is not valid** is never applied, and in most cases no
+  longer stops the server. For a setting that was not imported yet, the
+  start logs an error, `environment variables refused`, with the variable,
+  the page where the setting is saved and what applies instead. Nothing is
+  imported for it, and the stricter value applies: the setting's default;
+  for model access, through the gateway only; for the allowed hosts, the
+  built-in list alone; for the isolation, hardened; for the registries and
+  Dockerfile builds, none. For a constant, or a setting imported at an
+  earlier start, the start logs the warning
   `environment variables not valid`: the built-in value or the saved setting
   applies.
+- **Three values still stop the server**, as they did before, while their
+  setting was not imported yet: no stricter value can stand in for them, and
+  they say where data goes or who may sign in. They are
+  `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`
+  when they are not an address (the vendor's own address would receive what
+  you meant for your gateway), `ORCH_SESSION_TTL_HOURS` when it is not a
+  whole number of hours (the default could keep people signed in longer),
+  and an `ORCH_EGRESS_ALLOWLIST` with a rule that is not one when the list
+  replaced the built-in list (it has neither the word `default` nor a bare
+  `*`; the built-in list could open hosts you had closed). The error names
+  the variable and the page. Correct the value or remove it. An installation
+  that runs today holds none of these values, and after the import the
+  variable is ignored whatever it says.
 
 Once a start logs none of these messages for a variable, remove it from
 `.env`. The new `.env.example` shows what remains.

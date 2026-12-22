@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import { NETWORK_SETTINGS_PATH, defaultInstallationSettings, egressAllowed } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { JsonLogger } from '../src/common/logger.js';
 import { loadConfig, retiredAgentHostVariables } from '../src/config/config.js';
@@ -11,13 +12,14 @@ import {
   LEGACY_VARIABLE_NAMES,
   NOT_VALID_MESSAGE,
   REFUSED_MESSAGE,
+  startUpRefusals,
 } from '../src/config/legacy-environment.js';
 import {
   HARDENED_UNGUARDED_MESSAGE,
   readImportMarks,
   startUpNotices,
 } from '../src/config/start-up-notices.js';
-import { type Db, DATABASE } from '../src/db/database.js';
+import { type Db, DATABASE, createDatabase } from '../src/db/database.js';
 import { parseEgressAllowlist } from '../src/egress/egress-allowlist.js';
 import { readInstallationEgressRules } from '../src/egress/installation-egress-rules.js';
 import { startServer } from '../src/server.js';
@@ -112,6 +114,8 @@ async function start(
   // Read before the start, which runs the imports: what main.ts logs once.
   const marks = await readImportMarks(database.url);
   const notices = startUpNotices(env, config, marks);
+  // What makes main.ts stop before it starts the server; empty otherwise.
+  const refusals = startUpRefusals(env, marks);
   const logger = new RecordingLogger('error');
   const server = await startServer(config, new StubSandboxProvider(), logger);
   try {
@@ -121,6 +125,7 @@ async function start(
       config,
       marks,
       notices,
+      refusals,
       egressRules: await readInstallationEgressRules(db, config),
       live: (await fetch(`${server.url}/api/health/live`)).status,
       ready: (await fetch(`${server.url}/api/health/ready`)).status,
@@ -231,7 +236,11 @@ describe('an installation upgraded with its env file unchanged', () => {
           ],
         },
       },
-      { level: 'error', message: REFUSED_MESSAGE, fields: { variables: [retention] } },
+      {
+        level: 'error',
+        message: REFUSED_MESSAGE,
+        fields: { variables: [{ ...retention, applies: 'the default of the setting' }] },
+      },
       {
         level: 'warn',
         message: NOT_VALID_MESSAGE,
@@ -376,7 +385,20 @@ describe('a wildcard allowlist left in the environment', () => {
     expect(first.egressRules).toEqual(builtIn);
     expect(egressAllowed(first.egressRules, 'example.com', 443)).toBe(false);
     // One error names the variable, says it was refused, and names the page.
-    expect(first.notices).toEqual([{ level: 'error', message: REFUSED_MESSAGE, fields: wildcard }]);
+    expect(first.notices).toEqual([
+      {
+        level: 'error',
+        message: REFUSED_MESSAGE,
+        fields: {
+          variables: wildcard.variables.map((variable) => ({
+            ...variable,
+            applies: 'the built-in list alone',
+          })),
+        },
+      },
+    ]);
+    // A wildcard asks for everything: the built-in list is stricter, so the start goes on.
+    expect(first.refusals).toEqual([]);
     expect(REFUSED_MESSAGE).toContain('refused');
     expect(first.told('settings imported')).toEqual([]);
 
@@ -401,5 +423,77 @@ describe('a wildcard allowlist left in the environment', () => {
     expect(second.stored).not.toHaveProperty('network.allowedHosts');
     expect(second.egressRules).toEqual(builtIn);
     expect(egressAllowed(second.egressRules, 'example.com', 443)).toBe(false);
+  });
+});
+
+describe('a gateway address that is not valid', () => {
+  const env = () =>
+    previousRelease({
+      ORCH_MODEL_GATEWAY_ONLY: 'true',
+      // Meant: the operator's own gateway. Not an address the server can use.
+      ORCH_MODEL_GATEWAY_ANTHROPIC_URL: 'gateway.internal:8443',
+    });
+
+  it('stops the start while the environment still decides where model traffic goes', async () => {
+    // Before the Agents area's import is recorded: falling back to the
+    // vendor's address would send it what was meant for the gateway. The
+    // start is refused, as the previous release refused it, by main.ts.
+    const first = env();
+    const marks = await readImportMarks(database.url);
+    expect(marks.has('agents')).toBe(false);
+    const refusals = startUpRefusals(first, marks);
+    expect(refusals).toEqual([
+      expect.stringMatching(
+        /^ORCH_MODEL_GATEWAY_ANTHROPIC_URL: expected an http\(s\) URL .*Settings › Agents and models › Providers/,
+      ),
+    ]);
+    expect(refusals.join(' ')).not.toContain('gateway.internal');
+    // No server ran: nothing was imported, for this setting or any other.
+    const db = createDatabase(database.url, 1);
+    try {
+      const tables = await sql<{ present: boolean }>`
+        select to_regclass('installation_settings') is not null as present
+      `.execute(db);
+      expect(tables.rows[0]?.present).toBe(false);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('is ignored once the Agents area was imported, whatever it says', async () => {
+    // A first start with a valid environment imports the area...
+    const valid = previousRelease({
+      ORCH_MODEL_GATEWAY_ONLY: 'true',
+      ORCH_MODEL_GATEWAY_ANTHROPIC_URL: 'https://gateway.internal:8443/anthropic',
+    });
+    const imported = await start(valid);
+    expect(imported.refusals).toEqual([]);
+    expect(imported.settings['agents.anthropicBaseUrl']).toBe(
+      'https://gateway.internal:8443/anthropic',
+    );
+    // ...then the variable no longer decides: a value that is not valid is a
+    // warning naming the page, and model traffic keeps the address saved there.
+    const later = await start(env());
+    expect(later.marks.has('agents')).toBe(true);
+    expect(later.refusals).toEqual([]);
+    expect(later.live).toBe(200);
+    expect(later.notices).toEqual([
+      {
+        level: 'warn',
+        message: NOT_VALID_MESSAGE,
+        fields: {
+          variables: [
+            {
+              variable: 'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
+              page: 'Settings › Agents and models › Providers',
+            },
+          ],
+        },
+      },
+    ]);
+    expect(later.settings['agents.anthropicBaseUrl']).toBe(
+      'https://gateway.internal:8443/anthropic',
+    );
+    expect(later.settings['agents.gatewayOnly']).toBe(true);
   });
 });
