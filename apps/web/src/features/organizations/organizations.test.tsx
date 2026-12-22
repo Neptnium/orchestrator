@@ -188,6 +188,54 @@ describe('organization settings', () => {
     });
   });
 
+  it('saves only its own fields on the policy as it is when saving, not as it was loaded', async () => {
+    // Review of #275: another administrator saves merge rules and a size
+    // tier while this page is open; its save must not put the old ones back.
+    const path = `/api/organizations/${team.id}/policies`;
+    let stored: Record<string, unknown> = {
+      approvalsToMerge: 1,
+      sandboxResources: { default: { cpus: 2 }, pidsLimit: 256 },
+    };
+    const app = await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname, method, body }) => {
+        if (pathname !== path) return undefined;
+        if (method === 'PUT') stored = body as Record<string, unknown>;
+        return json(200, { policy: stored, instanceDefaults: {}, affectedProjects: [] });
+      },
+    });
+    await waitFor(() => input('Processes (PIDs)'));
+    // Saved elsewhere since the page loaded.
+    stored = {
+      approvalsToMerge: 3,
+      teamApprovalsToMerge: { [team.id]: 4 },
+      sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 256 },
+    };
+    click(document.querySelector<HTMLInputElement>('input[name="requireHardenedSandbox"]')!);
+    typeInto(input('Processes (PIDs)'), '512');
+    click(button('Save policies'));
+    await waitFor(() => hasText('Policies saved.'));
+    const puts = app.requests.filter(({ method }) => method === 'PUT');
+    expect(puts).toEqual([
+      {
+        method: 'PUT',
+        path,
+        body: {
+          approvalsToMerge: 3,
+          teamApprovalsToMerge: { [team.id]: 4 },
+          sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 512 },
+          requireHardenedSandbox: true,
+        },
+      },
+    ]);
+    // Read again right before the write.
+    const reads = app.requests.filter(
+      ({ method, path: read }) => method === 'GET' && read === path,
+    );
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+  });
+
   it('keeps a saved disk byte count when the policy is saved unchanged', async () => {
     // From the removed PolicyResourceFields test: GiB text must give back the same bytes.
     const path = `/api/organizations/${team.id}/policies`;

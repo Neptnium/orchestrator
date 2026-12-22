@@ -68,26 +68,61 @@ function RestrictList({
 
 const GIB = 1024 ** 3;
 
+/** The policy fields this page still edits; every other field has its own page. */
+const OWN_FIELDS = [
+  'allowedAgents',
+  'allowedModels',
+  'maxApprovalMode',
+  'requireHardenedSandbox',
+  'sandboxConcurrency',
+  'allowedImageRegistries',
+  'allowDockerfileBuilds',
+  'allowAnonymousArtifactLinks',
+] as const satisfies readonly (keyof OrganizationPolicy)[];
+
 /**
- * The policy's sandbox resources with the disk and process caps read from
- * the form. The three size tiers are edited on Sandboxes › Size; they are
- * kept as saved.
+ * What the form edits: its own fields (undefined clears one) and the disk
+ * and process caps of the sandbox resources, whose size tiers are edited on
+ * Sandboxes.
+ */
+type OwnPolicyFields = Pick<OrganizationPolicy, (typeof OWN_FIELDS)[number]> & {
+  caps: Pick<SandboxResourceLimits, 'diskBytes' | 'pidsLimit'>;
+};
+
+/**
+ * Puts the form's fields on a policy, leaving every other field as it is
+ * there (and the size tiers of its sandbox resources).
+ *
+ * @param stored - The policy to write on: a copy read right before the save.
+ * @param own - The form's fields.
+ * @returns The policy to save.
+ */
+function withOwnPolicyFields(stored: OrganizationPolicy, own: OwnPolicyFields): OrganizationPolicy {
+  // Exactly the fields of this page, each one even when cleared (undefined).
+  const fields = Object.fromEntries(OWN_FIELDS.map((field) => [field, own[field]]));
+  const { caps } = own;
+  const { diskBytes: _disk, pidsLimit: _pids, ...tiers } = stored.sandboxResources ?? {};
+  const resources: SandboxResourceLimits = { ...tiers, ...caps };
+  return {
+    ...stored,
+    ...fields,
+    sandboxResources: Object.keys(resources).length === 0 ? undefined : resources,
+  };
+}
+
+/**
+ * Reads the disk and process caps from the form.
  *
  * @param data - The form data.
- * @param saved - The saved sandbox resources.
- * @returns The resources, or undefined when none is set.
+ * @returns The caps that are set.
  */
-function readCaps(
-  data: FormData,
-  saved: SandboxResourceLimits | undefined,
-): SandboxResourceLimits | undefined {
-  const { diskBytes: _disk, pidsLimit: _pids, ...tiers } = saved ?? {};
-  const limits: SandboxResourceLimits = { ...tiers };
+function readCaps(data: FormData): OwnPolicyFields['caps'] {
+  const caps: OwnPolicyFields['caps'] = {};
   const disk = data.get('diskGiB');
-  if (typeof disk === 'string' && disk !== '') limits.diskBytes = Math.round(Number(disk) * GIB);
+  if (typeof disk === 'string' && disk !== '') caps.diskBytes = Math.round(Number(disk) * GIB);
   const pids = data.get('pidsLimit');
-  if (typeof pids === 'string' && pids !== '') limits.pidsLimit = Number(pids);
-  return Object.keys(limits).length === 0 ? undefined : limits;
+  if (typeof pids === 'string' && pids !== '') caps.pidsLimit = Number(pids);
+  return caps;
 }
 
 function PolicyForm({
@@ -99,7 +134,7 @@ function PolicyForm({
   settings: OrganizationPolicy;
   pending: boolean;
   canEditAnonymousArtifacts: boolean;
-  onSave: (policy: OrganizationPolicy) => void;
+  onSave: (fields: OwnPolicyFields) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
   return (
@@ -114,17 +149,14 @@ function PolicyForm({
             return typeof value === 'string' && value !== '' ? [[name, Number(value)]] : [];
           }),
         );
-        // The save replaces the whole policy: the fields edited on other
-        // pages (Network, Source control) are sent back as they are.
-        const parsed = OrganizationPolicySchema.safeParse({
-          ...settings,
+        const own: OwnPolicyFields = {
           allowedAgents: data.has('restrictAgents') ? data.getAll('agent') : undefined,
           allowedModels: data.has('restrictModels')
             ? Object.fromEntries(AGENT_DRIVER_IDS.map((driver) => [driver, readList(data, driver)]))
             : undefined,
           maxApprovalMode: data.get('maxApprovalMode') || undefined,
           requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
-          sandboxResources: readCaps(data, settings.sandboxResources),
+          caps: readCaps(data),
           sandboxConcurrency:
             Object.keys(sandboxConcurrency).length === 0 ? undefined : sandboxConcurrency,
           allowedImageRegistries: data.has('restrictRegistries')
@@ -132,7 +164,9 @@ function PolicyForm({
             : undefined,
           allowDockerfileBuilds: data.has('blockBuilds') ? false : undefined,
           allowAnonymousArtifactLinks: data.has('blockAnonymousArtifacts') ? false : undefined,
-        });
+        } as OwnPolicyFields;
+        // Checked against the policy as loaded; the save checks again on a fresh copy.
+        const parsed = OrganizationPolicySchema.safeParse(withOwnPolicyFields(settings, own));
         if (!parsed.success) {
           const issue = parsed.error.issues[0];
           const field = issue?.path.join('.') ?? '';
@@ -142,7 +176,7 @@ function PolicyForm({
           return;
         }
         setError(null);
-        onSave(parsed.data);
+        onSave(own);
       }}
     >
       <fieldset disabled={pending} className="m-0 flex w-full flex-col gap-4 border-0 p-0">
@@ -331,7 +365,17 @@ export function Policies({
   const queryKey = ['policies', organizationId] as const;
   const query = useQuery({ queryKey, queryFn: () => apiJson('GET', path, PolicySettingsSchema) });
   const save = useMutation({
-    mutationFn: (policy: OrganizationPolicy) => apiJson('PUT', path, PolicySettingsSchema, policy),
+    // The route replaces the whole policy. The policy is read again right
+    // before the write and only this form's fields are put on that copy, so
+    // what another page saved since this one loaded (merge rules, network,
+    // size tiers) is kept. Not atomic: a save in between the two requests
+    // still loses; the page is temporary and the subject pages save through
+    // narrow routes under the server's lock.
+    mutationFn: async (own: OwnPolicyFields) => {
+      const fresh = await apiJson('GET', path, PolicySettingsSchema);
+      const policy = OrganizationPolicySchema.parse(withOwnPolicyFields(fresh.policy, own));
+      return apiJson('PUT', path, PolicySettingsSchema, policy);
+    },
     onSuccess: (settings) => {
       client.setQueryData<PolicySettings>(queryKey, settings);
       void client.invalidateQueries({ queryKey: ['policies'] });
@@ -375,8 +419,8 @@ export function Policies({
           settings={settings.policy}
           pending={save.isPending}
           canEditAnonymousArtifacts={account?.currentOrganization?.role === 'owner'}
-          onSave={(policy) => {
-            save.mutate(policy);
+          onSave={(own) => {
+            save.mutate(own);
           }}
         />
       ) : (
