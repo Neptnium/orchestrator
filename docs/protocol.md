@@ -2763,6 +2763,8 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `PATCH /api/settings/agents`                               | `instance`            | `instance.model_routing.manage`    |
 | `GET /api/settings/sign-in`                                | `instance`            | `instance.sso.read`                |
 | `PATCH /api/settings/sign-in`                              | `instance`            | `instance.sso.manage`              |
+| `GET /api/settings/sandboxes`                              | `audit_filter`        | `sandboxes.read`                   |
+| `PUT /api/settings/sandboxes`                              | `instance`            | `instance.policies.manage`         |
 | `GET /api/sessions`                                        | `project_filter`      | `session.read`                     |
 | `POST /api/sessions`                                       | `body_project`        | `session.create`                   |
 | `GET /api/sessions/:id`                                    | `session`             | `session.read`                     |
@@ -8572,6 +8574,30 @@ account's orchestrator conversation has the title `Private session`, as only
 its owner reads it (the row's `session` follows the same rule). The reset
 confirmation asks for its rows and requires typing `reset` when one is true
 or the check fails.
+
+### Sandbox settings
+
+The settings page `/settings/organization/sandboxes`
+(`SANDBOX_SETTINGS_PAGE_PATH`) shows the installation's sandbox settings
+(`sandboxes.*` in the settings store, `docs/settings-store.md`) next to the
+size tiers of the organization's policy. Schemas:
+`packages/protocol/src/sandbox-settings.ts`.
+
+- `GET /api/settings/sandboxes` (`sandboxes.read`, resolver `audit_filter`):
+  a `SandboxSettingsView`: each setting's value, its origin (`default`,
+  `imported` from its environment variable at the upgrade, `user` saved on
+  the page, or `environment` while a failed import left the environment's
+  copy) and the variable it replaced, the resolved ceiling (the largest
+  sandbox, or the starting size when none is set), the provider's name, and
+  `canManage`, true for the instance admin.
+- `PUT /api/settings/sandboxes` (`instance.policies.manage`, resolver
+  `instance`), body `SandboxSettingsUpdate` (the settings to change, others
+  kept): saves the changed values with the origin `user`, records one
+  `settings.update` audit event naming them, and answers the
+  `SandboxSettingsView`. A largest sandbox below the starting size answers
+  400 `sandbox_settings_invalid`. Every server reads the store at each use,
+  so a value applies without a restart; the job workers' concurrency
+  (provisioning and stops) follows it at the next start.
 
 ## Sandbox resource requests
 

@@ -1,31 +1,93 @@
-import { Controller, Get, HttpCode, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import {
   type AdminSandboxAction,
   type AdminSandboxList,
   AdminSandboxListQuerySchema,
   IdSchema,
   type Me,
+  type SandboxSettingsView,
+  SandboxSettingsUpdateSchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { AuditService } from '../audit/audit.service.js';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { apiError } from '../common/api-error.js';
 import { parseInput } from '../common/validation.js';
+import { DATABASE, type Db } from '../db/database.js';
+import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { selectedOrganization } from '../organizations/organization-access.js';
 import { AdminSandboxesService } from './admin-sandboxes.service.js';
+import { sandboxSettingsView, saveSandboxSettings } from './sandbox-settings.js';
 
 /**
  * Admin sandboxes API (docs/protocol.md, "Admin sandboxes"): the list for
- * organization administrators and the instance admin, and the suspend, wake
- * and stop actions. The route access rules (`sandboxes.read`,
- * `sandboxes.manage`) authorize the caller before these handlers run.
+ * organization administrators and the instance admin, the suspend, wake
+ * and stop actions, and the sandbox settings (Settings › Sandboxes). The
+ * route access rules (`sandboxes.read`, `sandboxes.manage`,
+ * `instance.policies.manage`) authorize the caller before these handlers run.
  */
 @Controller()
 export class AdminSandboxesController {
   constructor(
     @Inject(AdminSandboxesService) private readonly sandboxes: AdminSandboxesService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
   ) {}
+
+  /**
+   * Reads the sandbox settings: size, running at once, idle stop, isolation
+   * and project images, with where each value comes from.
+   *
+   * @param user - Organization administrator or instance admin.
+   * @param response - Receives `Cache-Control: no-store`.
+   * @returns `SandboxSettingsView`; `canManage` only for the instance admin.
+   */
+  @Get('api/settings/sandboxes')
+  readSettings(
+    @CurrentUser() user: Me,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<SandboxSettingsView> {
+    response.setHeader('Cache-Control', 'no-store');
+    return sandboxSettingsView(this.db, this.provider.name, user.admin === true);
+  }
+
+  /**
+   * Saves sandbox settings and audits the change (`settings.update`).
+   *
+   * @param user - Instance administrator.
+   * @param body - `SandboxSettingsUpdate`.
+   * @param request - For the audit origin.
+   * @returns `SandboxSettingsView` after the change.
+   * @throws HttpException 400 for an invalid body, or `sandbox_settings_invalid`
+   *   when the largest sandbox would be below the starting size.
+   */
+  @Put('api/settings/sandboxes')
+  saveSettings(
+    @CurrentUser() user: Me,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<SandboxSettingsView> {
+    return saveSandboxSettings(
+      this.db,
+      user,
+      parseInput(SandboxSettingsUpdateSchema, body),
+      this.audit.origin(request),
+      this.provider.name,
+    );
+  }
 
   /**
    * Lists live sandboxes: of `organizationId` or the current organization,

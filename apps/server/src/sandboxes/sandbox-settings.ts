@@ -1,10 +1,27 @@
-import type {
-  InstallationSettings,
-  SandboxComputeLimits,
-  SandboxProfile,
+import {
+  formatSandboxMemory,
+  INSTALLATION_SETTINGS,
+  type InstallationSettings,
+  type Me,
+  SANDBOX_SETTING_KEYS,
+  type SandboxComputeLimits,
+  type SandboxProfile,
+  type SandboxSettingKey,
+  type SandboxSettingOrigin,
+  type SandboxSettingsUpdate,
+  type SandboxSettingsView,
+  type SandboxSettingValues,
 } from '@app/protocol';
-import type { DbOrTx } from '../db/database.js';
-import { readInstallationSettings } from '../settings/installation-settings-store.js';
+import { type AuditOrigin, insertAuditEvent, userActor } from '../audit/audit-record.js';
+import { apiError } from '../common/api-error.js';
+import type { Db, DbOrTx } from '../db/database.js';
+import {
+  type InstallationSettingsSnapshot,
+  lockInstallationSettings,
+  readInstallationSettings,
+  sameSettingValue,
+  writeInstallationSetting,
+} from '../settings/installation-settings-store.js';
 
 /**
  * The installation's sandbox settings as the server uses them, read from the
@@ -82,4 +99,122 @@ export function sandboxSettingsFrom(values: InstallationSettings): SandboxSettin
  */
 export async function readSandboxSettings(db: DbOrTx): Promise<SandboxSettings> {
   return sandboxSettingsFrom((await readInstallationSettings(db)).values);
+}
+
+function pick(values: InstallationSettings): SandboxSettingValues {
+  return Object.fromEntries(
+    SANDBOX_SETTING_KEYS.map((key) => [key, values[key]]),
+  ) as SandboxSettingValues;
+}
+
+function view(
+  snapshot: InstallationSettingsSnapshot,
+  provider: string,
+  canManage: boolean,
+): SandboxSettingsView {
+  const origins = {} as Record<SandboxSettingKey, SandboxSettingOrigin>;
+  const variables = {} as Record<SandboxSettingKey, string>;
+  for (const key of SANDBOX_SETTING_KEYS) {
+    // A refused row reads as its default, and is shown as one.
+    const row = snapshot.invalid.includes(key) ? undefined : snapshot.stored.get(key);
+    origins[key] = row?.source ?? 'default';
+    variables[key] = INSTALLATION_SETTINGS[key].legacyVariable;
+  }
+  return {
+    values: pick(snapshot.values),
+    origins,
+    variables,
+    ceiling: sandboxSettingsFrom(snapshot.values).resourceMax,
+    provider,
+    canManage,
+  };
+}
+
+/**
+ * Reads the sandbox settings as Settings › Sandboxes shows them.
+ * @param db - Database.
+ * @param provider - The sandbox provider's name.
+ * @param canManage - Whether the caller may save them (an instance administrator).
+ * @returns Each value with where it comes from, and the resolved ceiling.
+ */
+export async function sandboxSettingsView(
+  db: DbOrTx,
+  provider: string,
+  canManage: boolean,
+): Promise<SandboxSettingsView> {
+  return view(await readInstallationSettings(db), provider, canManage);
+}
+
+/**
+ * Lists why a set of sandbox settings cannot be saved: a largest sandbox
+ * below the starting size, which no sandbox could start under.
+ * @param values - The settings after the change.
+ * @returns One message per refused resource.
+ */
+export function sandboxSettingsRefusals(values: SandboxSettingValues): string[] {
+  const max = values['sandboxes.resourceMax'];
+  if (max === null) return [];
+  const refusals: string[] = [];
+  if (max.cpus < values['sandboxes.defaultCpus']) {
+    refusals.push(
+      `The largest sandbox (${String(max.cpus)} vCPU) is below the starting size (${String(values['sandboxes.defaultCpus'])} vCPU).`,
+    );
+  }
+  if (max.memoryBytes < values['sandboxes.defaultMemoryBytes']) {
+    refusals.push(
+      `The largest sandbox (${formatSandboxMemory(max.memoryBytes)}) is below the starting size (${formatSandboxMemory(values['sandboxes.defaultMemoryBytes'])}).`,
+    );
+  }
+  return refusals;
+}
+
+/**
+ * Saves sandbox settings from Settings › Sandboxes and records one
+ * `settings.update` audit event naming the changed settings, in the same
+ * transaction. Values equal to the current ones are not written.
+ *
+ * @remarks
+ * The route authorizes the caller (an instance administrator). The values
+ * apply to the next read on every server: nothing is cached.
+ * @param db - Database.
+ * @param user - The administrator saving.
+ * @param update - The settings to change.
+ * @param origin - Where the request came from, for the audit log.
+ * @param provider - The sandbox provider's name, for the answer.
+ * @returns The settings after the change.
+ * @throws HttpException 400 `sandbox_settings_invalid` when the largest sandbox would be below the starting size.
+ */
+export async function saveSandboxSettings(
+  db: Db,
+  user: Pick<Me, 'id' | 'email'>,
+  update: SandboxSettingsUpdate,
+  origin: AuditOrigin,
+  provider: string,
+): Promise<SandboxSettingsView> {
+  return db.transaction().execute(async (tx) => {
+    await lockInstallationSettings(tx);
+    const current = pick((await readInstallationSettings(tx)).values);
+    const next: SandboxSettingValues = { ...current, ...update };
+    const refusals = sandboxSettingsRefusals(next);
+    if (refusals.length > 0) {
+      throw apiError(400, refusals.join(' '), { code: 'sandbox_settings_invalid' });
+    }
+    const changed = SANDBOX_SETTING_KEYS.filter(
+      (key) => key in update && !sameSettingValue(current[key], next[key]),
+    );
+    for (const key of changed) {
+      await writeInstallationSetting(tx, key, next[key] as never, user.id);
+    }
+    if (changed.length > 0) {
+      await insertAuditEvent(tx, {
+        action: 'settings.update',
+        actor: userActor(user),
+        target: { kind: 'instance', id: null },
+        outcome: 'success',
+        origin,
+        metadata: { settings: changed },
+      });
+    }
+    return view(await readInstallationSettings(tx), provider, true);
+  });
 }

@@ -3,6 +3,7 @@ import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
 import { ResourceRequestsService } from '../src/sandboxes/resource-requests.service.js';
 import { AdminSandboxesController } from '../src/sandboxes/admin-sandboxes.controller.js';
 import { AdminSandboxesService } from '../src/sandboxes/admin-sandboxes.service.js';
+import * as sandboxSettings from '../src/sandboxes/sandbox-settings.js';
 import { MemoryService } from '../src/memory/memory.service.js';
 import { MergeService } from '../src/pull-requests/merge.service.js';
 import { ContextService } from '../src/context/context.service.js';
@@ -372,6 +373,10 @@ const delegated = new Map<string, AuditDelegate>([
         },
       ] as const,
   ),
+  [
+    'PUT /api/settings/sandboxes',
+    { call: 'saveSandboxSettings(', target: sandboxSettings, method: 'saveSandboxSettings' },
+  ],
   [
     'POST /api/agent-accounts/logins',
     delegate('logins', 'begin', AgentLoginsService.prototype, loginAudit),

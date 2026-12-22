@@ -19,8 +19,9 @@ reports matching limits already granted within the current policy bounds.
 
 ## Ceilings and approval
 
-CPU and memory have three tiers, edited in the organization's policy
-(**Settings → Policies**) and, lowered only, in the project settings:
+CPU and memory have three tiers, edited on **Settings → Sandboxes** (the
+organization's policy; also shown on **Settings → Policies**) and, lowered
+only, in the project settings:
 
 - `default`: what a new sandbox starts with;
 - `autoApproveMax`: a request up to this is granted with no human;
@@ -29,8 +30,8 @@ CPU and memory have three tiers, edited in the organization's policy
   that set it.
 
 The organization's policy sets each tier up to the installation ceiling. An
-unset default is the installation's starting value (`ORCH_SANDBOX_CPUS`,
-`ORCH_SANDBOX_MEMORY_MB`). An unset automatic maximum is the larger of that
+unset default is the installation's starting size (**Settings → Sandboxes**,
+"Server limits"). An unset automatic maximum is the larger of that
 starting value and the default. An unset approval maximum is the ceiling.
 Project values only lower a tier, and each tier is capped by the one above it.
 The server refuses a policy value above the ceiling: with a ceiling of 4 vCPU,
@@ -56,13 +57,33 @@ timeline card shows the requested limits, both tiers, the agent's reason and
 the expiry. The web card accepts approval or denial. Every decision is
 recorded in the audit log with the approver.
 
-Set `ORCH_SANDBOX_RESOURCE_MAX` to a JSON object such as
-`{"cpus":8,"memoryBytes":17179869184}` to set the installation ceiling, the
-machine's physical limit, shown read-only in the policy pages. Set
-`sandbox.resourceMax` to the equivalent object for Helm. Without that
-setting, the ceiling equals the installation's starting CPU and memory
-values. The server rechecks the approval maximum at approval and before
-applying. Configure the same ceiling on each server replica.
+## The installation's limits
+
+The instance administrator sets the server's limits on **Settings →
+Sandboxes**, "Server limits" (tagged "Server administrator"; organization
+administrators see them read-only):
+
+- the largest sandbox (the ceiling): the machine's physical limit. Without
+  one, the ceiling is the starting size and no sandbox may grow. It cannot
+  be saved below the starting size;
+- the starting size, used when the organization's policy sets no default;
+- the processes one sandbox may run (Docker only);
+- how many sandboxes run at once, when an idle sandbox is suspended, the
+  isolation of new sandboxes, and the registries and Dockerfile builds
+  projects may use for their image.
+
+These values live in the settings store (`sandboxes.*`,
+[installation settings](settings-store.md)), so every server replica reads
+the same ones and a change applies without a restart. An installation
+upgraded from a release that read `ORCH_SANDBOX_CPUS`,
+`ORCH_SANDBOX_MEMORY_MB`, `ORCH_SANDBOX_RESOURCE_MAX`,
+`ORCH_SANDBOX_PIDS_LIMIT`, `ORCH_MAX_SANDBOXES`,
+`ORCH_SANDBOX_IDLE_STOP_MINUTES`, `ORCH_SANDBOX_PROFILE`,
+`ORCH_SANDBOX_ALLOWED_REGISTRIES` and `ORCH_SANDBOX_DOCKERFILE_BUILDS` keeps
+its values: the first start imports them, the page shows each as "From
+`<variable>`", and the variables are ignored from then on (a start logs a
+warning while one still differs). The server rechecks the approval maximum
+at approval and before applying.
 
 ## Providers and lifecycle
 
