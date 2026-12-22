@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  OrganizationPolicySchema,
+  StoredOrganizationPolicySchema,
   sandboxApprovalMaxRefusals,
   ProjectSettingsSchema,
   type Me,
@@ -71,7 +71,7 @@ export class OrganizationPoliciesService {
       if (organizationId === null) return [];
       throw organizationError('not_found');
     }
-    return [{ scope: 'organization', policy: OrganizationPolicySchema.parse(row.policy) }];
+    return [{ scope: 'organization', policy: StoredOrganizationPolicySchema.parse(row.policy) }];
   }
 
   /**
@@ -141,7 +141,7 @@ export class OrganizationPoliciesService {
         .select('policy')
         .where('id', '=', id)
         .executeTakeFirstOrThrow();
-      const stored = OrganizationPolicySchema.parse(row.policy);
+      const stored = StoredOrganizationPolicySchema.parse(row.policy);
       this.requireTiers(policy, stored);
       let replacement: OrganizationPolicy = alias
         ? {

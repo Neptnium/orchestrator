@@ -94,10 +94,15 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
 
     expect(await migrateToLatest(db)).toContain(removal);
 
-    const sessions = await sql<{ id: string }>`select id from sessions`.execute(db);
-    expect(sessions.rows.map(({ id }) => id).sort()).toEqual(
-      [hostedFake, hostedClaude, inSandbox].sort(),
-    );
+    const sessions = await sql<{ id: string; agent_execution_mode: string }>`
+      select id, agent_execution_mode from sessions`.execute(db);
+    expect(
+      Object.fromEntries(sessions.rows.map((row) => [row.id, row.agent_execution_mode])),
+    ).toEqual({
+      [hostedFake]: 'in_sandbox',
+      [hostedClaude]: 'in_sandbox',
+      [inSandbox]: 'in_sandbox',
+    });
     // Only the sandbox started for hosted sessions takes the configured image at its next start.
     const refresh = await sql<{ id: string; refresh_image: boolean }>`
       select id, refresh_image from sandboxes`.execute(db);
@@ -123,16 +128,20 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
       select token_hash from model_gateway_tokens`.execute(db);
     expect(tokens.rows.map(({ token_hash }) => token_hash)).toEqual([sandboxToken]);
 
-    const leftovers = await sql<{ table_name: string; column_name: string | null }>`
-      select table_name, null as column_name from information_schema.tables
-      where table_schema = current_schema() and table_name = 'agent_host_turns'
-      union all
-      select table_name, column_name from information_schema.columns
-      where table_schema = current_schema() and (
-        (table_name = 'model_gateway_tokens'
-          and column_name in ('host_turn_id', 'host_connection_id'))
-        or (table_name = 'sessions' and column_name = 'agent_execution_mode'))`.execute(db);
-    expect(leftovers.rows).toEqual([]);
+    const mailboxes = await sql<{ count: string }>`
+      select count(*)::text as count from agent_host_turns`.execute(db);
+    expect(mailboxes.rows[0]?.count).toBe('0');
+
+    // The legacy schema stays for a server of the previous version during a
+    // rolling upgrade: it still writes the mode and reads the token columns.
+    await sql`insert into sessions
+      (id, owner_id, name, driver, status, project_id, role, sandbox_id, agent_execution_mode)
+      values (${randomUUID()}, ${ownerId}, 'old replica', 'fake', 'ready', ${projectId}, 'worker',
+        ${otherSandboxId}, 'in_sandbox')`.execute(db);
+    const legacy = await sql<{ count: string }>`
+      select count(*)::text as count from model_gateway_tokens
+      where host_turn_id is null and host_connection_id is null`.execute(db);
+    expect(legacy.rows[0]?.count).toBe('1');
     expect(await migrateToLatest(db)).toEqual([]);
   } finally {
     await db.destroy();

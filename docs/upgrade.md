@@ -262,7 +262,10 @@ changes. Otherwise:
    with the agent credential, and its runner starts the session's own
    driver. A sandbox with a project image (an image reference or a
    Dockerfile) keeps it: make sure that image is built on the current
-   sandbox image, or start new sessions. With Compose,
+   sandbox image, or start new sessions. The migration only changes data
+   and adds a column, so the rolling update above works: the mode's column
+   and tables stay for the previous version's replicas, unused by this one,
+   until a later release removes them. With Compose,
    `docker compose up -d --remove-orphans` removes the stopped `agent-host`
    container, which the new Compose file no longer defines. Helm removes the
    agent host Deployment; delete its Secret if nothing else uses it.
@@ -273,7 +276,9 @@ changes. Otherwise:
 
 The organization policy "Limit agent execution modes"
 (`allowedAgentExecutionModes`) goes with the mode: the migration removes it
-from stored policies, and the policies API refuses it like any unknown field.
+from stored policies, the policies API refuses it like any unknown field, and
+a stored policy that still has it (written by a replica of the previous
+version during the update) is read without it.
 
 ## Docker Compose
 

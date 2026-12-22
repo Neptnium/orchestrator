@@ -201,6 +201,26 @@ export const OrganizationPolicySchema = z.strictObject({
 export type OrganizationPolicy = z.infer<typeof OrganizationPolicySchema>;
 
 /**
+ * Fields an earlier version kept in a policy, dropped when a stored one is
+ * read: `allowedAgentExecutionModes` (the removed agent host mode), which a
+ * server of the previous version can still write during a rolling upgrade.
+ */
+export const RETIRED_POLICY_FIELDS = ['allowedAgentExecutionModes'] as const;
+
+/**
+ * Reads a policy as stored, by this version or an earlier one: like
+ * {@link OrganizationPolicySchema}, after dropping the
+ * {@link RETIRED_POLICY_FIELDS}. Requests still use the strict schema.
+ */
+export const StoredOrganizationPolicySchema = z.preprocess((value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  const retired = new Set<string>(RETIRED_POLICY_FIELDS);
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(([field]) => !retired.has(field)),
+  );
+}, OrganizationPolicySchema);
+
+/**
  * A project setting that prevents new sessions under the current policy.
  * `scope` is always `organization` now; `instance` stays readable for the
  * answers of an older server.

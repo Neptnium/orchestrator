@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyProjectSettingsPatch,
   OrganizationPolicySchema,
+  StoredOrganizationPolicySchema,
   parseRunnerMessage,
   parseServerMessage,
   ProjectSettingsPatchSchema,
@@ -86,5 +87,13 @@ describe('the removed agent host mode', () => {
     expect(
       OrganizationPolicySchema.safeParse({ allowedAgentExecutionModes: ['in_sandbox'] }).success,
     ).toBe(false);
+    // A server of the previous version can still store it during a rolling upgrade.
+    expect(
+      StoredOrganizationPolicySchema.parse({
+        allowedAgentExecutionModes: ['agent_host'],
+        allowedAgents: ['fake'],
+      }),
+    ).toEqual({ allowedAgents: ['fake'] });
+    expect(StoredOrganizationPolicySchema.safeParse({ unknownField: true }).success).toBe(false);
   });
 });
