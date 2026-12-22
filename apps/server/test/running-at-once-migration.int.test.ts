@@ -7,7 +7,7 @@ import { migrationProvider } from '../src/db/migration-provider.js';
 import { readRunningLimits } from '../src/budgets/budget-accounting.js';
 import { createTestDatabase } from './harness.js';
 
-const migration = '0999-running-at-once';
+const migration = '0946-running-at-once';
 
 type Limit = number | null;
 
