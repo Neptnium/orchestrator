@@ -56,33 +56,46 @@ export default function GeoJsonView({ source, onState }: RichViewProps) {
       onState('failed');
       return;
     }
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const still =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const stroke = getComputedStyle(element).getPropertyValue('--color-blue').trim() || '#3b82f6';
-    const map = L.map(element, {
-      scrollWheelZoom: false,
-      zoomAnimation: !still,
-      fadeAnimation: !still,
-      markerZoomAnimation: !still,
-    });
-    map.attributionControl.setPrefix(false);
-    L.tileLayer(MAP_TILE_URL, { attribution: MAP_ATTRIBUTION, maxZoom: 19 }).addTo(map);
-    const layer = L.geoJSON(data, {
-      style: { color: stroke, weight: 2, fillOpacity: 0.2 },
-      pointToLayer: (_feature, position) =>
-        L.circleMarker(position, { radius: 6, color: stroke, weight: 2, fillOpacity: 0.6 }),
-      onEachFeature: (feature, shape) => {
-        const tooltip = tooltipOf(feature as unknown as GeoFeature);
-        if (tooltip !== null) shape.bindTooltip(tooltip);
-      },
-    }).addTo(map);
-    const bounds = layer.getBounds();
-    if (bounds.isValid()) map.fitBounds(bounds, { padding: [24, 24], maxZoom: 13, animate: false });
-    else map.setView([0, 0], 1, { animate: false });
+    let map: L.Map;
+    try {
+      map = L.map(element, {
+        scrollWheelZoom: false,
+        zoomAnimation: !still,
+        fadeAnimation: !still,
+        markerZoomAnimation: !still,
+      });
+      map.attributionControl.setPrefix(false);
+      L.tileLayer(MAP_TILE_URL, { attribution: MAP_ATTRIBUTION, maxZoom: 19 }).addTo(map);
+      const layer = L.geoJSON(data, {
+        style: { color: stroke, weight: 2, fillOpacity: 0.2 },
+        pointToLayer: (_feature, position) =>
+          L.circleMarker(position, { radius: 6, color: stroke, weight: 2, fillOpacity: 0.6 }),
+        onEachFeature: (feature, shape) => {
+          const tooltip = tooltipOf(feature as unknown as GeoFeature);
+          if (tooltip !== null) shape.bindTooltip(tooltip);
+        },
+      }).addTo(map);
+      const bounds = layer.getBounds();
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [24, 24], maxZoom: 13, animate: false });
+      } else {
+        map.setView([0, 0], 1, { animate: false });
+      }
+    } catch {
+      // No layout to draw in, or a geometry the library refuses: the source stays.
+      onState('failed');
+      return;
+    }
+    const drawn = map;
     const zoomOnFocus = (): void => {
-      map.scrollWheelZoom.enable();
+      drawn.scrollWheelZoom.enable();
     };
     const releaseWheel = (): void => {
-      map.scrollWheelZoom.disable();
+      drawn.scrollWheelZoom.disable();
     };
     element.addEventListener('focusin', zoomOnFocus);
     element.addEventListener('focusout', releaseWheel);
@@ -90,7 +103,7 @@ export default function GeoJsonView({ source, onState }: RichViewProps) {
     return () => {
       element.removeEventListener('focusin', zoomOnFocus);
       element.removeEventListener('focusout', releaseWheel);
-      map.remove();
+      drawn.remove();
     };
   }, [source, onState, theme]);
   return (
@@ -98,7 +111,8 @@ export default function GeoJsonView({ source, onState }: RichViewProps) {
       ref={container}
       role="group"
       aria-label="Map of the GeoJSON geometry"
-      className="isolate h-[360px] w-full overflow-hidden rounded-card border border-line bg-surface-2 mobile:h-[280px]"
+      // Leaflet paints its own light grey: the surface token instead, behind the tiles.
+      className="isolate h-[360px] w-full overflow-hidden rounded-card border border-line bg-surface-2! mobile:h-[280px]"
     />
   );
 }

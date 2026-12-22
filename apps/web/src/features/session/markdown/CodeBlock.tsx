@@ -33,16 +33,16 @@ export function CodeBlock({ text, info, compact = false }: CodeBlockProps) {
       >
         <HighlightedCode text={text} language={language} />
       </pre>
-      <CopyButton
-        text={text}
-        label="Copy code"
-        failure="Could not copy the code"
-        // Opaque, so a long line scrolling under it stays readable around it.
-        className={cx(
-          'absolute bg-surface-2! mobile:size-10',
-          compact ? 'top-1 right-1' : 'top-1.5 right-1.5',
-        )}
-      />
+      {/* The button is in the flow of nothing: it sits over the block's corner. */}
+      <span className={cx('absolute', compact ? 'top-1 right-1' : 'top-1.5 right-1.5')}>
+        <CopyButton
+          text={text}
+          label="Copy code"
+          failure="Could not copy the code"
+          // Opaque, so a long line scrolling under it stays readable around it.
+          className="bg-surface-2! mobile:size-10"
+        />
+      </span>
     </div>
   );
 }

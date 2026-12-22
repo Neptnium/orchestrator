@@ -29,6 +29,23 @@ export interface Reference {
  */
 export type ReferenceFinder = (text: string) => (string | Reference)[] | null;
 
+/** The references of one provider document. */
+export interface DocumentReferences {
+  /** Finds the references in a run of text. */
+  find: ReferenceFinder;
+  /**
+   * The page the provider resolved a written address to: the address of an
+   * issue that is a pull request there gives the pull request's page.
+   *
+   * @param href - An address written in the text.
+   * @returns The resolved page, or `href` itself.
+   */
+  page: (href: string) => string;
+}
+
+/** Path of an issue, pull request, discussion or merge request: repository, kind, number. */
+const DOCUMENT_PATH = /^\/(.+?)\/(?:-\/)?(issues|pull|discussions|merge_requests)\/(\d+)\/?$/;
+
 /**
  * `#12` or `owner/repo#12` (group 1 the repository, 2 the number), `!12` on
  * GitLab (3, 4), `@login` or `@org/team` (5), a commit SHA (6). Each one
@@ -52,12 +69,12 @@ const CANDIDATE =
  *
  * @param repository - The document's repository; null when unknown (no reference then).
  * @param rendered - What the provider resolved in the body, when it said.
- * @returns The finder, or null when nothing can be a reference.
+ * @returns The references, or null when nothing can be one.
  */
-export function referenceFinder(
+export function documentReferences(
   repository: DocumentRepository | null,
   rendered: RenderedMarkdown | undefined,
-): ReferenceFinder | null {
+): DocumentReferences | null {
   if (repository === null) return null;
   const own = repository.path.toLowerCase();
   const documents = new Map<string, string>();
@@ -66,9 +83,7 @@ export function referenceFinder(
   for (const { text, url } of rendered?.links ?? []) {
     const page = URL.parse(url);
     if (page?.origin !== repository.origin) continue;
-    const document = /^\/(.+?)\/(?:-\/)?(issues|pull|discussions|merge_requests)\/(\d+)\/?$/.exec(
-      page.pathname,
-    );
+    const document = DOCUMENT_PATH.exec(page.pathname);
     const commit = /^\/.+?\/(?:-\/)?commit\/([0-9a-f]{7,40})\/?$/.exec(page.pathname);
     if (document?.[1] !== undefined) {
       const mark = document[2] === 'merge_requests' ? '!' : '#';
@@ -87,7 +102,16 @@ export function referenceFinder(
     return mark === '#' ? `${repository.origin}/${path}/issues/${number}` : null;
   };
 
-  return (text) => {
+  const page = (href: string): string => {
+    const address = URL.parse(href);
+    if (address?.origin !== repository.origin) return href;
+    const document = DOCUMENT_PATH.exec(address.pathname);
+    if (document?.[1] === undefined || address.search !== '' || address.hash !== '') return href;
+    const mark = document[2] === 'merge_requests' ? '!' : '#';
+    return documents.get(`${document[1].toLowerCase()}${mark}${document[3] ?? ''}`) ?? href;
+  };
+
+  const find: ReferenceFinder = (text) => {
     if (!/[#@!]/.test(text) && commits.length === 0) return null;
     const parts: (string | Reference)[] = [];
     let last = 0;
@@ -119,4 +143,5 @@ export function referenceFinder(
     if (last < text.length) parts.push(text.slice(last));
     return parts;
   };
+  return { find, page };
 }

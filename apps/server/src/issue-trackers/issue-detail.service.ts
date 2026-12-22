@@ -2,7 +2,9 @@ import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/co
 import {
   MAX_ISSUE_DOCUMENT_COMMENTS,
   MAX_ISSUE_DOCUMENT_TEXT,
+  MAX_RENDERED_MARKDOWN_ENTRIES,
   type IssueTrackerKind,
+  type RenderedMarkdown,
   type SessionDetail,
   type SessionIssueDocument,
   SessionIssueDocumentSchema,
@@ -34,6 +36,28 @@ function documentText(text: string): string {
   return clean.length > MAX_ISSUE_DOCUMENT_TEXT
     ? `${clean.slice(0, MAX_ISSUE_DOCUMENT_TEXT - 1)}…`
     : clean;
+}
+
+/**
+ * Keeps what the tracker's rendering resolved, without any entry a known
+ * secret appears in (a redacted address would no longer be the tracker's).
+ *
+ * @param rendered - Images and references of a body, when the tracker said.
+ * @returns The field to spread into the document, empty without a rendering.
+ */
+function renderedField(rendered: RenderedMarkdown | undefined): { rendered?: RenderedMarkdown } {
+  if (rendered === undefined) return {};
+  const clean = (text: string): boolean => secrets.redact(text) === text;
+  return {
+    rendered: {
+      images: rendered.images
+        .filter(({ source, url }) => clean(source) && clean(url))
+        .slice(0, MAX_RENDERED_MARKDOWN_ENTRIES),
+      links: rendered.links
+        .filter(({ text, url }) => clean(text) && clean(url))
+        .slice(0, MAX_RENDERED_MARKDOWN_ENTRIES),
+    },
+  };
 }
 
 /**
@@ -233,6 +257,7 @@ export class IssueDetailService {
           provider: meta.provider ?? provider,
           ...(meta.publicRead === true ? { publicRead: true } : {}),
           body: documentText(issue.body),
+          ...renderedField(issue.rendered),
           labels: issue.labels.slice(0, 50).map((label) => secrets.redact(label).slice(0, 100)),
           assignees: issue.assignees.slice(0, 20).map((name) => name.slice(0, 200)),
           author: issue.author?.slice(0, 200) ?? null,
@@ -247,6 +272,7 @@ export class IssueDetailService {
                     id: comment.id.slice(0, 100),
                     author: comment.author?.slice(0, 200) ?? null,
                     body: documentText(comment.body),
+                    ...renderedField(comment.rendered),
                     createdAt,
                   },
                 ];

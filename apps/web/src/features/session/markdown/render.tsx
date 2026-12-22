@@ -24,7 +24,7 @@ import {
 import { fileChip, inlineCode, LINK_CLASS, MarkdownLink, type FileLinks } from './links';
 import { ALERT_KINDS, MARKERS, type AlertKind } from './parser';
 import { safeMarkdownHref, type MarkdownProfile } from './policy';
-import type { Reference, ReferenceFinder } from './references';
+import type { DocumentReferences, Reference } from './references';
 import { RichBlock } from './RichBlock';
 import { CONTENT_ID_PREFIX } from './sanitize';
 
@@ -58,8 +58,8 @@ export interface RenderContext {
   files: FileLinks;
   /** Where an image loads from; null in chat (an image is a link there). */
   images: ImageResolver | null;
-  /** Finds references in running text; null in chat. */
-  references: ReferenceFinder | null;
+  /** The document's references, found in running text; null in chat. */
+  references: DocumentReferences | null;
   /** The application's theme, for themed images. */
   theme: AppTheme;
   /** Called when an image cannot be loaded. */
@@ -293,7 +293,7 @@ function renderReference(reference: Reference, context: RenderContext): ReactNod
 
 function renderText(text: string, context: RenderContext): ReactNode {
   if (context.references === null || context.inLink || context.literal) return text;
-  const parts = context.references(text);
+  const parts = context.references.find(text);
   if (parts === null) return text;
   return parts.map((part, index) =>
     typeof part === 'string' ? (
@@ -574,7 +574,14 @@ function renderElement(element: Element, context: RenderContext, lead?: ReactNod
     case 'wbr':
       return <wbr />;
     case 'hr':
-      return <hr className="m-0 border-line-strong" />;
+      return (
+        <hr
+          className={cx(
+            'm-0 border-line-strong',
+            context.layout === 'document' && 'h-[3px] rounded-full border-0 bg-line-strong',
+          )}
+        />
+      );
     case 'span': {
       if (hasClass(element, MARKERS.task)) {
         const checked = hasClass(element, `${MARKERS.task}-checked`);
@@ -585,7 +592,8 @@ function renderElement(element: Element, context: RenderContext, lead?: ReactNod
             disabled
             readOnly
             aria-label={checked ? 'Completed task' : 'Incomplete task'}
-            className="mr-1.5 align-middle"
+            // In the gutter where the bullet would be.
+            className="mr-1.5 -ml-[19px] align-middle"
           />
         );
       }
@@ -670,12 +678,13 @@ function renderElement(element: Element, context: RenderContext, lead?: ReactNod
       }
       const backref = hasClass(element, MARKERS.footnoteBackref);
       const link = renderLink(
-        href,
+        // An address of an issue that is a pull request opens the pull request.
+        context.references?.page(href) ?? href,
         shared.title,
         () => renderChildren(element, inside),
         context,
         element.querySelector('img, picture') !== null,
-        backref ? `${LINK_CLASS} no-underline` : undefined,
+        backref ? 'text-code-ink no-underline' : undefined,
         backref ? 'Back to the reference' : undefined,
       );
       return shared.id === undefined ? (
@@ -724,9 +733,10 @@ function renderElement(element: Element, context: RenderContext, lead?: ReactNod
           colSpan={spanOf(element.getAttribute('colspan'))}
           rowSpan={spanOf(element.getAttribute('rowspan'))}
           className={cx(
-            'border border-line-strong px-2.5 py-1.5 align-top',
+            'border border-line-strong px-2.5 py-1.5',
             name === 'th' && 'font-semibold',
-            element.hasAttribute('rowspan') && 'align-middle',
+            // A cell that spans rows is centred on them, as on the git host.
+            element.hasAttribute('rowspan') ? 'align-middle' : 'align-top',
           )}
           style={alignStyle(element) ?? { textAlign: 'left' }}
         >

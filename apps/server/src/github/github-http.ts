@@ -121,6 +121,12 @@ export interface GitHubRequest {
    * one exists. Defaults to true.
    */
   conditional?: boolean;
+  /**
+   * Media type asked for instead of `application/vnd.github+json`, for
+   * another representation of the same resource (`full+json`: a body with
+   * its rendered HTML). Its answers are cached apart from the default ones.
+   */
+  accept?: string;
 }
 
 /** A successful answer. */
@@ -460,11 +466,14 @@ export class GitHubHttp {
     label: string,
     attempt: number,
   ): Promise<Attempt> {
-    const cacheKey = request.method === 'GET' ? `${request.auth.scope} ${url.href}` : null;
+    // A media type of its own is another representation: its own cache entry.
+    const representation = request.accept === undefined ? '' : ` ${request.accept}`;
+    const cacheKey =
+      request.method === 'GET' ? `${request.auth.scope} ${url.href}${representation}` : null;
     const cached =
       cacheKey === null || request.conditional === false ? undefined : this.cache.get(cacheKey);
     const headers: Record<string, string> = {
-      accept: 'application/vnd.github+json',
+      accept: request.accept ?? 'application/vnd.github+json',
       ...(request.auth.token === '' ? {} : { authorization: `Bearer ${request.auth.token}` }),
       'user-agent': this.userAgent,
       'x-github-api-version': GITHUB_API_VERSION,

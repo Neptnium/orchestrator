@@ -1,4 +1,4 @@
-import type { TrackerIssueSummary } from '@app/protocol';
+import type { RenderedMarkdown, TrackerIssueSummary } from '@app/protocol';
 
 /** A provider issue with its current description. */
 export interface TrackerIssue extends TrackerIssueSummary {
@@ -14,12 +14,16 @@ export interface TrackerIssueCommentEntry {
   author: string | null;
   /** Plain text or Markdown. */
   body: string;
+  /** What the tracker's own rendering resolved in `body`, when it says (GitHub). */
+  rendered?: RenderedMarkdown;
   /** When it was written (ISO 8601). */
   createdAt: string;
 }
 
 /** A provider issue with what its view shows besides the description. */
 export interface TrackerIssueDetail extends TrackerIssue {
+  /** What the tracker's own rendering resolved in `body`, when it says (GitHub). */
+  rendered?: RenderedMarkdown;
   /** Label names. */
   labels: string[];
   /** Display names or logins of the assignees. */

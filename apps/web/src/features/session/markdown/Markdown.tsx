@@ -6,7 +6,7 @@ import { ChatFileLinks } from '../timeline/file-links';
 import { imageResolver } from './images';
 import { markdownParserVersion, renderMarkdownHtml, subscribeMarkdownParser } from './parser';
 import type { MarkdownProfile } from './policy';
-import { referenceFinder, type DocumentRepository } from './references';
+import { documentReferences, type DocumentRepository } from './references';
 import { renderBlocks, type MarkdownLayout, type RenderContext } from './render';
 import { sanitizeMarkdownHtml } from './sanitize';
 
@@ -86,7 +86,7 @@ export function Markdown({
     [profile, rendered],
   );
   const references = useMemo(
-    () => (profile === 'document' ? referenceFinder(repository, rendered) : null),
+    () => (profile === 'document' ? documentReferences(repository, rendered) : null),
     [profile, repository, rendered],
   );
   const first = Array.from(fragment.childNodes).find(
