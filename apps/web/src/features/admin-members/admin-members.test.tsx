@@ -420,7 +420,7 @@ describe('policy inheritance', () => {
     const value = (label: string) =>
       [...layer.querySelectorAll('dt')].find((term) => term.textContent === label)
         ?.nextElementSibling;
-    expect(value('Pull request review')?.textContent).toBe('Required');
+    expect(value('Review enforced by the git host')?.textContent).toBe('Required');
     expect(value('Approval mode')?.textContent).toBe('auto');
     const card = document.querySelector('section[aria-labelledby="inheritance-title"]');
     expect(card?.textContent).not.toContain('Instance');

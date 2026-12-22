@@ -17,7 +17,7 @@ const LINES: readonly PolicyLine[] = [
         : 'Open',
   },
   {
-    label: 'Pull request review',
+    label: 'Review enforced by the git host',
     value: (policy) => (policy.requirePullRequestReview === true ? 'Required' : 'Optional'),
   },
   {

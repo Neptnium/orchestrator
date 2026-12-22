@@ -327,7 +327,7 @@ function PolicyForm({
             name="requireReview"
             defaultChecked={settings.requirePullRequestReview}
           />
-          Require review before merging worker pull requests
+          Require the git host to enforce review on the base branch
         </label>
         <FieldMessage tone="note">
           The source control connection must verify required approvals on the project’s base branch.
