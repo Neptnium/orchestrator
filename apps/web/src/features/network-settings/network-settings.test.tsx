@@ -215,6 +215,86 @@ describe('the network settings page', () => {
     expect(app.requests.filter((request) => request.path === policiesPath)).toHaveLength(2);
   });
 
+  it('keeps the MCP servers under Advanced, closed, with the limit in its summary', async () => {
+    const policy = (allowedMcpServers?: unknown[]) =>
+      PolicySettingsSchema.parse({
+        policy: allowedMcpServers === undefined ? {} : { allowedMcpServers },
+        instanceDefaults: {},
+        affectedProjects: [],
+      });
+    const advanced = () =>
+      Array.from(document.querySelectorAll('details')).find((details) =>
+        details.querySelector('summary')?.textContent.startsWith('Advanced'),
+      );
+    for (const [stored, summary] of [
+      [undefined, 'Projects may declare any MCP server'],
+      [[], 'No MCP server allowed'],
+      [
+        [{ name: 'tools', type: 'http', url: 'https://tools.example.com/mcp' }],
+        '1 MCP server allowed',
+      ],
+    ] as const) {
+      cleanup();
+      await openPage({
+        mock: { authenticated: true, organizationAccount: footerAccount },
+        respond: (request) =>
+          request.pathname === policiesPath && request.method === 'GET'
+            ? json(200, policy(stored === undefined ? undefined : [...stored]))
+            : undefined,
+      });
+      const details = await waitFor(advanced);
+      expect(details.open).toBe(false);
+      expect(details.querySelector('summary')?.textContent).toBe(`Advanced · ${summary}`);
+    }
+    // A draft does not hide the saved limit, which the server still enforces.
+    click(advanced()!.querySelector('summary')!);
+    await settle();
+    expect(advanced()?.open).toBe(true);
+    click(switchFor('Limit the MCP servers'));
+    await settle();
+    click(advanced()!.querySelector('summary')!);
+    await settle();
+    expect(advanced()?.open).toBe(false);
+    expect(advanced()?.querySelector('summary')?.textContent).toBe(
+      'Advanced · 1 MCP server allowed · Not saved: projects may declare any MCP server',
+    );
+  });
+
+  it('keeps an MCP JSON error in sight when Advanced is closed', async () => {
+    await openPage({
+      mock: { authenticated: true, organizationAccount: footerAccount },
+      respond: (request) =>
+        request.pathname === policiesPath && request.method === 'GET'
+          ? json(
+              200,
+              PolicySettingsSchema.parse({
+                policy: { allowedMcpServers: [] },
+                instanceDefaults: {},
+                affectedProjects: [],
+              }),
+            )
+          : undefined,
+    });
+    const details = await waitFor(() =>
+      Array.from(document.querySelectorAll('details')).find((entry) =>
+        entry.querySelector('summary')?.textContent.startsWith('Advanced'),
+      ),
+    );
+    click(details.querySelector('summary')!);
+    await settle();
+    typeInto(field<HTMLTextAreaElement>('MCP servers allowed (JSON)')!, '{');
+    await settle();
+    expect(button('Save project rules').disabled).toBe(true);
+    click(details.querySelector('summary')!);
+    await settle();
+    expect(details.open).toBe(false);
+    const summary = details.querySelector('summary');
+    expect(summary?.textContent).toBe(
+      'Advanced · No MCP server allowed · Not saved: the MCP servers are not valid JSON',
+    );
+    expect(summary?.querySelector('.text-red')).not.toBeNull();
+  });
+
   it('is listed in the settings navigation under Organization', async () => {
     await openPage();
     const link = Array.from(document.querySelectorAll('a')).find(
