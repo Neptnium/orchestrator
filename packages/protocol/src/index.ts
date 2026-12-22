@@ -84,6 +84,7 @@ export * from './workspace.js';
 export * from './worker-reports.js';
 export * from './issue-trackers.js';
 export * from './organization-policies.js';
+export * from './source-control-settings.js';
 export * from './jobs.js';
 export * from './sandbox-concurrency.js';
 export * from './saml-scim.js';

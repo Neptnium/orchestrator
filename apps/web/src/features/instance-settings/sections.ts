@@ -242,12 +242,17 @@ export function useSettingsSections() {
   const addInstance = (visible: boolean, section: Definition) => {
     if (visible) instanceSections.push(section);
   };
-  addInstance(instanceCan('source_control.read'), {
-    path: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
-    label: 'Source control',
-    icon: 'branch',
-    rows: ['Connections', 'GitHub', 'GitLab'],
-  });
+  // Connections are an instance administrator's; the merge rules, on the
+  // same page, are for whoever may change the organization's policy.
+  addInstance(
+    instanceCan('source_control.read') || (inOrganization && can('organization.policies.manage')),
+    {
+      path: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+      label: 'Source control',
+      icon: 'branch',
+      rows: ['Connections', 'GitHub', 'GitLab', 'Merge rules', 'Approvals to merge'],
+    },
+  );
   addInstance(instanceCan('instance.sso.read'), {
     path: SSO_SETTINGS_PAGE_PATH,
     label: 'Single sign-on',

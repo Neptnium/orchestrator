@@ -24,8 +24,9 @@ App's installations, a GitLab user), what it offers (capabilities this
 client knows) and what it does not, with why (`limitations`). Actions:
 "Install on GitHub" for an App installed nowhere, "Authorize on GitLab" (or
 "Authorize again"), "Open on GitHub", "Check now", and remove (with a
-confirmation; not for the environment's App, which the `ORCH_GITHUB_*`
-variables manage).
+confirmation; not for an App still served from the `ORCH_GITHUB_*`
+variables, which manage it until the server imports it as a stored
+connection).
 
 Each connected provider lists the repositories visible to it. The two groups
 show which repositories the current organization has authorized for sessions.
@@ -33,6 +34,20 @@ Instance admins can search the list, authorize a repository or revoke an exact
 grant. A row covered by a wildcard identifies the broader grant that applies
 to it. For a GitHub App, use
 "Add repositories on GitHub" to change the repositories on the installation.
+
+## Merge rules
+
+Under the connections, the card "Merge rules" (`MergeRules.tsx`) edits the
+three fields of the organization's policy that decide when a pull request may
+merge: "Require review before merging worker pull requests"
+(`requirePullRequestReview`), "Approvals to merge" (`approvalsToMerge`) and
+one number per team (`teamApprovalsToMerge`). It is shown to whoever may
+manage the organization's policies, including an organization admin without
+an instance role, who sees the card and the notice that connections need an
+instance admin. A save sends these three fields only
+(`PUT /api/organizations/:id/merge-rules`): the server replaces them in the
+stored policy and keeps every other field, so what another page or
+administrator saved meanwhile is never written back.
 
 ## Connecting
 

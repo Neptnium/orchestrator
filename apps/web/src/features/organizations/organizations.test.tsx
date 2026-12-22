@@ -793,10 +793,11 @@ describe('settings permissions', () => {
       'Invitations',
       'Usage and budgets',
       'Audit log',
+      'Source control',
     ]) {
       expect(named(links, label)).not.toBeNull();
     }
-    for (const label of ['Source control', 'Single sign-on', 'Model routing']) {
+    for (const label of ['Single sign-on', 'Model routing']) {
       expect(named(links, label)).toBeNull();
     }
   });
