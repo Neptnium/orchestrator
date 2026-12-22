@@ -662,13 +662,17 @@ export class SessionsService {
    * @param actor - Owner.
    * @param session - Current conversation, selected while holding the creation lock.
    * @param choice - First-start agent choices and an optional account selection for each start.
+   * @param requestedOptions - Agent options chosen for the first start; a
+   *   restart keeps those of the conversation.
    * @returns The allocated sandbox id, or null if the conversation is already active.
+   * @throws BadRequestException when the driver or the model does not take an option asked for.
    */
   async startOrchestratorIn(
     tx: Tx,
     actor: Actor,
     session: SessionRow,
     choice: SessionAgentChoice,
+    requestedOptions?: AgentOptions,
   ): Promise<string | null> {
     // Match the monitor's sandbox-before-session lock order. A failure can
     // end the session before the old sandbox's cleanup transaction runs.
@@ -746,6 +750,29 @@ export class SessionsService {
       await driverAvailabilityFor(tx, this.config, scope.userId, scope, account?.id),
       agent,
     );
+    // Same driver and model on a restart: the conversation's options still
+    // apply. A first start takes those the home chose, checked as a new
+    // session's are, against the catalog its picker showed.
+    const firstOptions = normalizeAgentOptions(requestedOptions);
+    const agentOptions = restart
+      ? normalizeAgentOptions(current.agent_options)
+      : Object.keys(firstOptions).length === 0
+        ? firstOptions
+        : requireAgentOptions(
+            agent.driver,
+            (
+              await readDriverCatalog(
+                tx,
+                this.config,
+                scope.userId,
+                scope,
+                account?.id,
+                project.organization_id,
+              )
+            ).find(({ id }) => id === agent.driver)?.models ?? [],
+            agent.model,
+            firstOptions,
+          );
     const sandboxId = await this.allocateSandbox(
       tx,
       actor.id,
@@ -778,6 +805,7 @@ export class SessionsService {
               status: 'provisioning',
               activity: INITIAL_SESSION_ACTIVITY,
               automation: JSON.stringify(automation),
+              agent_options: JSON.stringify(agentOptions),
             }),
       })
       .where('id', '=', current.id)
@@ -790,8 +818,7 @@ export class SessionsService {
       repoUrl,
       agent,
       fields,
-      // Same driver and model on a restart: the options still apply.
-      agentOptions: restart ? normalizeAgentOptions(current.agent_options) : {},
+      agentOptions,
       scripts,
       role: 'orchestrator',
       branches: {},

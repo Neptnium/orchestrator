@@ -133,6 +133,40 @@ describe('project pages of other features', () => {
     });
   });
 
+  it('offers the running session picker in the task dialog, and creates the task with the options chosen', async () => {
+    const { router, requests } = await renderApp({ route: `/projects/${project.id}/board` });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    await waitFor(() => focused() === field('Task'));
+    typeInto(field('Task')!, 'Web easy : la hotte du père Noël');
+    // No sandbox yet: the catalog alone says what Opus 5.5 takes.
+    click(
+      await waitFor(() =>
+        document.querySelector<HTMLButtonElement>(
+          '[role="dialog"] button[aria-haspopup="dialog"][aria-labelledby]',
+        ),
+      ),
+    );
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code')));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Fast mode')));
+    click(named('[role="radio"]', '200k')!);
+    click(named<HTMLButtonElement>('button', 'Effort: Default')!);
+    click(await waitFor(() => document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')));
+    click(named('[role="menuitemradio"]', 'High')!);
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    expect(
+      requests.find((request) => request.method === 'POST' && request.path === '/api/sessions')
+        ?.body,
+    ).toMatchObject({
+      projectId: project.id,
+      role: 'worker',
+      driver: 'claude-code',
+      model: null,
+      effort: 'high',
+      agentOptions: { fastMode: true, ultracode: true, autoCompactWindow: '200k' },
+    });
+  });
+
   it('sends the task text as the first prompt, with the title taken from it', async () => {
     const { router, requests } = await renderApp({ route: `/projects/${project.id}/board` });
     click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));

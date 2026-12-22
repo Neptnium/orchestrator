@@ -201,6 +201,19 @@ export default [
         ],
       },
       {
+        // The same picker as a running session, before the task's sandbox exists.
+        name: 'new-project-task-options',
+        route: `/projects/${project.id}`,
+        fullPage: false,
+        clicks: [
+          'header button[aria-label="New task"]',
+          '[role="dialog"] button[aria-haspopup="dialog"]',
+          'button[aria-label="Claude Code"]',
+          'button[aria-label^="Effort: "]',
+        ],
+        waitForAfter: '[role="menuitemcheckbox"]',
+      },
+      {
         name: 'projects-mobile-drawer',
         mockup: 'V2MobileBoard.html',
         route: '/',

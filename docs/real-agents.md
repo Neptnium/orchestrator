@@ -6,9 +6,9 @@ Sessions choose a driver when they are created (`driver` in
 | Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                                                                                                                                                                                     |
 | ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                                                                                                                           |
-| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | the user's agent account (an Anthropic API key, through the model gateway; their own `claude setup-token` token; or Claude Code's own sign-in), else the server's `ANTHROPIC_API_KEY` (through the gateway) or `CLAUDE_CODE_OAUTH_TOKEN`; fetched by the runner at agent start |
-| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | the user's agent account (an OpenAI API key, through the model gateway; or Codex's own device-code sign-in), else the server's `OPENAI_API_KEY` (through the gateway), else a device-code login inside each sandbox                                                            |
-| `gemini-cli`     | Gemini CLI 0.73.0                                               | ACP v1 over stdio                                     | Google AI Studio API key from Agent accounts                                                                                                                                                                                                                                   |
+| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.119.2 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.15.0) | the user's agent account (an Anthropic API key, through the model gateway; their own `claude setup-token` token; or Claude Code's own sign-in), else the server's `ANTHROPIC_API_KEY` (through the gateway) or `CLAUDE_CODE_OAUTH_TOKEN`; fetched by the runner at agent start |
+| `codex`          | OpenAI Codex CLI 0.179.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | the user's agent account (an OpenAI API key, through the model gateway; or Codex's own device-code sign-in), else the server's `OPENAI_API_KEY` (through the gateway), else a device-code login inside each sandbox                                                            |
+| `gemini-cli`     | Gemini CLI 0.74.1                                               | ACP v1 over stdio                                     | Google AI Studio API key from Agent accounts                                                                                                                                                                                                                                   |
 | `opencode`       | OpenCode 1.19.6                                                 | ACP v1 over stdio                                     | Anthropic or OpenAI API key through the model gateway                                                                                                                                                                                                                          |
 | `aider`          | Aider 0.86.2                                                    | Non-interactive CLI                                   | Anthropic or OpenAI API key through the model gateway                                                                                                                                                                                                                          |
 
@@ -278,6 +278,51 @@ environment, their runner reads it there, and the upgraded server attaches
 it as before (it refuses an old runner only in a sandbox it provisioned
 itself, with a key).
 
+### Updating the agents in the sandbox image
+
+The agent versions are pinned in one file, `images/sandbox/package.json`
+(Claude Code comes with `@agentclientprotocol/claude-agent-acp`, which brings
+the Claude Agent SDK and its Claude Code binary; Codex is `@openai/codex`;
+Gemini CLI and OpenCode are there too; Aider is pinned in the Dockerfile).
+To take newer ones:
+
+1. Edit the versions, then run
+   `npm --prefix images/sandbox install --package-lock-only --ignore-scripts`
+   from the root. The image installs with `npm ci` from that lockfile, so
+   pnpm's `minimumReleaseAge` does not apply to it: read what you install.
+   Set the runner's `@agentclientprotocol/sdk` (`apps/runner/package.json`)
+   to the version the adapter depends on, and run `pnpm install`.
+2. Install the old and the new adapter side by side in a temporary folder
+   (`npm install --ignore-scripts`, never run them) and diff
+   `node_modules/@agentclientprotocol/claude-agent-acp/dist`. The driver
+   leans on these files: `session-mode.js` (the modes, `auto`, the
+   `acceptEdits` fallback), `tool-calls/renderer.js` `permissionDenied` (the
+   refusal of auto mode: `_meta.claudeCode.toolResponse.decisionReasonType`),
+   `permissions/options/` (the plan-exit options), `session-model.js` (the
+   rows of the `model` option and the name of the `default` row),
+   `session-config-options.js`, `session-fast-mode.js`,
+   `session-ultracode.js` and `session-effort.js` (the options a model is
+   offered, and the effort levels named on each row), `known-models.js`
+   (`_providers/models`, for "More models"), `session-usage.js`. For which
+   models a Claude Code knows, search its binary for the ids
+   (`rg -a -o 'claude-(opus|sonnet)-[0-9-]+'` on
+   `@anthropic-ai/claude-agent-sdk-<platform>/claude`). For Codex, compare
+   `codex-rs/app-server-protocol/schema/typescript/v2/` between the two
+   `rust-v<version>` tags (`Model.ts` is what `model/list` answers).
+3. A shape that changed is fixed in the driver with a test that states the
+   new shape (`apps/runner/src/drivers/*.test.ts`,
+   `apps/runner/test/claude-model-names.test.ts`), and the version named in
+   those tests, in the driver comments, in the table above and in
+   `docs/protocol.md` ("Agent options") follows.
+4. Run the runner's unit tests and `pnpm --filter @app/runner bundle`. The
+   host and the image run different Node patch versions, so the end-to-end
+   test (`pnpm e2e`), which builds the image, is the first run of the new
+   agents in it.
+
+Accounts list the new models after their next model refresh (Agent accounts,
+or the refresh control of the picker); running sandboxes keep the image they
+started with.
+
 ## Plug in your Codex subscription
 
 There is no Codex credential to configure on the server. Codex signs in with
@@ -398,7 +443,7 @@ tests and shell suggestions are disabled. Cancel stops the turn's process group.
 ### Version references and image size
 
 These integrations were checked against the pinned
-[Gemini CLI ACP documentation](https://github.com/google-gemini/gemini-cli/blob/v0.73.0/docs/cli/acp-mode.md),
+[Gemini CLI ACP documentation](https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/cli/acp-mode.md),
 [OpenCode ACP documentation](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/web/src/content/docs/acp.mdx),
 and [Aider scripting documentation](https://github.com/Aider-AI/aider/blob/v0.86.2/aider/website/docs/scripting.md).
 Tests exercise scripted subprocesses and fake model APIs.
@@ -544,9 +589,16 @@ The first real run found that the adapter starts sessions in `auto` mode
 ## What is verified only with mocks, or untested
 
 - **Agent options (fast mode, Ultracode, auto-compact window)** are applied
-  as the pinned adapter's source and Codex 0.176.0's app-server protocol
-  describe them, with the scripted ACP agent and the fake app-server, never
-  against the real CLIs. Fast mode is the adapter's `fast` option; whether
+  as the pinned adapter's source (0.119.2) and Codex 0.179.0's app-server
+  protocol describe them, with the scripted ACP agent and the fake
+  app-server, never against the real CLIs. The same holds for what the
+  sign-in and refresh probe reads of each model before any session exists:
+  it selects each row of Claude Code's picker in its own short session
+  (`session/set_config_option`), which the adapter turns into a `setModel`
+  control request to Claude Code. Whether that request leaves a trace in
+  the account's home, or how long it takes for an account with many rows,
+  was never measured; the probe selects the starting row again at the end
+  and stops after `CLAUDE_MODEL_OPTIONS_TIMEOUT_MS`. Fast mode is the adapter's `fast` option; whether
   Claude Code serves it behind the model gateway (`ANTHROPIC_BASE_URL`) or
   with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is unknown: when it
   refuses, the adapter turns the option off and the runner tells the user

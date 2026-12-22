@@ -652,6 +652,41 @@ describe('orchestrator home', () => {
     expect(started.session.sandboxId).not.toBeNull();
   });
 
+  it('starts with the agent options the home chose, on a new conversation and on a reserved one', async () => {
+    const agentOptions = { fastMode: true, ultracode: true, autoCompactWindow: '500k' as const };
+    // No conversation yet: the call creates it with the options.
+    const created = await ensure((await createProject()).id, {
+      model: 'fake-reasoning',
+      agentOptions,
+    });
+    expect(created.status).toBe(201);
+    expect(created.session).toMatchObject({ model: 'fake-reasoning', agentOptions });
+    expect((await attach(created.session)).command).toMatchObject({
+      role: 'orchestrator',
+      model: 'fake-reasoning',
+      agentOptions,
+    });
+
+    // Opening the home reserved a dormant conversation: the first prompt
+    // starts that one, with the options chosen meanwhile.
+    const project = await createProject();
+    await api.json('POST', `${homePath(project.id)}/open`, {});
+    const started = await ensure(project.id, { model: 'fake-reasoning', agentOptions });
+    expect(started.status).toBe(200);
+    expect(started.session).toMatchObject({ model: 'fake-reasoning', agentOptions });
+    const lead = await attach(started.session);
+    expect(lead.command).toMatchObject({ model: 'fake-reasoning', agentOptions });
+    const history = await api.json<EventsPage>('GET', `/api/sessions/${started.session.id}/events`);
+    expect(history.events[0]).toMatchObject({
+      type: 'session.created',
+      payload: { model: 'fake-reasoning', agentOptions },
+    });
+
+    // An existing conversation keeps its options, like its other settings.
+    const again = await ensure(project.id, { agentOptions: { fastMode: true } });
+    expect(again.session.agentOptions).toEqual(agentOptions);
+  });
+
   it('archives the confirmed conversation and keeps its history and workers', async () => {
     const { project, lead } = await startOrchestrator();
     const first = await detailOf(lead.sessionId);

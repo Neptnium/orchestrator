@@ -50,7 +50,7 @@ export class OrchestratorController {
    *
    * @param user - Authenticated user.
    * @param id - Project id.
-   * @param body - `EnsureOrchestratorRequest`: driver, model, effort, approvalMode.
+   * @param body - `EnsureOrchestratorRequest`: driver, model, effort, approvalMode, agentOptions.
    * @param request - HTTP request for audit attribution.
    * @param response - Express response.
    */
@@ -72,7 +72,13 @@ export class OrchestratorController {
         origin: this.audit.origin(request),
       },
       () =>
-        this.orchestrator.ensure(user, projectId, chosenAgentFields(body, input), input.sessionId),
+        this.orchestrator.ensure(
+          user,
+          projectId,
+          chosenAgentFields(body, input),
+          input.sessionId,
+          input.agentOptions,
+        ),
       (result) => ({ metadata: { created: result.created, sessionId: result.home.session?.id } }),
     );
     response.status(created ? 201 : 200).json(home);

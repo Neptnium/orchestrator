@@ -10,6 +10,7 @@ import {
   AGENT_DRIVER_OPTIONS,
   AUTO_COMPACT_AUTO_LABEL,
   AUTO_COMPACT_WINDOW_LABELS,
+  modelOptions,
   type AgentDriverId,
   type AgentModel,
   type AgentOptions,
@@ -29,13 +30,18 @@ const AUTO = 'auto';
 /**
  * Whether the picker shows the options row for a model.
  *
+ * @remarks
+ * What is offered is `modelOptions` of the protocol, before and after the
+ * sandbox starts: what the catalog says of the model, and the agent's own
+ * table for what it does not say (a model nothing was read about yet).
+ *
  * @param driver - The selected agent.
- * @param model - The selected model, if known.
- * @returns True when the model has a fast mode, or the driver has auto-compact windows.
+ * @param model - The selected model, if the catalog lists it.
+ * @returns True when a fast mode is offered, or the driver has auto-compact windows.
  */
 export function hasOptionsRow(driver: AgentDriverId, model: AgentModel | undefined): boolean {
   return (
-    model?.supportedOptions?.fastMode === true ||
+    modelOptions(driver, model).fastMode ||
     AGENT_DRIVER_OPTIONS[driver].includes('autoCompactWindow')
   );
 }
@@ -80,7 +86,7 @@ function ZapIcon(props: { on: boolean }) {
 export interface AgentOptionsRowProps {
   /** The selected agent. */
   driver: AgentDriverId;
-  /** The selected model, if known: its `supportedOptions` say what to show. */
+  /** The selected model, if the catalog lists it: `modelOptions` says what to show. */
   model: AgentModel | undefined;
   /** Options in effect (only those that are on). */
   value: AgentOptions;
@@ -99,9 +105,9 @@ export interface AgentOptionsRowProps {
  */
 export function AgentOptionsRow({ driver, model, value, onChange }: AgentOptionsRowProps) {
   if (!hasOptionsRow(driver, model)) return null;
-  const supported = model?.supportedOptions;
-  const fast = supported?.fastMode === true;
-  const windows = supported?.autoCompactWindows ?? [];
+  const offered = modelOptions(driver, model);
+  const fast = offered.fastMode;
+  const windows = offered.autoCompactWindows;
   const driverHasWindows = AGENT_DRIVER_OPTIONS[driver].includes('autoCompactWindow');
   const fastOn = value.fastMode === true;
   const setWindow = (window: AutoCompactWindow | typeof AUTO): void => {

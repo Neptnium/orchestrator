@@ -23,13 +23,35 @@ attached with `+`, paste or drop, uploaded with progress
 its way stay for the next message. The "New task" dialog uses the same picker and
 approval menu.
 
-On a running session the picker also offers the agent options the selected
-model advertises (`supportedOptions`): Ultracode as a switch at the end of the
+The picker is the same before and after the sandbox starts. For the selected
+model it offers the agent options: Ultracode as a switch at the end of the
 effort submenu, and a footer row with the fast mode toggle and the
-auto-compact window (Auto, 200k, 500k, 1M). They change through the same
-configure route, as a patch (`agentOptions`), and a model change drops the
-options the new model does not take. Forms that only choose a model (New task,
-New chat) do not pass `agentOptions`, so the picker shows none.
+auto-compact window (Auto, 200k, 500k, 1M). A model change drops the options
+the new model does not take.
+
+- What a model takes is `modelOptions(driver, model)` of the protocol,
+  everywhere: what the catalog says of the model, and the agent's own table
+  (`AGENT_DRIVER_OPTIONS`) for what it does not say. The catalog of
+  `GET /api/drivers` knows it without a session: the account's sign-in or
+  refresh reads every model. An account that was never read still offers the
+  agent's table rather than nothing.
+- Every form that starts a session passes `agentOptions` in its selection
+  (`{}`: none on) and sends the choice at creation: New chat
+  (`features/chat/NewChatPage.tsx`), "New task"
+  (`features/projects/NewTaskForm.tsx`) and the Orchestrator home
+  (`features/orchestrator/OrchestratorHome.tsx`). The session stores it, so
+  its page shows it as chosen from the first second, and the runner applies
+  it when the agent starts, before the first turn.
+- A running session changes them through the configure route, as a patch
+  (`agentOptions`). Its list is its own report completed by the account's
+  catalog (`modelListFor`): a session knows the fast mode and Ultracode of
+  the models it selected only.
+- When the started agent refuses an option, the session says which and why
+  (`agent.error`, `agent_option_refused`) and goes on without it; the picker
+  follows the `session.configured` that comes with it.
+
+A selection without `agentOptions` shows none: the handoff's "Continue in a
+new session", whose route does not take them yet.
 
 With queue management enabled by the runner, authors can edit their own
 waiting messages. Enter saves the edit, Shift+Enter adds a line, and Escape

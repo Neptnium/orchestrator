@@ -368,7 +368,7 @@ describe('agent options', () => {
       ultracode: false,
       autoCompactWindows: ['200k'],
     });
-    expect(completeModelOptions({ fastMode: false }, account).fastMode).toBe(false);
+    expect(completeModelOptions({ fastMode: false }, account)?.fastMode).toBe(false);
     expect(completeModelOptions(undefined, account)).toBe(account);
     expect(completeModelOptions(session, undefined)).toBe(session);
     expect(completeModelOptions(undefined, undefined)).toBeUndefined();

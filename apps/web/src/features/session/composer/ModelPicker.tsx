@@ -1,7 +1,9 @@
 import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AGENT_DRIVER_LABELS,
+  agentOptionsForModel,
   AUTO_COMPACT_WINDOW_LABELS,
+  modelOptions,
   normalizeAgentOptions,
   type AgentDriverId,
   type AgentEffort,
@@ -36,7 +38,6 @@ import { Tooltip } from '../../../ui/Tooltip';
 import type { Placement } from '../../../ui/use-anchored-position';
 import { AgentOptionsRow, hasOptionsRow } from './AgentOptionsRow';
 import {
-  agentOptionsFor,
   connectedAgentChoices,
   effortFor,
   effortLabel,
@@ -60,7 +61,10 @@ export interface ModelSelection {
   effort: AgentEffort | null;
   /**
    * Agent options (fast mode, Ultracode, auto-compact window) that are on.
-   * Absent: the picker does not offer them (forms that set only the model).
+   * Every form that starts a session and every running session pass them
+   * (`{}`: none on), so the picker is the same before and after the sandbox
+   * starts. Absent: the picker does not offer them (a handoff, which keeps
+   * the session's options).
    */
   agentOptions?: AgentOptions;
 }
@@ -434,7 +438,7 @@ function ModelPickerForUser({
   const selectedModel = resolveModel(selectedList, value.model).model;
   const efforts = selectedModel?.supportedEfforts ?? [];
   const options = value.agentOptions ?? {};
-  const ultracodeOffered = offersOptions && selectedModel?.supportedOptions?.ultracode === true;
+  const ultracodeOffered = offersOptions && modelOptions(value.driver, selectedModel).ultracode;
   const optionsRow = offersOptions && hasOptionsRow(value.driver, selectedModel);
   const effortDisabled = efforts.length === 0 && value.effort === null && !ultracodeOffered;
   const matches = searchModels(agents, value.driver, query);
@@ -509,7 +513,10 @@ function ModelPickerForUser({
       effort: effortFor(value.effort, row.model),
       ...(offersOptions
         ? {
-            agentOptions: row.agent.id === value.driver ? agentOptionsFor(options, row.model) : {},
+            agentOptions:
+              row.agent.id === value.driver
+                ? agentOptionsForModel(row.agent.id, row.model, options)
+                : {},
           }
         : {}),
     });
@@ -531,7 +538,7 @@ function ModelPickerForUser({
     }
   };
 
-  const modelOptions = rows.map((row, index) => {
+  const modelRows = rows.map((row, index) => {
     const selected = isSelected(row);
     const isActive = index === activeIndex && keyboardActive;
     const expiration = row.agent.newModelExpirations?.[row.model.id];
@@ -714,7 +721,7 @@ function ModelPickerForUser({
             <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
             <div className="min-h-10 overflow-y-auto">
               <div role="listbox" id={listId} aria-label="Models">
-                {modelOptions.slice(0, primary.length)}
+                {modelRows.slice(0, primary.length)}
               </div>
               {secondary.length > 0 && (
                 <>
@@ -732,7 +739,7 @@ function ModelPickerForUser({
                     <Icon name={moreOpen ? 'chevron-down' : 'chevron-right'} size={14} />
                   </Button>
                   <div role="listbox" id={moreId} aria-label="More models" hidden={!moreOpen}>
-                    {modelOptions.slice(primary.length)}
+                    {modelRows.slice(primary.length)}
                   </div>
                 </>
               )}

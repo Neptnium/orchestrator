@@ -26,6 +26,20 @@ export default [
         waitFor: 'text=What do you want to work on?',
       },
       {
+        // The same picker as a running session, before the orchestrator starts.
+        name: 'orchestrator-home-options',
+        route: ROUTE,
+        mock: { orchestrator: 'none' },
+        fullPage: false,
+        waitFor: 'text=What do you want to work on?',
+        clicks: [
+          'main button[aria-label^="Model:"]',
+          'button[aria-label="Claude Code"]',
+          'button[aria-label^="Effort: "]',
+        ],
+        waitForAfter: '[role="menuitemcheckbox"]',
+      },
+      {
         name: 'orchestrator-home-suggestion',
         route: ROUTE,
         mock: { orchestrator: 'none' },

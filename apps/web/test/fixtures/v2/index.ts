@@ -22,7 +22,12 @@ export type {
 export { mockApiResponse, updateMockScenario } from './mock-api.ts';
 export { CREATED_PROJECT_ID, createdProject } from './projects/mutations.ts';
 export { projectSnapshot } from './projects/project-streams.ts';
-export { drivers, uploadedAttachment } from './session/composer/catalog.ts';
+export {
+  drivers,
+  neverProbedDrivers,
+  olderCatalogDrivers,
+  uploadedAttachment,
+} from './session/composer/catalog.ts';
 export {
   composerSessionBySlug,
   composerSessions,

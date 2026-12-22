@@ -302,6 +302,70 @@ describe('orchestrator home', () => {
     ]);
   });
 
+  it('offers the running session picker on the home, and starts the orchestrator with the options chosen', async () => {
+    const chosen = {
+      driver: 'claude-code',
+      model: null,
+      effort: null,
+      approvalMode: NEW_SESSION_APPROVAL_MODE,
+      agentOptions: { fastMode: true, ultracode: true, autoCompactWindow: '500k' },
+    };
+    const app = await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        request.method === 'POST' && request.pathname === HOME_PATH
+          ? json(201, { ...startedHome, session: { ...startedHome.session, ...chosen } })
+          : undefined,
+    });
+    // No orchestrator runs yet: the catalog alone says what Opus 5.5 takes.
+    click(await waitFor(() => named<HTMLButtonElement>('main button', DEFAULT_AGENT_PILL)));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code')));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Fast mode')));
+    click(named('[role="radio"]', '500k')!);
+    click(named<HTMLButtonElement>('button', 'Effort: Default')!);
+    click(await waitFor(() => document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')));
+    typeInto(await waitFor(messageBox), PROMPT);
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => promptBodies(app).length === 1);
+    expect(ensureBodies(app)).toEqual([
+      {
+        sessionId: STARTED_ORCHESTRATOR_ID,
+        driver: 'claude-code',
+        model: null,
+        effort: null,
+        agentOptions: chosen.agentOptions,
+      },
+    ]);
+    expect(hasText('not the settings shown')).toBe(false);
+  });
+
+  it('does not send the first prompt when the orchestrator runs without the options shown', async () => {
+    const app = await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        request.method === 'POST' && request.pathname === HOME_PATH
+          ? json(200, {
+              ...startedHome,
+              session: {
+                ...startedHome.session,
+                driver: 'claude-code',
+                model: null,
+                effort: null,
+                approvalMode: NEW_SESSION_APPROVAL_MODE,
+              },
+            })
+          : undefined,
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', DEFAULT_AGENT_PILL)));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code')));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Fast mode')));
+    typeInto(await waitFor(messageBox), PROMPT);
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    // An existing conversation keeps its settings: nothing is sent under others.
+    await waitFor(() => hasText('not the settings shown'));
+    expect(promptBodies(app)).toEqual([]);
+  });
+
   it('shows the suggestions, and a suggestion fills the composer without sending', async () => {
     const { requests } = await renderApp({ route: ROUTE });
     await waitFor(() => hasText('What do you want to work on?'));

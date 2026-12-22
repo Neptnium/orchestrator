@@ -1,11 +1,11 @@
 import {
   AGENT_DRIVER_LABELS,
   AGENT_EFFORT_LABELS,
+  completeModelOptions,
   DEFAULT_SETTING_LABEL,
   type AgentDriverId,
   type AgentEffort,
   type AgentModel,
-  type AgentOptions,
   type DriverInfo,
   type SessionEvent,
 } from '@app/protocol';
@@ -115,20 +115,22 @@ export function modelListFor(
         origin: info.modelsSource,
         currentModelId: report.currentModelId,
         models: info.models.map((model) =>
-          model.supportedEfforts.length > 0
-            ? model
-            : {
-                ...model,
-                supportedEfforts:
-                  report.models.find(({ id }) => id === model.id)?.supportedEfforts ?? [],
-              },
+          completedModel(
+            model,
+            report.models.find(({ id }) => id === model.id),
+          ),
         ),
       };
     }
     return {
       state: 'known',
       models: [
-        ...report.models,
+        ...report.models.map((model) =>
+          completedModel(
+            model,
+            info?.models.find(({ id }) => id === model.id),
+          ),
+        ),
         ...(info?.models.filter(
           (model) => model.featured === false && !report.models.some(({ id }) => id === model.id),
         ) ?? []),
@@ -140,6 +142,31 @@ export function modelListFor(
   if (catalog.drivers === undefined) return { state: catalog.failed ? 'error' : 'loading' };
   if (info === undefined || info.models.length === 0) return { state: 'unknown' };
   return { state: 'known', models: info.models, origin: info.modelsSource, currentModelId: null };
+}
+
+/**
+ * A model's entry, completed by another entry of the same model: the efforts
+ * and the agent options the first does not name are the second's.
+ *
+ * @remarks
+ * A running session reports the fast mode and Ultracode of the models it
+ * selected only; the account's catalog (its sign-in or refresh probe) knows
+ * every model. Together they give a running session the options the form
+ * that created it showed.
+ *
+ * @param model - The entry that wins.
+ * @param other - The other list's entry of the same model, if it has one.
+ * @returns The completed entry.
+ */
+function completedModel(model: AgentModel, other: AgentModel | undefined): AgentModel {
+  if (other === undefined) return model;
+  const supportedOptions = completeModelOptions(model.supportedOptions, other.supportedOptions);
+  return {
+    ...model,
+    supportedEfforts:
+      model.supportedEfforts.length > 0 ? model.supportedEfforts : other.supportedEfforts,
+    ...(supportedOptions === undefined ? {} : { supportedOptions }),
+  };
 }
 
 /** An agent of the picker's agent row. */
@@ -334,29 +361,6 @@ export function effortFor(
 ): AgentEffort | null {
   if (effort === null || model === undefined) return null;
   return model.supportedEfforts.includes(effort) ? effort : null;
-}
-
-/**
- * Keeps only the agent options a model takes, so a model change never
- * carries an option the new model refuses (like {@link effortFor}).
- *
- * @param options - Options in effect.
- * @param model - The new model, if known.
- * @returns The options the model takes.
- */
-export function agentOptionsFor(
-  options: AgentOptions,
-  model: AgentModel | undefined,
-): AgentOptions {
-  const supported = model?.supportedOptions;
-  const kept: AgentOptions = {};
-  if (options.fastMode === true && supported?.fastMode === true) kept.fastMode = true;
-  if (options.ultracode === true && supported?.ultracode === true) kept.ultracode = true;
-  const window = options.autoCompactWindow;
-  if (window !== undefined && (supported?.autoCompactWindows ?? []).includes(window)) {
-    kept.autoCompactWindow = window;
-  }
-  return kept;
 }
 
 /** A model row of the picker, with the agent it belongs to. */

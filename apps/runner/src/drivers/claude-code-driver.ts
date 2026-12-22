@@ -1636,8 +1636,10 @@ const CLAUDE_TOGGLE_OPTIONS: Readonly<Record<ClaudeToggleId, AgentOptionName>> =
 };
 
 /** Fast mode and Ultracode availability of one model. */
-interface ClaudeToggles {
+export interface ClaudeToggles {
+  /** Whether the adapter offers its `fast` option for the model. */
   fastMode: boolean;
+  /** Whether the adapter offers its `ultracode` option for the model. */
   ultracode: boolean;
 }
 

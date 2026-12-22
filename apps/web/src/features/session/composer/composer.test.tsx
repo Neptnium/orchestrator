@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { MAX_ATTACHMENT_BYTES, type AttachmentRef, type SessionStatus } from '@app/protocol';
+import {
+  MAX_ATTACHMENT_BYTES,
+  parseSessionEvent,
+  SessionDetailSchema,
+  type AttachmentRef,
+  type SessionStatus,
+} from '@app/protocol';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1004,6 +1010,43 @@ describe('composer on a session page', () => {
     await waitFor(() =>
       requests.find((request) => request.path === `/api/sessions/${detail.id}/cancel`),
     );
+  });
+
+  it("shows a new session's options as chosen while its sandbox starts", async () => {
+    // Just created: one event, no runner, no model report. What the form
+    // chose is on the session from the first second.
+    const { detail, events } = composerSessionBySlug('composer-queued');
+    const agentOptions = { fastMode: true, ultracode: true, autoCompactWindow: '1m' as const };
+    const created = parseSessionEvent({
+      ...events[0],
+      payload: { ...events[0]!.payload, model: null, effort: 'high', agentOptions },
+    });
+    const starting = SessionDetailSchema.parse({
+      ...detail,
+      status: 'provisioning',
+      model: null,
+      effort: 'high',
+      agentOptions,
+      lastSeq: 1,
+      sandbox: { ...detail.sandbox!, status: 'starting', runnerConnected: false },
+    });
+    await renderApp({
+      route: routeOf('composer-queued'),
+      streams: { [detail.id]: { status: starting, events: [created] } },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === `/api/sessions/${detail.id}`
+          ? json(200, starting)
+          : undefined,
+    });
+    const pill = () => document.querySelector<HTMLButtonElement>('button[aria-label^="Model: "]')!;
+    await waitFor(() => pill());
+    // The default model is named from the account's catalog, as in the form;
+    // nothing goes back to a default while no runner has reported yet.
+    expect(pill().getAttribute('aria-label')).toBe(
+      'Model: Claude Code, Opus 5.5, effort High, fast mode, Ultracode, auto-compact 1M',
+    );
+    // Settings change once the agent runs: until then the pill only shows them.
+    expect(pill().disabled).toBe(true);
   });
 
   it('changes the model and the approval mode through the configure route, shown at once', async () => {

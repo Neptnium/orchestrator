@@ -6,6 +6,7 @@ import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   APP_DISPLAY_NAME,
   MAX_SESSION_NAME_LENGTH,
+  normalizeAgentOptions,
   PromptRequestSchema,
   type PromptRequest,
   type SessionDetail,
@@ -26,6 +27,7 @@ import { draftsReady } from '../session/composer/attachments';
 import { agentChoices } from '../session/composer/catalog';
 import { Composer } from '../session/composer/Composer';
 import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
+import { agentOptionsField } from '../session/composer/settings';
 import { useAttachmentDrafts } from '../session/composer/use-attachment-drafts';
 import { driversQuery, sessionKeys } from '../session/queries';
 
@@ -71,14 +73,21 @@ function NewChatDraft({ exampleTask }: { exampleTask: string }) {
   const drivers = useQuery(driversQuery());
   const offered = drivers.data?.filter((driver) => driver.available) ?? [];
   const selectedDriver = offered.find((driver) => driver.id === choice?.driver) ?? offered[0];
-  const selection =
+  // With its agent options (`{}`: none on), so the picker offers them here as
+  // in a running session; they are sent at creation and apply before the first turn.
+  const selection: ModelSelection | undefined =
     created !== undefined
-      ? { driver: created.driver, model: created.model, effort: created.effort }
+      ? {
+          driver: created.driver,
+          model: created.model,
+          effort: created.effort,
+          agentOptions: normalizeAgentOptions(created.agentOptions),
+        }
       : selectedDriver === undefined
         ? undefined
         : choice?.driver === selectedDriver.id
           ? choice
-          : { driver: selectedDriver.id, model: null, effort: null };
+          : { driver: selectedDriver.id, model: null, effort: null, agentOptions: {} };
   const needsModel =
     created === undefined &&
     selectedDriver?.explicitModelRequired === true &&
@@ -96,9 +105,12 @@ function NewChatDraft({ exampleTask }: { exampleTask: string }) {
       if (session === undefined && selection !== undefined) {
         const [firstLine = text] = text.split('\n', 1);
         const name = firstLine.slice(0, MAX_SESSION_NAME_LENGTH).trim();
+        const { agentOptions, ...agent } = selection;
         session = await createSession({
           name,
-          ...selection,
+          ...agent,
+          // Chosen here, stored with the session, applied before its first turn.
+          ...agentOptionsField(agentOptions),
           ...(selection.driver === 'aider' ? { approvalMode: 'auto_approve' } : {}),
         });
         setCreated(session);

@@ -36,6 +36,7 @@ import { sendPrompt } from '../session/api';
 import { driversQuery } from '../session/queries';
 import { agentChoices, connectedAgentChoices } from '../session/composer/catalog';
 import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
+import { agentOptionsField } from '../session/composer/settings';
 import { useProjectStreamHub } from './use-project-stream';
 
 /** A task to create: the session, and the first prompt to send to it (none for an issue). */
@@ -183,7 +184,14 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   } | null>(null);
   const worker = project.settings.agents.worker;
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
-  const selection = chosen ?? { driver: worker.driver, model: worker.model, effort: worker.effort };
+  // With its agent options (`{}`: none on), so the picker offers them here as
+  // in a running session; a choice is sent at creation with the rest.
+  const selection: ModelSelection = chosen ?? {
+    driver: worker.driver,
+    model: worker.model,
+    effort: worker.effort,
+    agentOptions: {},
+  };
   const [accountId, setAccountId] = useState<string>();
   const [titleError, setTitleError] = useState<string | null>(null);
   const drivers = useQuery(driversQuery(project.id, accountId));
@@ -207,8 +215,11 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (noConnectedAgent) return;
+    const { agentOptions, ...agent } = chosen ?? { driver: worker.driver };
     const choice = {
-      ...(chosen ?? { driver: worker.driver }),
+      ...agent,
+      // Chosen here, stored with the session, applied before its first turn.
+      ...agentOptionsField(agentOptions),
       ...(selection.driver === 'aider' ? { approvalMode: 'auto_approve' as const } : {}),
     };
     const parsed = CreateSessionRequestSchema.safeParse({
