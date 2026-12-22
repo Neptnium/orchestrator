@@ -277,7 +277,13 @@ export class PublicRepositoryReader {
     });
   }
 
-  /** Maps the host's refusals to what the view says, and logs the kind only. */
+  /**
+   * Maps the host's refusals to what the view says, and logs the kind only.
+   * @param target - The repository read.
+   * @param what - What is read, for the message.
+   * @param read - The read.
+   * @returns What `read` returned.
+   */
   private async answering<T>(
     target: PublicRepository,
     what: string,

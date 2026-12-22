@@ -556,6 +556,10 @@ export class GitHubGitHostProvider implements GitHostProvider {
   /**
    * One GraphQL call (`POST /graphql`).
    *
+   * @param auth - The installation token.
+   * @param query - The query or mutation.
+   * @param variables - Its variables.
+   * @param signal - Aborts the call.
    * @returns The answer's `data`.
    * @throws GitHostError `validation` when GitHub answers errors.
    */

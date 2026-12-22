@@ -142,6 +142,10 @@ export class PullRequestDocumentService {
   /**
    * Reads a public pull request without a credential, for a repository no
    * connection serves ({@link PublicRepositoryReader}): the view is read-only.
+   * @param target - Where it is read.
+   * @param number - Its number.
+   * @param ownUrl - The session's own pull request URL, when it is that one.
+   * @returns The document, marked `publicRead`.
    */
   private async readPublic(
     target: PublicRepository,
@@ -170,7 +174,16 @@ export class PullRequestDocumentService {
     };
   }
 
-  /** Builds the document from what the host answered, checking it is the one asked for. */
+  /**
+   * Builds the document from what the host answered, checking it is the one asked for.
+   * @param source - The host kind, repository and its URL.
+   * @param number - The number asked for.
+   * @param ownUrl - The session's own pull request URL, when it is that one.
+   * @param pull - What the host answered.
+   * @param files - Its changed files, or null.
+   * @returns The document.
+   * @throws NotFoundException when the host answered another pull request.
+   */
   private document(
     source: {
       provider: string;

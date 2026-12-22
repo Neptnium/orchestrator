@@ -20,7 +20,7 @@ describe('the refusal a provider CLI is told', () => {
       registerSecret: () => undefined,
       log: createLogger('silent'),
       fetch: (_url, init) => {
-        const { requestId } = JSON.parse(String(init?.body)) as { requestId: string };
+        const { requestId } = JSON.parse(init?.body as string) as { requestId: string };
         return Promise.resolve(
           Response.json(
             {
@@ -62,7 +62,7 @@ describe('the runner side of gh pr edit / glab mr update', () => {
       { title: 'New title', draft: false },
       new AbortController().signal,
       (url, init) => {
-        calls.push({ url: String(url), init });
+        calls.push({ url: url instanceof URL ? url.href : (url as string), init });
         return Promise.resolve(
           Response.json({
             outcome: 'edited',
@@ -77,7 +77,10 @@ describe('the runner side of gh pr edit / glab mr update', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(`http://server.test/api/runner/sessions/${SESSION}/pull-request`);
     expect(calls[0]?.init?.method).toBe('PATCH');
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ title: 'New title', draft: false });
+    expect(JSON.parse(calls[0]?.init?.body as string)).toEqual({
+      title: 'New title',
+      draft: false,
+    });
     expect(answer).toEqual({
       exitCode: 0,
       stdout: 'Pull request #7 updated: New title\nhttps://github.com/acme/one/pull/7\n',

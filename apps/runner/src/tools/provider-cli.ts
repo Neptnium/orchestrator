@@ -102,7 +102,7 @@ export interface SessionCheckout {
 }
 
 /** Where the CLI runs, or why it cannot. */
-type Resolution = { checkout: SessionCheckout } | { error: string };
+export type CliResolution = { checkout: SessionCheckout } | { error: string };
 
 async function checkoutAt(dir: string): Promise<SessionCheckout | null> {
   try {
@@ -204,7 +204,7 @@ export async function resolveCliRepository(
   cli: ProviderCli,
   args: readonly string[],
   cwd: string,
-): Promise<Resolution> {
+): Promise<CliResolution> {
   const { current, all } = await sessionCheckouts(cwd);
   const named = repoOption(args);
   if (named !== undefined) {

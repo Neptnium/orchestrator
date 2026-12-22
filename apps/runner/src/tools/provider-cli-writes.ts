@@ -149,6 +149,8 @@ const LEADING_VALUE = new Set(['--repo', '-R', '--host', '--hostname']);
 /**
  * The command words (group and subcommand) and where the subcommand's own
  * arguments start, after any leading `--repo` / `-R`.
+ * @param args - CLI arguments.
+ * @returns The words and the index of the first argument after them.
  */
 function commandWords(args: readonly string[]): { words: string[]; rest: number } {
   const words: string[] = [];
@@ -168,7 +170,11 @@ function commandWords(args: readonly string[]): { words: string[]; rest: number 
   return { words, rest: index };
 }
 
-/** A pull request number from `123`, `#123` or a pull request URL. */
+/**
+ * A pull request number from `123`, `#123` or a pull request URL.
+ * @param value - What the command named.
+ * @returns The number, or null.
+ */
 function pullRequestNumber(value: string): number | null {
   const match =
     /^#?(\d+)$/.exec(value) ?? /\/(?:pull|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(value);
@@ -178,6 +184,9 @@ function pullRequestNumber(value: string): number | null {
 
 /**
  * Reads a mapped command's options; refuses any it cannot honour, by name.
+ * @param command - The mapped command.
+ * @param args - Its own arguments.
+ * @returns The fields and positionals, or the refusal.
  */
 function readOptions(
   command: keyof typeof SPECS,
@@ -360,7 +369,11 @@ export function classifyCliCommand(cli: ProviderCli, args: readonly string[]): C
   return { kind: 'pass' };
 }
 
-/** Whether a `gh api` / `glab api` call would write: another method, or a body. */
+/**
+ * Whether a `gh api` / `glab api` call would write: another method, or a body.
+ * @param args - The arguments after `api`.
+ * @returns True for a write.
+ */
 function apiWrites(args: readonly string[]): boolean {
   let method: string | undefined;
   let fields = false;

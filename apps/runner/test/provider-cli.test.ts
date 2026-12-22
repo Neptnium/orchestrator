@@ -352,14 +352,7 @@ describe('writes go through the app, never with a write token', () => {
 
   const sent = () =>
     requests.map((request) => {
-      const {
-        v: _v,
-        sessionId: _session,
-        ...rest
-      } = request as ParsedToolRequest & {
-        v: number;
-        sessionId: string;
-      };
+      const { v: _v, sessionId: _session, ...rest } = request;
       return rest;
     });
 
