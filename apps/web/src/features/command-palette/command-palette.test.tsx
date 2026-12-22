@@ -10,7 +10,7 @@ import {
   type RenderAppOptions,
   type RenderedApp,
 } from '../../../test/app';
-import { cleanup, press, queryByRole } from '../../../test/dom';
+import { cleanup, click, press, queryByRole } from '../../../test/dom';
 import { project, workerBySlug } from '../../../test/fixtures/v2';
 import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
 import { closeOverlay } from './overlay-state';
@@ -253,16 +253,57 @@ describe('permissions', () => {
   }
 
   it('lists instance administration for an administrator', async () => {
+    // The former page name finds the section that holds single sign-on now.
     const titles = await settingsFor('single sign', {});
-    expect(titles).toContain('Single sign-on');
+    expect(titles).toContain('Sign-in › Single sign-on');
   });
 
   it('leaves out administration entries for a non-admin member', async () => {
     const options = { mock: { organizationAccount: organizationAccount('member', false) } };
-    expect(await settingsFor('single sign', options)).not.toContain('Single sign-on');
+    expect(await settingsFor('single sign', options)).not.toContain('Sign-in › Single sign-on');
     closeOverlay();
     cleanup();
     expect(await settingsFor('source control', options)).not.toContain('Source control');
+  });
+
+  it.each([
+    ['grants', 'People › Teams', '/settings/organization/teams'],
+    ['invite by email', 'People › Invitations', '/settings/organization/invitations'],
+    ['scim', 'Sign-in › Provisioning', '/settings/organization/provisioning'],
+    ['your data', 'Account › Your data', '/settings/data'],
+    ['paused', 'Sandboxes › Running', '/settings/sandboxes'],
+    ['proposals to review', 'Knowledge › Memory', '/settings/memory'],
+  ])(
+    'opens the tab that holds "%s" (%s), not its section’s first tab',
+    async (query, title, path) => {
+      const { router } = await openPalette({
+        mock: { organizationAccount: organizationAccount('owner', true) },
+      });
+      type(query);
+      await waitFor(() => rowTitles().includes(title));
+      const option = Array.from(
+        palette()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [],
+      ).find((candidate) => candidate.textContent.includes(title))!;
+      click(option);
+      await waitFor(() => palette() === null);
+      await waitFor(() => router.state.location.pathname === path);
+    },
+  );
+
+  it('offers only the tabs the viewer may open', async () => {
+    const member = { mock: { organizationAccount: organizationAccount('member', false) } };
+    const forMember = await settingsFor('knowledge', member);
+    expect(forMember.filter((title) => title.startsWith('Knowledge'))).toEqual([
+      'Knowledge › Context',
+    ]);
+    closeOverlay();
+    cleanup();
+    // An owner who does not administer the instance: provisioning, not single sign-on.
+    const owner = { mock: { organizationAccount: organizationAccount('owner', false) } };
+    const forOwner = await settingsFor('sign-in', owner);
+    expect(forOwner.filter((title) => title.startsWith('Sign-in'))).toEqual([
+      'Sign-in › Provisioning',
+    ]);
   });
 
   it('still lists personal settings for a member', async () => {

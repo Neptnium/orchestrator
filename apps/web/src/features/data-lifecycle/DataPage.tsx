@@ -18,6 +18,7 @@ import {
   InstallationFields,
   type InstallationFieldSpec,
 } from './InstallationFields';
+import { PublicLinksCard } from './PublicLinksCard';
 import { RetentionCard } from './RetentionCard';
 
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -63,7 +64,8 @@ function formatDate(value: string) {
  * Data settings for the account or the currently selected organization. The
  * organization's page holds one Retention card (the organization's periods,
  * and for the instance administrator the installation's defaults), the
- * installation's storage limits for the instance administrator, and exports.
+ * installation's storage limits for the instance administrator, exports, and
+ * the organization's public links rule.
  * @param props - Whether this is the organization's Data page.
  * @returns Settings navigation and lifecycle controls.
  */
@@ -84,18 +86,27 @@ export function DataPage({ organization }: { organization: boolean }) {
       title="Data"
       description={organization ? current?.name : 'Your account'}
     >
-      {organization && id === null && !instanceAdmin ? null : !canRead && !instanceAdmin ? (
-        <FieldMessage tone="note">An organization owner can manage these settings.</FieldMessage>
-      ) : (
-        <Settings
-          key={id ?? 'account'}
-          id={id}
-          organization={organization}
-          canRead={canRead}
-          canManage={canManage}
-          instanceAdmin={instanceAdmin}
-          canEditInstallation={canEditInstallation}
-        />
+      {organization && id === null && !instanceAdmin ? null : (
+        <div className="flex flex-col gap-6">
+          {!canRead && !instanceAdmin ? (
+            <FieldMessage tone="note">
+              An organization owner can manage these settings.
+            </FieldMessage>
+          ) : (
+            <Settings
+              key={id ?? 'account'}
+              id={id}
+              organization={organization}
+              canRead={canRead}
+              canManage={canManage}
+              instanceAdmin={instanceAdmin}
+              canEditInstallation={canEditInstallation}
+            />
+          )}
+          {/* Outside the data settings' loading and error states: it reads the
+              policy on its own. An administrator sees it too, as on Policies. */}
+          {organization && id !== null && <PublicLinksCard />}
+        </div>
       )}
     </InstanceSettingsLayout>
   );

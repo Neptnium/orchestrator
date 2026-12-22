@@ -347,8 +347,8 @@ export type AgentMergeMode = z.infer<typeof AgentMergeModeSchema>;
  * - `defaultMethod`: the method of the merge button and of the agent's merge
  *   when it names none; `squash` by default.
  * - `approvalsToMerge`: the project layer of the "approvals to merge" policy
- *   (`effectiveApprovalsToMerge`): it can ask for more than the instance,
- *   organization and teams, never fewer; 0 by default.
+ *   (`effectiveApprovalsToMerge`): it can ask for more than the
+ *   organization, never fewer; 0 by default.
  */
 export const ProjectMergeSettingsSchema = z.object({
   agentMerges: AgentMergeModeSchema.default('off'),

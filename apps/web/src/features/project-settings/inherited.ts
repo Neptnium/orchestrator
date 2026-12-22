@@ -1,5 +1,6 @@
 import {
   SANDBOX_RESOURCE_TIERS,
+  SANDBOX_SETTINGS_PAGE_PATH,
   SANDBOX_TIER_RESOURCES,
   type PolicySettings,
   type SandboxResourceTier,
@@ -15,8 +16,11 @@ import type { InheritedLink, InheritedSource } from '../../ui/InheritedField';
  * environment variables apply unless the project sets the same name.
  */
 
-/** The page that sets the organization's sandbox size. */
-export const ORGANIZATION_POLICIES_PATH = '/settings/organization/policies';
+/**
+ * The page that sets the organization's sandbox size: Sandboxes, Settings
+ * tab (it was on Policies).
+ */
+export const ORGANIZATION_POLICIES_PATH = SANDBOX_SETTINGS_PAGE_PATH;
 
 /** The page that sets the organization's environment variables. */
 export const ORGANIZATION_SECRETS_PATH = '/settings/organization/secrets';
@@ -31,13 +35,14 @@ export const SERVER_DEFAULT: InheritedSource = {
 };
 
 /**
- * The link to the organization's Policies page, followed in the app (the
- * settings close, after asking about unsaved changes).
+ * The link to the page that sets the organization's sandbox size
+ * (Sandboxes), followed in the app (the settings close, after asking about
+ * unsaved changes).
  *
  * @returns The link.
  */
 export function useOrganizationPoliciesLink(): InheritedLink {
-  return useSettingsPageLink(ORGANIZATION_POLICIES_PATH, 'Settings › Organization › Policies');
+  return useSettingsPageLink(ORGANIZATION_POLICIES_PATH, 'Settings › Sandboxes');
 }
 
 /**

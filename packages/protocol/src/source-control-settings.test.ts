@@ -6,32 +6,25 @@ import {
   withMergeRules,
 } from './source-control-settings.js';
 
-const TEAM = '11111111-1111-4111-8111-111111111111';
+const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
 
 describe('MergeRulesSchema', () => {
-  it('takes the three merge fields, each optional, and nothing else', () => {
+  it('takes the two merge fields, each optional, and nothing else', () => {
     expect(Object.keys(MergeRulesSchema.shape).sort()).toEqual([...MERGE_RULE_FIELDS].sort());
     expect(MergeRulesSchema.parse({})).toEqual({});
-    expect(
-      MergeRulesSchema.parse({
-        requirePullRequestReview: true,
-        approvalsToMerge: 2,
-        teamApprovalsToMerge: { [TEAM]: 3 },
-      }),
-    ).toEqual({
-      requirePullRequestReview: true,
-      approvalsToMerge: 2,
-      teamApprovalsToMerge: { [TEAM]: 3 },
-    });
+    expect(MergeRulesSchema.parse({ requirePullRequestReview: true, approvalsToMerge: 2 })).toEqual(
+      { requirePullRequestReview: true, approvalsToMerge: 2 },
+    );
     expect(MergeRulesSchema.safeParse({ allowedAgents: ['claude-code'] }).success).toBe(false);
+    // The removed approvals per team are refused like any other field.
+    expect(
+      MergeRulesSchema.safeParse({ teamApprovalsToMerge: { [ORGANIZATION]: 1 } }).success,
+    ).toBe(false);
   });
 
   it('bounds the approvals as the policy does', () => {
     expect(MergeRulesSchema.safeParse({ approvalsToMerge: 11 }).success).toBe(false);
     expect(MergeRulesSchema.safeParse({ approvalsToMerge: -1 }).success).toBe(false);
-    expect(MergeRulesSchema.safeParse({ teamApprovalsToMerge: { 'not-an-id': 1 } }).success).toBe(
-      false,
-    );
   });
 });
 
@@ -41,7 +34,6 @@ describe('withMergeRules', () => {
     maxApprovalMode: 'auto' as const,
     requirePullRequestReview: true,
     approvalsToMerge: 1,
-    teamApprovalsToMerge: { [TEAM]: 2 },
   };
 
   it('replaces the merge fields and keeps every other field', () => {
@@ -63,6 +55,8 @@ describe('withMergeRules', () => {
 
 describe('organizationMergeRulesPath', () => {
   it('names the organization', () => {
-    expect(organizationMergeRulesPath(TEAM)).toBe(`/api/organizations/${TEAM}/merge-rules`);
+    expect(organizationMergeRulesPath(ORGANIZATION)).toBe(
+      `/api/organizations/${ORGANIZATION}/merge-rules`,
+    );
   });
 });

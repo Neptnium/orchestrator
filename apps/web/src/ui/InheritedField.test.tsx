@@ -9,7 +9,7 @@ afterEach(cleanup);
 const ORGANIZATION: InheritedSource = {
   label: 'Organization default',
   value: '2 vCPU',
-  link: { href: '/settings/organization/policies', label: 'Settings › Organization › Policies' },
+  link: { href: '/settings/organization/sandboxes', label: 'Settings › Sandboxes' },
 };
 
 /** A project field wired to state, like a settings row uses it. */
@@ -46,8 +46,8 @@ describe('InheritedField', () => {
     expect(line().id).toBe('cpu-inherited');
     expect(line().textContent).toContain('Organization default: 2 vCPU.');
     const link = document.querySelector<HTMLAnchorElement>('a');
-    expect(link?.getAttribute('href')).toBe('/settings/organization/policies');
-    expect(link?.textContent).toBe('Set in Settings › Organization › Policies');
+    expect(link?.getAttribute('href')).toBe('/settings/organization/sandboxes');
+    expect(link?.textContent).toBe('Set in Settings › Sandboxes');
     expect(document.body.textContent).not.toContain('Reset to inherited');
   });
 
@@ -108,7 +108,7 @@ describe('InheritedField', () => {
     };
     document.addEventListener('click', record);
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('/settings/organization/policies');
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('/settings/organization/sandboxes');
     link.dispatchEvent(
       new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, metaKey: true }),
     );

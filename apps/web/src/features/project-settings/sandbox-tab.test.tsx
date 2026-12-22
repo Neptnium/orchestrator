@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { GIB } from '@app/protocol';
+import { GIB, SANDBOX_SETTINGS_PAGE_PATH } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
@@ -125,8 +125,8 @@ describe('Sandbox tab inherited fields', () => {
     const link = settingsDialog()!.querySelector<HTMLAnchorElement>(
       'section[aria-label="Size"] a',
     )!;
-    expect(link.getAttribute('href')).toBe('/settings/organization/policies');
-    expect(link.textContent).toBe('Set in Settings › Organization › Policies');
+    expect(link.getAttribute('href')).toBe(SANDBOX_SETTINGS_PAGE_PATH);
+    expect(link.textContent).toBe('Set in Settings › Sandboxes');
   });
 
   it('says what a set field overrides, and resets one field or the whole size', async () => {
@@ -198,7 +198,7 @@ describe('Sandbox tab inherited fields', () => {
       settingsDialog()?.querySelector<HTMLAnchorElement>('section[aria-label="Size"] a'),
     );
     click(link);
-    await waitFor(() => app.router.state.location.pathname === '/settings/organization/policies');
+    await waitFor(() => app.router.state.location.pathname === SANDBOX_SETTINGS_PAGE_PATH);
     await waitFor(() => settingsDialog() === null);
   });
 

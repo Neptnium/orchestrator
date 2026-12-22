@@ -10,6 +10,7 @@ import {
   ORGANIZATIONS_API_PATH,
   ORGANIZATION_DATA_SETTINGS_PATH,
   SAML_PROVIDERS_PATH,
+  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   SSO_OPTIONS_PATH,
   SSO_PROVIDERS_PATH,
   organizationInvitationsPath,
@@ -82,11 +83,19 @@ describe('organization settings', () => {
       violations: [
         {
           scope: 'organization',
-          policy: 'requireRestrictedEgress',
-          field: 'egress.mode',
-          message: 'The organization policy requires restricted egress.',
+          policy: 'requireHardenedSandbox',
+          field: 'sandbox.hardened',
+          message: 'The organization policy requires hardened sandboxes.',
         },
       ],
+    };
+    // Set on Network and Source control: this page sends them back as they are.
+    const elsewhere = {
+      requireRestrictedEgress: true,
+      allowedExtraHosts: [],
+      allowedMcpServers: [],
+      requirePullRequestReview: true,
+      approvalsToMerge: 2,
     };
     const app = await renderApp({
       route: `${general}/policies`,
@@ -95,7 +104,7 @@ describe('organization settings', () => {
         if (pathname !== path) return undefined;
         if (method === 'PUT') saved = true;
         return json(200, {
-          policy: saved ? { requireRestrictedEgress: true, requireHardenedSandbox: true } : {},
+          policy: saved ? { ...elsewhere, requireHardenedSandbox: true } : elsewhere,
           instanceDefaults: {},
           affectedProjects: saved ? [blocked] : [],
         });
@@ -103,87 +112,143 @@ describe('organization settings', () => {
     });
     await waitFor(() => hasText('All project settings comply.'));
     expect(hasText('Limit agent execution modes')).toBe(false);
-    const checkbox = document.querySelector<HTMLInputElement>('input[name="restrictEgress"]');
-    if (checkbox === null) throw new Error('Missing restricted egress checkbox');
-    click(checkbox);
     const hardened = document.querySelector<HTMLInputElement>(
       'input[name="requireHardenedSandbox"]',
     );
     if (hardened === null) throw new Error('Missing hardened sandbox checkbox');
     click(hardened);
-    // On by default; off is stored as the empty list.
-    const projectHosts = document.querySelector<HTMLInputElement>('input[name="projectHosts"]');
-    if (projectHosts === null) throw new Error('Missing project hosts checkbox');
-    expect(projectHosts.checked).toBe(true);
-    click(projectHosts);
     click(button('Save policies'));
     await waitFor(() => hasText('Blocked project') && hasText('Policies saved.'));
     expect(app.requests).toContainEqual({
       method: 'PUT',
       path,
-      body: { requireRestrictedEgress: true, requireHardenedSandbox: true, allowedExtraHosts: [] },
+      body: { ...elsewhere, requireHardenedSandbox: true },
     });
   });
 
-  it('saves approvals to merge for the organization and per team', async () => {
+  it('leaves the sandbox size, network and merge settings to their pages, and links to them', async () => {
+    await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname }) =>
+        pathname === `/api/organizations/${team.id}/policies`
+          ? json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] })
+          : undefined,
+    });
+    await waitFor(() => hasText('All project settings comply.'));
+    for (const name of ['restrictEgress', 'projectHosts', 'restrictMcp', 'requireReview']) {
+      expect(document.querySelector(`input[name="${name}"]`), name).toBeNull();
+    }
+    expect(field('Approvals to merge')).toBeNull();
+    // The size tiers are on Sandboxes; the policy's disk and process caps stay.
+    expect(document.querySelector('input[name="default.cpus"]')).toBeNull();
+    expect(hasText('Automatic approval maximum')).toBe(false);
+    expect(field('Disk (GiB)')).not.toBeNull();
+    expect(field('Processes (PIDs)')).not.toBeNull();
+    const moved = document.querySelector('main section[aria-label="Moved settings"]');
+    expect(
+      Array.from(moved?.querySelectorAll('li') ?? [], (item) => item.textContent.trim()),
+    ).toEqual([
+      'Sandbox size: Sandboxes',
+      'Restricted egress, Hosts projects add, MCP servers: Network',
+      'Review before merging, Approvals to merge: Source control',
+    ]);
+    expect(named('main a', 'Network')?.getAttribute('href')).toBe('/settings/network');
+    expect(named('main a', 'Source control')?.getAttribute('href')).toBe(
+      SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+    );
+  });
+
+  it('saves the disk and process caps, and keeps the size tiers set on Sandboxes', async () => {
     const path = `/api/organizations/${team.id}/policies`;
-    const red = { id: '00000000-0000-4000-8000-0000000000a1', name: 'Red team' };
-    const gone = '00000000-0000-4000-8000-0000000000a2';
+    const tiers = { default: { cpus: 2 }, autoApproveMax: { cpus: 4 } };
     const app = await renderApp({
       route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('admin') },
-      respond: ({ method, pathname }) => {
-        if (pathname === `/api/organizations/${team.id}/teams`) {
-          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
-        }
-        if (pathname !== path) return undefined;
-        // The stored policy names a team deleted since.
-        return json(200, {
-          policy:
-            method === 'PUT' ? {} : { approvalsToMerge: 1, teamApprovalsToMerge: { [gone]: 3 } },
-          instanceDefaults: {},
-          affectedProjects: [],
-        });
-      },
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname }) =>
+        pathname === path
+          ? json(200, {
+              policy: { sandboxResources: { ...tiers, diskBytes: 8 * 1024 ** 3 } },
+              instanceDefaults: {},
+              affectedProjects: [],
+            })
+          : undefined,
     });
-    const organization = await waitFor(() => input('Approvals to merge'));
-    expect(organization.value).toBe('1');
-    const teamField = await waitFor(() => input('Approvals to merge for Red team'));
-    typeInto(organization, '2');
-    typeInto(teamField, '3');
+    const disk = await waitFor(() => input('Disk (GiB)'));
+    expect(disk.value).toBe('8');
+    typeInto(disk, '');
+    typeInto(input('Processes (PIDs)'), '512');
     click(button('Save policies'));
     await waitFor(() => hasText('Policies saved.'));
-    // The deleted team is dropped; the listed one is saved.
     expect(app.requests).toContainEqual({
       method: 'PUT',
       path,
-      body: { approvalsToMerge: 2, teamApprovalsToMerge: { [red.id]: 3 } },
+      body: { sandboxResources: { ...tiers, pidsLimit: 512 } },
     });
   });
 
-  it('keeps edits made before the team list arrives', async () => {
-    const red = { id: '00000000-0000-4000-8000-0000000000a3', name: 'Red team' };
-    let teamsArrive: () => void = () => undefined;
-    const teamsHeld = new Promise<void>((resolve) => {
-      teamsArrive = resolve;
-    });
-    await renderApp({
+  it('saves only its own fields on the policy as it is when saving, not as it was loaded', async () => {
+    // Review of #275: another administrator saves merge rules and a size
+    // tier while this page is open; its save must not put the old ones back.
+    const path = `/api/organizations/${team.id}/policies`;
+    let stored: Record<string, unknown> = {
+      approvalsToMerge: 1,
+      sandboxResources: { default: { cpus: 2 }, pidsLimit: 256 },
+    };
+    const app = await renderApp({
       route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('admin') },
-      respond: async ({ pathname }) => {
-        if (pathname === `/api/organizations/${team.id}/teams`) {
-          await teamsHeld;
-          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
-        }
-        if (pathname !== `/api/organizations/${team.id}/policies`) return undefined;
-        return json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] });
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname, method, body }) => {
+        if (pathname !== path) return undefined;
+        if (method === 'PUT') stored = body as Record<string, unknown>;
+        return json(200, { policy: stored, instanceDefaults: {}, affectedProjects: [] });
       },
     });
-    const organization = await waitFor(() => input('Approvals to merge'));
-    typeInto(organization, '4');
-    teamsArrive();
-    await waitFor(() => input('Approvals to merge for Red team'));
-    expect(input('Approvals to merge').value).toBe('4');
+    await waitFor(() => input('Processes (PIDs)'));
+    // Saved elsewhere since the page loaded.
+    stored = {
+      approvalsToMerge: 3,
+      sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 256 },
+    };
+    click(document.querySelector<HTMLInputElement>('input[name="requireHardenedSandbox"]')!);
+    typeInto(input('Processes (PIDs)'), '512');
+    click(button('Save policies'));
+    await waitFor(() => hasText('Policies saved.'));
+    const puts = app.requests.filter(({ method }) => method === 'PUT');
+    expect(puts).toEqual([
+      {
+        method: 'PUT',
+        path,
+        body: {
+          approvalsToMerge: 3,
+          sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 512 },
+          requireHardenedSandbox: true,
+        },
+      },
+    ]);
+    // Read again right before the write.
+    const reads = app.requests.filter(
+      ({ method, path: read }) => method === 'GET' && read === path,
+    );
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps a saved disk byte count when the policy is saved unchanged', async () => {
+    // From the removed PolicyResourceFields test: GiB text must give back the same bytes.
+    const path = `/api/organizations/${team.id}/policies`;
+    const sandboxResources = { diskBytes: 1000 * 1024 ** 2 + 7, pidsLimit: 256 };
+    const app = await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname }) =>
+        pathname === path
+          ? json(200, { policy: { sandboxResources }, instanceDefaults: {}, affectedProjects: [] })
+          : undefined,
+    });
+    await waitFor(() => input('Disk (GiB)'));
+    click(button('Save policies'));
+    await waitFor(() => hasText('Policies saved.'));
+    expect(app.requests).toContainEqual({ method: 'PUT', path, body: { sandboxResources } });
   });
 
   it('renames the deployment organization without a switcher or lifecycle controls', async () => {
@@ -192,7 +257,7 @@ describe('organization settings', () => {
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
     const name = await waitFor(() => input('Organization name'));
-    expect(named('[aria-label="Organization"] a', 'Overview')).not.toBeNull();
+    expect(named('[aria-label="Organization"] a', 'General')).not.toBeNull();
     expect(field('Current organization')).toBeNull();
     expect(named('button', 'Create organization')).toBeNull();
     expect(named('button', 'Delete organization')).toBeNull();
@@ -789,15 +854,14 @@ describe('settings permissions', () => {
       'Agent accounts',
       'Tokens',
       'Notifications',
-      'Members',
-      'Invitations',
+      'People',
       'Usage and budgets',
       'Audit log',
       'Source control',
     ]) {
       expect(named(links, label)).not.toBeNull();
     }
-    for (const label of ['Single sign-on', 'Model routing']) {
+    for (const label of ['Sign-in', 'Agents and models']) {
       expect(named(links, label)).toBeNull();
     }
   });

@@ -126,7 +126,7 @@ describe('MergeControl', () => {
       <MergeControl session={session} pullRequest={mergeablePullRequest} />,
     );
     await waitFor(() =>
-      container.textContent.includes('1 of 2 approvals · set by the team Platform') ? true : null,
+      container.textContent.includes('1 of 2 approvals · set by the project') ? true : null,
     );
     expect(container.textContent).toContain(
       'This merge needs 2 approvals of the latest commit; it has 1.',
@@ -193,7 +193,7 @@ describe('MergeControl', () => {
       <MergeControl session={session} pullRequest={mergeablePullRequest} />,
     );
     await waitFor(() =>
-      container.textContent.includes('2 approvals needed · set by the team Platform') ? true : null,
+      container.textContent.includes('2 approvals needed · set by the project') ? true : null,
     );
     expect(button('Squash and merge: PR #95').disabled).toBe(false);
   });

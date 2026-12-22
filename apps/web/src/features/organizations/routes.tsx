@@ -1,5 +1,5 @@
 import { BUDGETS_SETTINGS_PAGE_PATH, INVITATION_PAGE_PATH } from '@app/protocol';
-import { createRoute, redirect } from '@tanstack/react-router';
+import { createRoute } from '@tanstack/react-router';
 import { shellRoute } from '../../app/shell-route';
 import { rootRoute } from '../../routes/root';
 import { AcceptInvitationPage } from './AcceptInvitationPage';
@@ -34,18 +34,6 @@ export const policies = createRoute({
   getParentRoute: () => shellRoute,
   path: '/settings/organization/policies',
   component: () => <OrganizationSettings section="policies" />,
-});
-
-/**
- * The former instance policy defaults page. Its layer was folded into the
- * organization's policy, so the old address opens Policies.
- */
-export const policyDefaults = createRoute({
-  getParentRoute: () => shellRoute,
-  path: '/settings/policy-defaults',
-  beforeLoad: () => {
-    redirect({ to: '/settings/organization/policies', replace: true, throw: true });
-  },
 });
 
 /** The organization provisioning route. */

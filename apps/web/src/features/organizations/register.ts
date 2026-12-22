@@ -5,7 +5,6 @@ import {
   invite,
   members,
   policies,
-  policyDefaults,
   provisioning,
   secrets,
   usage,
@@ -22,7 +21,6 @@ declare module '../../app/registration' {
       | typeof members
       | typeof invitations
       | typeof policies
-      | typeof policyDefaults
       | typeof provisioning
       | typeof secrets
       | typeof usage
@@ -37,7 +35,6 @@ export default {
     { route: members, order: 71 },
     { route: invitations, order: 72 },
     { route: policies, order: 73 },
-    { route: policyDefaults, order: 74 },
     { route: provisioning, order: 75 },
     { route: secrets, order: 76 },
     { route: usage, order: 77 },
