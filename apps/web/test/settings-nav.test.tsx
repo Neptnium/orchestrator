@@ -89,6 +89,7 @@ const ORGANIZATION = [
   'Network',
   'Usage and budgets',
   'Sandboxes',
+  'Sandbox settings',
   'Memory',
   'Context',
   'Agent instructions',

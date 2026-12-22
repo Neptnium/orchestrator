@@ -12,9 +12,12 @@ import {
   type SandboxLocation,
   type SandboxStatus,
   TERMINAL_SESSION_STATUSES,
+  type SandboxProfile,
+  type SandboxSettingsUpdate,
+  type SandboxSettingsView,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { type AuditOrigin, userActor } from '../audit/audit-record.js';
+import { type AuditOrigin, insertAuditEvent, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -27,6 +30,12 @@ import { allowedProjectHosts, sandboxProfileFor } from '../organizations/policy-
 import { projectSettingsOf } from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SessionsService } from '../sessions/sessions.service.js';
+import {
+  readSandboxSettings,
+  requireIsolationPrerequisites,
+  sandboxSettingsView,
+  writeSandboxSettings,
+} from './sandbox-settings.js';
 import { SandboxesService } from './sandboxes.service.js';
 
 /** Statuses of each state filter; ended sandboxes are never listed. */
@@ -146,12 +155,13 @@ export class AdminSandboxesService {
     organizationId: string | null,
     query: AdminSandboxListQuery,
   ): Promise<AdminSandboxList> {
-    const [rows, reachable] = await Promise.all([
+    const [rows, reachable, { profile }] = await Promise.all([
       this.select(organizationId, null, query.changesFor ?? []),
       this.reachable(),
+      readSandboxSettings(this.db, this.config),
     ]);
     const layers = new Map<string, Promise<PolicyLayers>>();
-    const all = await Promise.all(rows.map((row) => this.toRow(row, layers, viewerId)));
+    const all = await Promise.all(rows.map((row) => this.toRow(row, layers, profile, viewerId)));
     const locations = new Map<string, SandboxLocation & { running: number }>();
     for (const row of all) {
       const entry = locations.get(row.location.id) ?? { ...row.location, running: 0 };
@@ -177,6 +187,43 @@ export class AdminSandboxesService {
       allOrganizations: organizationId === null,
       rows: query.state === 'running' ? running : query.state === 'paused' ? paused : located,
     };
+  }
+
+  /**
+   * Saves sandbox settings from Settings › Sandboxes and records one
+   * `settings.update` audit event naming the changed settings, in the same
+   * transaction (nothing is recorded when no value changed).
+   *
+   * @remarks
+   * The route authorizes the caller (an instance administrator). The values
+   * apply to the next read on every server: nothing is cached.
+   * @param user - The administrator saving.
+   * @param update - The settings to change.
+   * @param origin - Where the request came from, for the audit log.
+   * @returns The settings after the change.
+   * @throws HttpException 400 `sandbox_settings_invalid` or `sandbox_isolation_unsupported`
+   *   (see `writeSandboxSettings` and `requireIsolationPrerequisites`).
+   */
+  async saveSettings(
+    user: Pick<Me, 'id' | 'email'>,
+    update: SandboxSettingsUpdate,
+    origin: AuditOrigin,
+  ): Promise<SandboxSettingsView> {
+    await requireIsolationPrerequisites(update, this.provider);
+    return this.db.transaction().execute(async (tx) => {
+      const changed = await writeSandboxSettings(tx, this.config, user, update);
+      if (changed.length > 0) {
+        await insertAuditEvent(tx, {
+          action: 'settings.update',
+          actor: userActor(user),
+          target: { kind: 'instance', id: null },
+          outcome: 'success',
+          origin,
+          metadata: { settings: changed },
+        });
+      }
+      return sandboxSettingsView(tx, this.config, this.provider.name, true);
+    });
   }
 
   /**
@@ -398,6 +445,7 @@ export class AdminSandboxesService {
   private async toRow(
     row: Row,
     layersCache: Map<string, Promise<PolicyLayers>>,
+    installationProfile: SandboxProfile,
     viewerId: string | null = null,
   ): Promise<AdminSandboxRow> {
     // The policy scope provisioning used (`forSandbox`): the project's
@@ -479,7 +527,7 @@ export class AdminSandboxesService {
       egress: { mode: restricted ? 'restricted' : 'open', allowlistSize },
       isolation: {
         unit: row.provider === 'kubernetes' ? 'pod' : 'container',
-        profile: sandboxProfileFor(policy, this.config.sandbox.profile),
+        profile: sandboxProfileFor(policy, installationProfile),
       },
       dockerAccess: 'none',
       injectedSecrets: row.injected_secrets,

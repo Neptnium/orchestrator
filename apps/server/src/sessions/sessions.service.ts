@@ -14,6 +14,7 @@ import {
   type SandboxTokenRevocations,
 } from '../source-control/sandbox-token-revocations.js';
 import { listResourceRequests } from '../sandboxes/resource-requests.service.js';
+import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { listMergeRequests } from '../pull-requests/merge-requests.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
@@ -866,7 +867,12 @@ export class SessionsService {
   private async checkStartPolicy(tx: Tx, project: ProjectRow | null, agent: RoleAgent) {
     const settings = project === null ? null : projectSettingsOf(project);
     const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
-    const projectViolations = projectPolicyViolations(layers, settings, this.config);
+    const projectViolations = projectPolicyViolations(
+      layers,
+      settings,
+      this.config,
+      await readSandboxSettings(tx, this.config),
+    );
     requirePolicy(
       this.config.fakeAgentEnabled || settings === null
         ? projectViolations
@@ -1072,7 +1078,7 @@ export class SessionsService {
       tx,
       { organizationId: project.organization_id, projectId: project.id, userId: sandbox.owner_id },
       policies,
-      this.config.sandbox.maxActive,
+      (await readSandboxSettings(tx, this.config)).maxActive,
       'join',
     );
     if (!sandbox.has_shared_sessions) {
@@ -1116,7 +1122,7 @@ export class SessionsService {
       // A standalone chat counts in the organization it is started in.
       { organizationId: organizationId ?? scopeOrganizationId, projectId, userId: ownerId },
       policies,
-      this.config.sandbox.maxActive,
+      (await readSandboxSettings(tx, this.config)).maxActive,
       'create',
     );
     await tx

@@ -8,10 +8,12 @@ import {
   type OrganizationPolicy,
   type PolicyLayers,
   type PolicySettings,
+  type SandboxComputeLimits,
   type SandboxResourceBounds,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
+import { readSandboxSettings, type SandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { organizationActor, organizationError, requireAction } from './organization-access.js';
@@ -175,7 +177,7 @@ export class OrganizationPoliciesService {
         typeof policy !== 'function' ||
         JSON.stringify(next.sandboxResources) !== JSON.stringify(stored.sandboxResources)
       ) {
-        this.requireTiers(next, stored);
+        this.requireTiers(next, stored, (await readSandboxSettings(tx, this.config)).resourceMax);
       }
       let replacement: OrganizationPolicy = alias
         ? {
@@ -266,6 +268,7 @@ export class OrganizationPoliciesService {
       .execute(async (tx) => {
         const id = organizationId ?? (await this.installationOrganization(tx));
         const layers = id === null ? [] : await this.layers(tx, id);
+        const sandbox = await readSandboxSettings(tx, this.config);
         const projects =
           id === null
             ? []
@@ -281,6 +284,7 @@ export class OrganizationPoliciesService {
             layers,
             ProjectSettingsSchema.parse(settings),
             this.config,
+            sandbox,
           );
           return violations.length === 0 ? [] : [{ id: projectId, name, violations }];
         });
@@ -292,7 +296,7 @@ export class OrganizationPoliciesService {
         return {
           policy: organizationId === null ? withoutTeams : policy,
           instanceDefaults: {},
-          sandboxResourceBounds: this.bounds(),
+          sandboxResourceBounds: this.bounds(sandbox),
           affectedProjects,
         };
       });
@@ -302,14 +306,19 @@ export class OrganizationPoliciesService {
    * Refuses tier values above the installation ceiling.
    * @param policy - Policy being saved.
    * @param saved - Stored policy: an unchanged migrated approval maximum stays accepted.
+   * @param ceiling - The installation ceiling (Settings › Sandboxes).
    * @throws HttpException 400 naming each tier above the ceiling or approval maximum below the wake floor.
    */
-  private requireTiers(policy: OrganizationPolicy, saved: OrganizationPolicy): void {
+  private requireTiers(
+    policy: OrganizationPolicy,
+    saved: OrganizationPolicy,
+    ceiling: SandboxComputeLimits,
+  ): void {
     const refusals = [
       ...sandboxApprovalMaxRefusals(policy.sandboxResources, saved.sandboxResources).map(
         ({ message }) => message,
       ),
-      ...sandboxTierRefusals(policy.sandboxResources, this.config.sandbox.resourceMax),
+      ...sandboxTierRefusals(policy.sandboxResources, ceiling),
     ];
     if (refusals.length > 0) {
       throw apiError(400, refusals.join(' '), { code: 'sandbox_resource_tier_above_bound' });
@@ -317,13 +326,14 @@ export class OrganizationPoliciesService {
   }
 
   /**
-   * Reads the installation ceiling and the tiers a policy without values gets.
+   * Gives the installation ceiling and the tiers a policy without values gets.
+   * @param sandbox - The installation's sandbox settings.
    * @returns Values shown next to the tier fields.
    */
-  private bounds(): SandboxResourceBounds {
+  private bounds(sandbox: SandboxSettings): SandboxResourceBounds {
     return {
-      ceiling: this.config.sandbox.resourceMax,
-      inherited: resolveSandboxTiers([], undefined, this.config).tiers,
+      ceiling: sandbox.resourceMax,
+      inherited: resolveSandboxTiers([], undefined, sandbox).tiers,
     };
   }
 

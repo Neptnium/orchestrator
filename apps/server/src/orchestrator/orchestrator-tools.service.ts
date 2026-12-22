@@ -1,5 +1,6 @@
 import { accessDenial, type AuthorizationAction } from '@app/protocol';
 import { projectActor } from '../organizations/organization-access.js';
+import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { createHash } from 'node:crypto';
 import {
   HttpException,
@@ -203,11 +204,11 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     // Its connection is closing: the runner repeats the request, with the
     // same id, to the server that answers next.
     if (this.closed) return Promise.resolve(toolFailure('internal', 'The server is stopping.'));
-    const serving = this.serve(sandboxId, message).catch((error: unknown) => {
+    const serving = this.serve(sandboxId, message).catch(async (error: unknown) => {
       if (error instanceof Replayed) return error.result;
       if (error instanceof ToolRefusal) return toolFailure(error.code, error.message);
       if (error instanceof HttpException) {
-        const refusal = this.sessionRefusal(error, message.request.op);
+        const refusal = await this.sessionRefusal(error, message.request.op).catch(() => null);
         if (refusal !== null) return toolFailure(refusal.code, refusal.message);
       }
       this.logger.error('orchestrator request failed', {
@@ -222,7 +223,10 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     return serving;
   }
 
-  private sessionRefusal(error: HttpException, op: OrchestratorToolOp): ToolRefusal | null {
+  private async sessionRefusal(
+    error: HttpException,
+    op: OrchestratorToolOp,
+  ): Promise<ToolRefusal | null> {
     const response = error.getResponse();
     const code = typeof response === 'object' && 'code' in response ? response.code : undefined;
     if (code === 'budget_exhausted' || code === 'quota_exhausted') {
@@ -230,9 +234,10 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     }
     if (op !== 'create_worker') return null;
     if (code === 'sandbox_limit_reached') {
+      const { maxActive } = await readSandboxSettings(this.db, this.config);
       return new ToolRefusal(
         'limit_reached',
-        `The server already runs ${this.config.sandbox.maxActive.toString()} sandboxes, its limit; stop a worker first.`,
+        `The server already runs ${maxActive.toString()} sandboxes, its limit; stop a worker first.`,
       );
     }
     return new ToolRefusal('invalid_request', error.message);
