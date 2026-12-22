@@ -132,9 +132,13 @@ function RoutingForm({ initial }: { initial: ModelRoutingSettings }) {
   const [restrict, setRestrict] = useState(initial.allowedRegions !== null);
   const [allowed, setAllowed] = useState(initial.allowedRegions?.join(', ') ?? '');
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
-  // Shown for a provider that is not direct, or when a restriction is stored.
+  // Shown for a provider that is not direct, or while a restriction is saved
+  // or turned on in the draft (the admin must see what the save will send).
   const showResidency =
-    initial.allowedRegions !== null || !isDirect(anthropic.provider) || !isDirect(openai.provider);
+    restrict ||
+    initial.allowedRegions !== null ||
+    !isDirect(anthropic.provider) ||
+    !isDirect(openai.provider);
   const save = useMutation({
     mutationFn: (body: ModelRoutingSettings) =>
       apiJson('PUT', MODEL_ROUTING_SETTINGS_PATH, ModelRoutingSettingsSchema, body),

@@ -155,3 +155,22 @@ it('shows saved residency and mapping values of a direct provider, and saves the
     )?.body,
   ).toEqual(saved);
 });
+
+it('keeps a restriction turned on in the draft visible after going back to direct providers', async () => {
+  await renderApp({
+    route: page,
+    respond: (request) =>
+      request.pathname === MODEL_ROUTING_SETTINGS_PATH
+        ? json(200, { anthropic: null, openai: null, allowedRegions: null })
+        : undefined,
+  });
+  await waitFor(() => document.querySelector('fieldset select'));
+  chooseProvider(0, 'bedrock');
+  click(document.querySelector<HTMLInputElement>('fieldset input[type=checkbox]')!);
+  chooseProvider(0, 'default');
+  // The draft still restricts model requests: the admin must see it to turn it off.
+  expect(heading('Data residency')).toBe(true);
+  expect(document.querySelector<HTMLInputElement>('fieldset input[type=checkbox]')?.checked).toBe(
+    true,
+  );
+});
