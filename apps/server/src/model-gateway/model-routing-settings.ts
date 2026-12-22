@@ -6,7 +6,8 @@ import {
 } from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 import type { DbOrTx } from '../db/database.js';
-import { readInstallationSettings } from '../settings/installation-settings-store.js';
+import { readInstallationSettingFields } from '../auth/installation-setting-page.js';
+import { agentsArea } from '../settings/areas/agents.js';
 
 /** The instance row has no organization id. Other rows are organization overrides. */
 export interface ModelRoutingSettingsTable {
@@ -26,6 +27,10 @@ export interface ModelRouteSelection {
   upstream: ModelUpstream | null;
   /** Every enabled list must allow every possible processing region. */
   allowlists: readonly (readonly string[])[];
+}
+
+/** A route with the address its direct provider has (see {@link readModelAccessRouting}). */
+export interface ModelAccessSelection extends ModelRouteSelection {
   /**
    * Address of the direct provider of this API (Settings, Agents and models,
    * Providers): where a route without an explicit upstream goes.
@@ -42,25 +47,38 @@ export interface ModelAccessSettings {
 }
 
 /**
- * Reads the model access settings from the installation settings store.
+ * Reads the model access settings in effect: from the installation settings
+ * store, or from the environment while the area has not been imported (see
+ * `readInstallationSettingFields`).
  * @param db - Database or transaction for the read.
+ * @param config - Server configuration: what the environment gives.
  * @returns The gateway-only switch and the direct provider addresses.
  */
-export async function readModelAccess(db: DbOrTx): Promise<ModelAccessSettings> {
-  const { values } = await readInstallationSettings(db);
+export async function readModelAccess(db: DbOrTx, config: AppConfig): Promise<ModelAccessSettings> {
+  const fields = await readInstallationSettingFields(db, agentsArea.fromConfig(config));
   return {
-    gatewayOnly: values['agents.gatewayOnly'],
+    gatewayOnly: fields['agents.gatewayOnly'].value,
     baseUrls: {
-      anthropic: values['agents.anthropicBaseUrl'],
-      openai: values['agents.openaiBaseUrl'],
+      anthropic: fields['agents.anthropicBaseUrl'].value,
+      openai: fields['agents.openaiBaseUrl'].value,
     },
   };
 }
 
-/** The routing documents of a scope, read in one snapshot with the model access settings. */
+/** The routing documents of a scope: the instance's and the organization's override. */
 export interface ModelRouting {
   /** The instance document. */
   instance: ModelRoutingSettings;
+  /**
+   * Gives the effective route of one API.
+   * @param api - The gateway client API.
+   * @returns The route and its residency restrictions.
+   */
+  select(api: ModelGatewayApi): ModelRouteSelection;
+}
+
+/** {@link ModelRouting} with the model access settings in effect. */
+export interface ModelAccessRouting extends ModelRouting {
   /** Whether real agents must reach their model through the gateway. */
   gatewayOnly: boolean;
   /**
@@ -68,22 +86,19 @@ export interface ModelRouting {
    * @param api - The gateway client API.
    * @returns The route, its residency restrictions and the direct address.
    */
-  select(api: ModelGatewayApi): ModelRouteSelection;
+  select(api: ModelGatewayApi): ModelAccessSelection;
 }
 
 /**
- * Reads and validates the stored instance and organization documents, and
- * the model access settings (gateway-only switch, direct addresses).
- * @param db - Database or transaction for the read: pass the caller's
- *   transaction for one consistent view.
+ * Reads and validates the stored instance and organization documents in one snapshot.
+ * @param db - Database or transaction for the read.
  * @param organizationId - Server-resolved tenant id, or null for instance-only routing.
- * @returns The documents, the gateway-only switch and a selector for the effective routes.
+ * @returns The documents and a selector for their effective routes.
  */
 export async function readModelRouting(
   db: DbOrTx,
   organizationId: string | null,
 ): Promise<ModelRouting> {
-  const access = await readModelAccess(db);
   const rows = await db
     .selectFrom('model_routing_settings')
     .selectAll()
@@ -100,14 +115,37 @@ export async function readModelRouting(
     organization === undefined ? undefined : ModelRoutingSettingsSchema.parse(organization);
   return {
     instance: settings,
-    gatewayOnly: access.gatewayOnly,
     select: (api) => ({
       upstream: override?.[api] ?? settings[api],
       allowlists: [settings.allowedRegions, override?.allowedRegions].filter(
         (list) => list !== null && list !== undefined,
       ),
-      directBaseUrl: access.baseUrls[api],
     }),
+  };
+}
+
+/**
+ * Reads the routing documents of a scope with the model access settings in
+ * effect (gateway-only switch, direct addresses), for every check that
+ * decides how an agent reaches its model.
+ * @param db - Database or transaction for the reads: pass the caller's
+ *   transaction for one consistent view.
+ * @param config - Server configuration: what the environment gives while
+ *   the `agents` area has not been imported.
+ * @param organizationId - Server-resolved tenant id, or null for instance-only routing.
+ * @returns The documents, the gateway-only switch and a selector for the effective routes.
+ */
+export async function readModelAccessRouting(
+  db: DbOrTx,
+  config: AppConfig,
+  organizationId: string | null,
+): Promise<ModelAccessRouting> {
+  const access = await readModelAccess(db, config);
+  const routing = await readModelRouting(db, organizationId);
+  return {
+    instance: routing.instance,
+    gatewayOnly: access.gatewayOnly,
+    select: (api) => ({ ...routing.select(api), directBaseUrl: access.baseUrls[api] }),
   };
 }
 
@@ -137,10 +175,7 @@ export async function writeModelRouting(
  * @param selection - Effective route and its residency restrictions.
  * @returns Whether the selected upstream is eligible.
  */
-export function residencyAllows({
-  upstream,
-  allowlists,
-}: Pick<ModelRouteSelection, 'upstream' | 'allowlists'>): boolean {
+export function residencyAllows({ upstream, allowlists }: ModelRouteSelection): boolean {
   if (allowlists.length === 0) return true;
   if (upstream === null) return false;
   if (
@@ -167,7 +202,7 @@ export function residencyAllows({
 export function usesAgentApiKey({
   upstream,
   directBaseUrl,
-}: Pick<ModelRouteSelection, 'upstream' | 'directBaseUrl'>): boolean {
+}: Pick<ModelAccessSelection, 'upstream' | 'directBaseUrl'>): boolean {
   return (
     upstream === null ||
     ('baseUrl' in upstream &&

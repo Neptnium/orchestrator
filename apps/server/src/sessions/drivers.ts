@@ -25,7 +25,7 @@ import type { AppConfig } from '../config/config.js';
 import type { DbOrTx } from '../db/database.js';
 import {
   hasModelCredentials,
-  readModelRouting,
+  readModelAccessRouting,
   residencyAllows,
   usesAgentApiKey,
 } from '../model-gateway/model-routing-settings.js';
@@ -97,7 +97,7 @@ export async function driverAvailabilityFor(
   routingOrganizationId: string | null = scope?.organizationId ?? null,
   options: { requireConnection?: boolean } = {},
 ): Promise<DriverInfo[]> {
-  const routing = await readModelRouting(db, routingOrganizationId);
+  const routing = await readModelAccessRouting(db, config, routingOrganizationId);
   const accounts = await usableAgentAccounts(db, scope ?? (await accountScope(db, userId)));
   return driverAvailability(config).map((driver) => {
     const api = MODEL_GATEWAY_API_OF_DRIVER[driver.id];

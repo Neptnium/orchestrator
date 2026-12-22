@@ -24,6 +24,7 @@ export interface VerifiedSsoIdentity {
   displayName?: string;
   authoritative: boolean;
   allowedDomains: string[];
+  ttl: number;
   organizationId?: string;
   provision: (tx: Tx, user: { id: string; email: string }) => Promise<void>;
 }
@@ -130,5 +131,5 @@ export async function signInIdentity(tx: Tx, identity: VerifiedSsoIdentity) {
       .values({ provider_id: providerId, subject, user_id: user.id, email })
       .execute();
   }
-  return { user, how, session: await openLoginSession(tx, user.id) };
+  return { user, how, session: await openLoginSession(tx, user.id, identity.ttl) };
 }

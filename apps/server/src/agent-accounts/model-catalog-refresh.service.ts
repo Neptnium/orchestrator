@@ -418,7 +418,7 @@ export class ModelCatalogRefreshService {
           ? await fetchGeminiModels(key, signal)
           : await fetchVendorModels(
               provider,
-              (await readModelAccess(this.db)).baseUrls[provider],
+              (await readModelAccess(this.db, this.config)).baseUrls[provider],
               key,
               providerModels,
               signal,

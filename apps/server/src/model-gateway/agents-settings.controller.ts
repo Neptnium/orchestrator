@@ -19,13 +19,14 @@ import { AuditService } from '../audit/audit.service.js';
 import { CurrentUser } from '../auth/auth.guard.js';
 import {
   type InstallationSettingChange,
-  installationSettingField,
+  readInstallationSettingFields,
   saveInstallationSettings,
   settingsUpdateAudit,
 } from '../auth/installation-setting-page.js';
 import { parseInput } from '../common/validation.js';
 import { DATABASE, type Db } from '../db/database.js';
-import { readInstallationSettings } from '../settings/installation-settings-store.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { agentsArea } from '../settings/areas/agents.js';
 
 function requireAdmin(user: Me): void {
   if (user.admin !== true) {
@@ -46,6 +47,7 @@ export class AgentsSettingsController {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   /**
@@ -95,11 +97,11 @@ export class AgentsSettingsController {
   }
 
   private async read(): Promise<AgentsSettings> {
-    const snapshot = await readInstallationSettings(this.db);
+    const fields = await readInstallationSettingFields(this.db, agentsArea.fromConfig(this.config));
     return {
-      gatewayOnly: installationSettingField(snapshot, 'agents.gatewayOnly'),
-      anthropicBaseUrl: installationSettingField(snapshot, 'agents.anthropicBaseUrl'),
-      openaiBaseUrl: installationSettingField(snapshot, 'agents.openaiBaseUrl'),
+      gatewayOnly: fields['agents.gatewayOnly'],
+      anthropicBaseUrl: fields['agents.anthropicBaseUrl'],
+      openaiBaseUrl: fields['agents.openaiBaseUrl'],
     };
   }
 }

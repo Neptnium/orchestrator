@@ -1,35 +1,66 @@
 import {
   type InstallationSettingField,
   type InstallationSettingKey,
+  type InstallationSettings,
   type InstallationSettingValue,
   installationSettingDefinition,
   type Me,
 } from '@app/protocol';
 import { type AuditEntry, type AuditOrigin, userActor } from '../audit/audit-record.js';
-import type { Tx } from '../db/database.js';
+import type { DbOrTx, Tx } from '../db/database.js';
 import {
-  type InstallationSettingsSnapshot,
+  readImportedAreas,
+  readInstallationSettings,
   resetInstallationSetting,
+  sameSettingValue,
   writeInstallationSetting,
 } from '../settings/installation-settings-store.js';
 
 /**
- * Gives one installation setting as a settings page shows it.
- * @param snapshot - One read of the installation settings.
- * @param key - The setting.
- * @returns Its value in effect, its default, and where the value comes from:
- *   `default` when no row holds it or its row was refused by its schema.
+ * Reads installation settings as they are in effect, with where each value
+ * comes from, for the readers of an area that moved to the store and for
+ * its settings page.
+ *
+ * @remarks
+ * A value saved in the app or imported (a row with the source `user` or
+ * `imported`) decides. Without one, the store decides once the setting's
+ * area is marked as imported: its default applies, so a reset in the app
+ * stays effective. Before that mark, the environment still decides: the
+ * first import may have failed (it never stops the server), and the server
+ * must then keep running as it did before the area moved.
+ * @param db - Database or transaction for the reads.
+ * @param environment - What the server's environment gives each setting
+ *   (the area's `fromConfig`).
+ * @returns Each setting with its value, its default and its source.
  */
-export function installationSettingField<Key extends InstallationSettingKey>(
-  snapshot: InstallationSettingsSnapshot,
-  key: Key,
-): InstallationSettingField<InstallationSettingValue<Key>> {
-  const row = snapshot.stored.get(key);
-  return {
-    value: snapshot.values[key],
-    defaultValue: installationSettingDefinition(key).defaultValue as InstallationSettingValue<Key>,
-    source: row === undefined || snapshot.invalid.includes(key) ? 'default' : row.source,
-  };
+export async function readInstallationSettingFields<Key extends InstallationSettingKey>(
+  db: DbOrTx,
+  environment: Pick<InstallationSettings, Key>,
+): Promise<{ [K in Key]: InstallationSettingField<InstallationSettings[K]> }> {
+  const snapshot = await readInstallationSettings(db);
+  const imported = await readImportedAreas(db);
+  const fields: Partial<Record<Key, InstallationSettingField<unknown>>> = {};
+  for (const key of Object.keys(environment) as Key[]) {
+    const { area, defaultValue } = installationSettingDefinition(key);
+    const row = snapshot.stored.get(key);
+    const stored = row !== undefined && !snapshot.invalid.includes(key) ? row : undefined;
+    const decided = stored?.source === 'user' || stored?.source === 'imported';
+    if (decided || imported.has(area)) {
+      fields[key] = {
+        value: snapshot.values[key],
+        defaultValue,
+        source: stored?.source ?? 'default',
+      };
+    } else {
+      const value = environment[key];
+      fields[key] = {
+        value,
+        defaultValue,
+        source: sameSettingValue(value, defaultValue) ? 'default' : 'environment',
+      };
+    }
+  }
+  return fields as { [K in Key]: InstallationSettingField<InstallationSettings[K]> };
 }
 
 /** One change a settings page saves: a new value, or `null` for the default. */

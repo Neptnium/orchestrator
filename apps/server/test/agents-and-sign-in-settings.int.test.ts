@@ -8,8 +8,9 @@ import {
   SIGN_IN_SETTINGS_PATH,
   type SignInSettings,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readModelRouting } from '../src/model-gateway/model-routing-settings.js';
+import { readModelAccessRouting } from '../src/model-gateway/model-routing-settings.js';
 import { type Db, createDatabase } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -120,7 +121,7 @@ describe('an installation that set the variables', () => {
   it('runs with them: logins last 12 hours and routes see the gateway settings', async () => {
     expect(await lastLoginHours()).toBeGreaterThan(11.9);
     expect(await lastLoginHours()).toBeLessThanOrEqual(12);
-    const routing = await readModelRouting(db, null);
+    const routing = await readModelAccessRouting(db, testConfig(database.url, OPERATOR), null);
     expect(routing.gatewayOnly).toBe(true);
     expect(routing.select('anthropic').directBaseUrl).toBe('https://gateway.example.com/anthropic');
     expect(routing.select('openai').directBaseUrl).toBe('https://gateway.example.com/openai');
@@ -163,7 +164,7 @@ describe('an admin in the app', () => {
       defaultValue: 'https://api.anthropic.com',
       source: 'default',
     });
-    const routing = await readModelRouting(db, null);
+    const routing = await readModelAccessRouting(db, testConfig(database.url, OPERATOR), null);
     expect(routing.gatewayOnly).toBe(false);
     // Applied without a restart.
     expect(await geminiReason()).not.toBe(GATEWAY_ONLY_REASON);
@@ -218,4 +219,59 @@ describe('a member who is not an admin', () => {
       expect((await member.request('PATCH', path, { gatewayOnly: true })).status).toBe(403);
     }
   });
+});
+
+describe('a first start whose import fails', () => {
+  // The import waits at most 5 s for the settings lock, then the server
+  // starts without it: nothing was copied and no area is marked. The
+  // variables must still decide, as before the move.
+  it('keeps the environment values until the areas are imported', async () => {
+    const isolated = await createTestDatabase();
+    const other = createDatabase(isolated.url);
+    let started: RunningServer | undefined;
+    try {
+      await other.connection().execute(async (connection) => {
+        await sql`select pg_advisory_lock(hashtextextended('installation_settings', 0))`.execute(
+          connection,
+        );
+        try {
+          started = await startTestServer(
+            testConfig(isolated.url, OPERATOR),
+            new StubSandboxProvider(),
+          );
+        } finally {
+          await sql`select pg_advisory_unlock(hashtextextended('installation_settings', 0))`.execute(
+            connection,
+          );
+        }
+      });
+      const imports = await other.selectFrom('installation_settings_imports').selectAll().execute();
+      expect(imports).toEqual([]);
+      const client = new ApiClient(started!.url);
+      expect((await client.login()).status).toBe(200);
+      const login = await other
+        .selectFrom('auth_sessions')
+        .select('expires_at')
+        .orderBy('created_at', 'desc')
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      expect((login.expires_at.getTime() - Date.now()) / HOUR_MS).toBeLessThanOrEqual(12);
+      const drivers = await client.json<DriverInfo[]>('GET', '/api/drivers');
+      expect(drivers.find(({ id }) => id === 'gemini-cli')?.reason).toBe(GATEWAY_ONLY_REASON);
+      const agents = await client.json<AgentsSettings>('GET', AGENTS_SETTINGS_PATH);
+      expect(agents.gatewayOnly).toEqual({
+        value: true,
+        defaultValue: false,
+        source: 'environment',
+      });
+      expect(agents.anthropicBaseUrl.value).toBe('https://gateway.example.com/anthropic');
+      expect(
+        (await client.json<SignInSettings>('GET', SIGN_IN_SETTINGS_PATH)).sessionHours,
+      ).toEqual({ value: 12, defaultValue: 720, source: 'environment' });
+    } finally {
+      await started?.close();
+      await other.destroy();
+      await isolated.drop();
+    }
+  }, 30_000);
 });

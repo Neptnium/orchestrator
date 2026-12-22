@@ -3,7 +3,7 @@ import { projectReferenceMembership } from '../organizations/resource-membership
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import {
   hasModelCredentials,
-  readModelRouting,
+  readModelAccessRouting,
   residencyAllows,
   usesAgentApiKey,
 } from '../model-gateway/model-routing-settings.js';
@@ -175,7 +175,7 @@ export class AgentCredentialsService {
         driver: driver.data,
         sandbox: { id: sandbox.id, generation: runner.generation },
       };
-      const routing = await readModelRouting(this.db, session.organization_id);
+      const routing = await readModelAccessRouting(this.db, this.config, session.organization_id);
       const byModel = usesModelProvider(driver.data);
       let api: ModelGatewayApi | null = byModel
         ? session.model_gateway_api

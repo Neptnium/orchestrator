@@ -5516,8 +5516,11 @@ or fragment, stored without its trailing slashes. `GET` and
 a change applies to the next login. Both require an admin; each change
 records one `settings.update` audit event naming the settings, never their
 values. Readers take the values from Postgres at each use: the gateway-only
-switch and the direct addresses come with `readModelRouting`, the login
-lifetime with each login.
+switch and the direct addresses come with `readModelAccessRouting`, the login
+lifetime with each login (`openLoginSession`). A value saved in the app or
+imported decides; without one, the default applies once the area is marked
+as imported, and the environment's value until then (a first import that
+failed leaves the server running as before the move).
 
 **What is relayed.** Direct providers receive the body unchanged unless a
 model is mapped, and the headers as an open list

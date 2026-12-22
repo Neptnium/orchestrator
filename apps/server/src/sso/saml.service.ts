@@ -225,6 +225,7 @@ export class SamlService {
           organizationId,
           authoritative: true,
           allowedDomains: provider.allowed_domains,
+          ttl: this.config.sessionTtlHours,
           provision: async (db, user) => {
             if (organizationId === undefined)
               return this.provisioning.userCreated(db, user, provider);

@@ -46,8 +46,8 @@ import {
   ModelGatewayTokensService,
 } from './model-gateway-tokens.service.js';
 import {
-  type ModelRouteSelection,
-  readModelRouting,
+  type ModelAccessSelection,
+  readModelAccessRouting,
   residencyAllows,
   usesAgentApiKey,
 } from './model-routing-settings.js';
@@ -316,10 +316,12 @@ export class ModelGatewayService implements OnModuleDestroy {
       refuse(req, res, shape, 'payload_too_large');
       return;
     }
-    let selection: ModelRouteSelection;
+    let selection: ModelAccessSelection;
     let apiKey: AgentApiKey | null;
     try {
-      selection = (await readModelRouting(this.db, access.organizationId)).select(route.api);
+      selection = (
+        await readModelAccessRouting(this.db, this.config, access.organizationId)
+      ).select(route.api);
       if (!residencyAllows(selection)) {
         refuse(req, res, route.api, 'residency_denied');
         return;
@@ -363,7 +365,7 @@ export class ModelGatewayService implements OnModuleDestroy {
   }
 
   private async providerKey(
-    selection: ModelRouteSelection,
+    selection: ModelAccessSelection,
     access: ModelGatewayAccess,
   ): Promise<AgentApiKey | null> {
     const { upstream } = selection;
@@ -401,7 +403,7 @@ export class ModelGatewayService implements OnModuleDestroy {
     route: ModelGatewayRoute,
     search: string,
     access: ModelGatewayAccess,
-    selection: ModelRouteSelection,
+    selection: ModelAccessSelection,
     apiKey: AgentApiKey | null,
     startedAt: Date,
   ): Promise<void> {
@@ -589,7 +591,7 @@ export class ModelGatewayService implements OnModuleDestroy {
     req: IncomingMessage,
     route: ModelGatewayRoute,
     search: string,
-    selection: ModelRouteSelection,
+    selection: ModelAccessSelection,
     credential: string | undefined,
     body: Buffer,
     signal: AbortSignal,

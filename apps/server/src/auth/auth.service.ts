@@ -17,7 +17,7 @@ import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../confi
 import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
-import { readInstallationSettings } from '../settings/installation-settings-store.js';
+import { readInstallationSettingFields } from './installation-setting-page.js';
 import { createFirstAccount, lockUsers, readMe } from '../organizations/organization-store.js';
 import { pruneExpiredAuthAttemptsWhenDue } from './login-attempts.js';
 import { hashPassword, verifyPassword } from './password.js';
@@ -117,14 +117,23 @@ export async function insertLoginSession(
  * @remarks
  * The lifetime is read at each login, in the caller's transaction: a change
  * applies to the next login, and sessions already open keep their expiry.
+ * Until the `signIn` area is imported, the environment's lifetime applies.
  * @param db - Connection or transaction (the caller's checks and this insert
  *   then commit together).
  * @param userId - The account.
+ * @param environmentHours - The lifetime the environment gives
+ *   (`ORCH_SESSION_TTL_HOURS`, `config.sessionTtlHours`).
  * @returns The token and its expiry.
  */
-export async function openLoginSession(db: DbOrTx, userId: string): Promise<OpenedLoginSession> {
-  const { values } = await readInstallationSettings(db);
-  return insertLoginSession(db, userId, values['signIn.sessionHours']);
+export async function openLoginSession(
+  db: DbOrTx,
+  userId: string,
+  environmentHours: number,
+): Promise<OpenedLoginSession> {
+  const fields = await readInstallationSettingFields(db, {
+    'signIn.sessionHours': environmentHours,
+  });
+  return insertLoginSession(db, userId, fields['signIn.sessionHours'].value);
 }
 
 /**
@@ -363,7 +372,7 @@ export class AuthService {
    * @throws Error if the admitted account disappeared.
    */
   async openSession(tx: Tx, userId: string): Promise<LoginResult> {
-    const session = await openLoginSession(tx, userId);
+    const session = await openLoginSession(tx, userId, this.config.sessionTtlHours);
     const user = await readMe(tx, { userId });
     if (user === null) throw new Error('Login account disappeared');
     return { user, ...session };

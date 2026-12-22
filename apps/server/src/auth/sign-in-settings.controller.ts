@@ -18,10 +18,11 @@ import type { Request } from 'express';
 import { AuditService } from '../audit/audit.service.js';
 import { parseInput } from '../common/validation.js';
 import { DATABASE, type Db } from '../db/database.js';
-import { readInstallationSettings } from '../settings/installation-settings-store.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { signInArea } from '../settings/areas/sign-in.js';
 import { CurrentUser } from './auth.guard.js';
 import {
-  installationSettingField,
+  readInstallationSettingFields,
   saveInstallationSettings,
   settingsUpdateAudit,
 } from './installation-setting-page.js';
@@ -43,6 +44,7 @@ export class SignInSettingsController {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   /**
@@ -87,7 +89,7 @@ export class SignInSettingsController {
   }
 
   private async read(): Promise<SignInSettings> {
-    const snapshot = await readInstallationSettings(this.db);
-    return { sessionHours: installationSettingField(snapshot, 'signIn.sessionHours') };
+    const fields = await readInstallationSettingFields(this.db, signInArea.fromConfig(this.config));
+    return { sessionHours: fields['signIn.sessionHours'] };
   }
 }
