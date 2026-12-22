@@ -971,6 +971,16 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
     case 'turn.completed':
       applyTurnCompleted(state, event);
       return;
+    case 'action.refused':
+      // The refused call is the failed tool row just above; this marks why.
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'refused',
+        text: 'Action refused in Auto',
+        detail: event.payload.reason ?? 'Claude Code judged it dangerous',
+      });
+      return;
     case 'agent.error': {
       const { turnId, message, code, fatal } = event.payload;
       const item: ErrorItem = { ...base, kind: 'error', turnId, message, code, fatal };

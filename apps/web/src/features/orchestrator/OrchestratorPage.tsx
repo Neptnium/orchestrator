@@ -1,4 +1,4 @@
-import { APP_DISPLAY_NAME, SESSION_ROLE_LABELS, projectRoleAgent } from '@app/protocol';
+import { APP_DISPLAY_NAME, SESSION_ROLE_LABELS, offeredRoleAgent } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -131,7 +131,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   const agent =
     project.data === undefined
       ? undefined
-      : projectRoleAgent(project.data.settings, 'orchestrator');
+      : offeredRoleAgent(project.data.settings, 'orchestrator');
 
   const open = useMutation({
     mutationFn: () => openOrchestrator(projectId),

@@ -106,10 +106,20 @@ export const ApprovalModeSchema = z.enum(APPROVAL_MODES);
 export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
 
 /**
- * Approval mode of a session that never chose one (sessions created before
- * approval modes existed, and requests that omit it): the most cautious one.
+ * Approval mode of a session that never recorded one: sessions created
+ * before approval modes existed, whose events and rows carry none, and the
+ * stored project role an older version filled in. The most cautious mode,
+ * for ever: nothing already stored or running becomes more permissive.
  */
-export const DEFAULT_APPROVAL_MODE: ApprovalMode = 'approve_for_me';
+export const LEGACY_APPROVAL_MODE: ApprovalMode = 'approve_for_me';
+
+/**
+ * Approval mode a NEW session gets when neither it nor its project's role
+ * chose one, clamped by the workspace's maximum approval mode
+ * ({@link clampApprovalMode}). In `auto`, Claude Code's own auto mode
+ * decides where it is available, else {@link decideApproval}.
+ */
+export const NEW_SESSION_APPROVAL_MODE: ApprovalMode = 'auto';
 
 /**
  * Ranks an approval mode by how much it lets through without asking.
@@ -126,14 +136,70 @@ export function approvalModeRank(mode: ApprovalMode): number {
   return APPROVAL_MODES.indexOf(mode);
 }
 
+/**
+ * Lowers an approval mode to a maximum.
+ *
+ * @param mode - The mode wanted.
+ * @param max - The most permissive mode allowed, or undefined for no maximum.
+ * @returns `mode`, or `max` when `mode` allows more.
+ */
+export function clampApprovalMode(mode: ApprovalMode, max: ApprovalMode | undefined): ApprovalMode {
+  return max !== undefined && approvalModeRank(mode) > approvalModeRank(max) ? max : mode;
+}
+
 /** Label and one-line description of each approval mode, as the composer menu shows them. */
 export const APPROVAL_MODE_INFO: Readonly<
   Record<ApprovalMode, { label: string; description: string }>
 > = {
-  approve_for_me: { label: 'Approve for me', description: 'Asks before risky tools' },
-  auto: { label: 'Auto', description: 'Runs safe tools, asks for the rest' },
-  auto_approve: { label: 'Auto-approve', description: 'Never asks' },
+  approve_for_me: {
+    label: 'Ask me',
+    description: 'Asks before anything that changes a file, runs a command or uses the network',
+  },
+  // The fixed rule (`decideApproval`); see `approvalModeDescription` for an
+  // agent that judges by itself.
+  auto: { label: 'Auto', description: 'Edits run; commands, deletions and network ask you' },
+  auto_approve: { label: 'Never ask', description: 'Runs everything without asking' },
 };
+
+/**
+ * Drivers whose agent judges by itself which actions are safe in the `auto`
+ * approval mode (Claude Code's auto mode), where it is available. For the
+ * others, and where it is not, {@link decideApproval} decides.
+ */
+export const AGENT_DECIDES_IN_AUTO: ReadonlySet<AgentDriverId> = new Set(['claude-code']);
+
+/**
+ * Description of `auto` where Claude Code's own auto mode decides: its three
+ * outcomes, and the cost of its checks on an API key.
+ */
+export const AGENT_AUTO_DESCRIPTION =
+  'Claude Code judges each action: safe ones run, unclear ones ask you, dangerous ones are refused and you are told. With an API key, these checks are billed as usage.';
+
+/**
+ * The one-line description of an approval mode for an agent: in `auto`,
+ * whether the agent's own judgement or the fixed rule decides.
+ *
+ * @param mode - The approval mode.
+ * @param driver - The session's or role's agent, when known.
+ * @param ruleDecides - True when the session reported that the agent's own
+ *   judgement is not available (its `approval_mode_fallback` notice).
+ * @returns The description.
+ */
+export function approvalModeDescription(
+  mode: ApprovalMode,
+  driver?: AgentDriverId,
+  ruleDecides = false,
+): string {
+  if (
+    mode === 'auto' &&
+    !ruleDecides &&
+    driver !== undefined &&
+    AGENT_DECIDES_IN_AUTO.has(driver)
+  ) {
+    return AGENT_AUTO_DESCRIPTION;
+  }
+  return APPROVAL_MODE_INFO[mode].description;
+}
 
 /** Display metadata shared by a runner driver and its UI. */
 export interface AgentDriverDefinition {

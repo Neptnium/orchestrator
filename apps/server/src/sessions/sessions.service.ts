@@ -19,10 +19,11 @@ import { listMergeRequests } from '../pull-requests/merge-requests.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
   agentPolicyViolations,
+  maxApprovalModeOf,
   projectPolicyViolations,
   requirePolicy,
 } from '../organizations/policy-checks.js';
-import { MAX_SESSION_LIST_ROWS, type Me } from '@app/protocol';
+import { APPROVAL_MODE_INFO, MAX_SESSION_LIST_ROWS, type Me } from '@app/protocol';
 import { SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import {
@@ -79,6 +80,7 @@ import {
   isTerminalSessionStatus,
   MODEL_GATEWAY_API_OF_DRIVER,
   NO_AVAILABLE_ROLE_AGENT,
+  newSessionApprovalMode,
   projectRoleAgent,
   resolveSessionAgent,
   SESSION_ROLES,
@@ -277,7 +279,9 @@ function requireAvailableAgent(
   const driverId = agent.driver;
   const driver = requireAvailableDriver(drivers, driverId);
   if (driverId === 'aider' && agent.approvalMode !== 'auto_approve') {
-    throw new ConflictException('Aider requires Auto-approve mode');
+    throw new ConflictException(
+      `Aider requires the ${APPROVAL_MODE_INFO.auto_approve.label} approval mode`,
+    );
   }
   if (!usesModelProvider(driverId)) return null;
   const provider =
@@ -449,12 +453,14 @@ export class SessionsService {
     }
     const repoUrl = project?.repo_url ?? request.repoUrl;
     const repositories = project === null ? [] : await projectRepositories(tx, project.id);
-    const resolved = await this.resolveProjectAgentChoice(
+    const resolved = await this.withNewSessionApprovalMode(
       tx,
       project,
-      actor.id,
       request.role,
-      choice,
+      await this.resolveProjectAgentChoice(tx, project, actor.id, request.role, choice),
+      // A continuation's source, else the parent (an orchestrator's worker, a
+      // review of a worker): never more than that session's mode.
+      continuation?.sourceId ?? request.parentSessionId ?? undefined,
     );
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, resolved);
@@ -713,7 +719,18 @@ export class SessionsService {
           effort: current.effort,
           approvalMode: current.approval_mode,
         }
-      : await this.resolveProjectAgentChoice(tx, project, current.owner_id, 'orchestrator', choice);
+      : await this.withNewSessionApprovalMode(
+          tx,
+          project,
+          'orchestrator',
+          await this.resolveProjectAgentChoice(
+            tx,
+            project,
+            current.owner_id,
+            'orchestrator',
+            choice,
+          ),
+        );
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, 'orchestrator', resolved);
     if (!restart) this.requireNewSessionDriver(agent.driver);
@@ -782,6 +799,45 @@ export class SessionsService {
       conversationContext: restart ? await readRestartContext(tx, current.id) : undefined,
     });
     return sandboxId;
+  }
+
+  /**
+   * Writes the approval mode of a new session that chose none
+   * (`newSessionApprovalMode`): Auto for a role its project never set, or
+   * for a session without project, lowered to the workspace's maximum; the
+   * role's stored mode otherwise. A continuation, or a session with a
+   * parent, gets no more than that session's mode.
+   *
+   * @param tx - The creating transaction.
+   * @param project - The session's project, or null.
+   * @param role - The session's role.
+   * @param choice - What the session chose, its driver resolved.
+   * @param sourceId - The session a continuation comes from, or the parent.
+   * @returns The choice, with the approval mode when the server sets it.
+   */
+  private async withNewSessionApprovalMode(
+    tx: Tx,
+    project: ProjectRow | null,
+    role: SessionRole,
+    choice: SessionAgentChoice,
+    sourceId?: string,
+  ): Promise<SessionAgentChoice> {
+    if (choice.approvalMode !== undefined) return choice;
+    const settings = project === null ? null : projectSettingsOf(project);
+    const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
+    const source =
+      sourceId === undefined
+        ? undefined
+        : await tx
+            .selectFrom('sessions')
+            .select('approval_mode')
+            .where('id', '=', sourceId)
+            .executeTakeFirst();
+    const approvalMode = newSessionApprovalMode(choice, projectRoleAgent(settings, role), {
+      policyMax: maxApprovalModeOf(layers),
+      sourceMode: source?.approval_mode,
+    });
+    return approvalMode === undefined ? choice : { ...choice, approvalMode };
   }
 
   private async resolveProjectAgentChoice(
@@ -1727,7 +1783,9 @@ export class SessionsService {
       settings.approvalMode !== undefined &&
       settings.approvalMode !== 'auto_approve'
     ) {
-      throw new ConflictException('Aider requires Auto-approve mode');
+      throw new ConflictException(
+        `Aider requires the ${APPROVAL_MODE_INFO.auto_approve.label} approval mode`,
+      );
     }
     if (
       session.model_gateway_api !== null &&

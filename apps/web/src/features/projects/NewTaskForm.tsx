@@ -1,5 +1,6 @@
 import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
+  APPROVAL_MODE_INFO,
   modelProvider,
   CreateSessionRequestSchema,
   MAX_PROMPT_LENGTH,
@@ -321,7 +322,9 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           disabled={mutation.isPending}
         />
         {selection.driver === 'aider' && (
-          <span className="text-secondary text-ink-3">Aider runs headless with Auto-approve.</span>
+          <span className="text-secondary text-ink-3">
+            Aider runs headless: {APPROVAL_MODE_INFO.auto_approve.label}.
+          </span>
         )}
       </div>
       <AccountPicker

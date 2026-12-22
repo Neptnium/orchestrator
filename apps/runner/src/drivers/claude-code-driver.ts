@@ -34,14 +34,18 @@ import {
   type AgentModel,
   type AgentModelOptions,
   type AgentOptions,
+  type ApprovalMode,
   type AutoCompactWindow,
   type EventPayload,
+  cutToLength,
+  MAX_ACTION_REFUSAL_REASON_LENGTH,
 } from '@app/protocol';
 import { CHILD_TLS_ENV_NAMES } from '../connection/runner-tls.js';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
   type AgentDriver,
   type AgentSession,
+  type ApprovalDecider,
   type AgentModelCatalog,
   type AgentSettings,
   type DriverSessionContext,
@@ -75,16 +79,33 @@ export const CLAUDE_CONTAINER_ENV: Readonly<Record<string, string>> = {
  *
  * @remarks
  * Without a configured mode the adapter starts in `auto`, where a classifier
- * approves actions without asking. An orchestrator exists so the user
- * approves work, so the driver selects `default` ("Manual": every tool that
- * changes something asks for permission).
+ * approves actions without asking. The driver opens every session in
+ * `default` ("Manual": every tool that changes something asks for
+ * permission), and leaves it only for {@link CLAUDE_AUTO_MODE} in a turn
+ * whose approval mode is `auto` (see `applyApprovalMode`).
  */
 export const CLAUDE_PERMISSION_MODE = 'default';
 
 /**
+ * Claude Code's auto mode: a classifier approves or denies each action and
+ * asks the client when it cannot decide (SDK 0.3.341, `PermissionMode`).
+ * Used behind the session's `auto` approval mode where the catalog offers
+ * it and the model supports it.
+ */
+export const CLAUDE_AUTO_MODE = 'auto';
+
+/**
+ * The mode adapter 0.117.0 puts a session in when auto is asked for, or the
+ * model changes in auto, on a model without auto mode: edits with no check.
+ * Never left active: the driver goes back to Manual.
+ */
+const AUTO_MODE_FALLBACK = 'acceptEdits';
+
+/**
  * Modes a running session may be in: Manual, and plan (read-only, stricter
  * than Manual; Claude Code enters it after the user approves EnterPlanMode
- * and leaves it through an ExitPlanMode request). Any other mode would let
+ * and leaves it through an ExitPlanMode request). Auto is accepted only
+ * while the session's approval mode asks for it. Any other mode would let
  * actions run without approval.
  */
 const ACCEPTED_MODES: ReadonlySet<string> = new Set([CLAUDE_PERMISSION_MODE, 'plan']);
@@ -404,6 +425,18 @@ class ClaudeCodeSession implements AgentSession {
   private modeReports = 0;
   /** Set once the session is open and Manual verified: from then on, any other mode is fatal. */
   private enforcing = false;
+  /** Whether the session's mode catalog offers Claude Code's auto mode. */
+  private offersAuto = false;
+  /** Whether the approval mode asks for Claude Code's auto mode now (accepted as a mode). */
+  private autoWanted = false;
+  /** Models whose auto mode Claude Code refused (fell back or failed): not asked again. */
+  private readonly autoRefused = new Set<string>();
+  /** Whether the session was told that the fixed rule decides instead of auto mode. */
+  private autoNoticeGiven = false;
+  /** Set while the driver itself switches modes: a report then is recorded, then checked. */
+  private switchingMode = false;
+  /** Mode the session was in when it entered plan mode: leaving plan returns to it. */
+  private beforePlan: string | null = null;
   /** The error that stopped this session for good, if any. */
   private fatal: FatalDriverError | null = null;
   /** Inline attachments stay in this ACP session's history, resent with each request. */
@@ -445,6 +478,7 @@ class ClaudeCodeSession implements AgentSession {
         }
         if (update.sessionUpdate === 'current_mode_update')
           this.onModeReported(update.currentModeId);
+        if (update.sessionUpdate === 'tool_call_update') this.onToolRefused(update);
         this.onTimelineUpdate(update);
         this.turn?.onUpdate(update);
       })
@@ -564,6 +598,7 @@ class ClaudeCodeSession implements AgentSession {
         'permission_mode_unavailable',
       );
     }
+    this.offersAuto = modes.availableModes.some((mode) => mode.id === CLAUDE_AUTO_MODE);
     this.currentMode = modes.currentModeId;
     if (this.currentMode !== CLAUDE_PERMISSION_MODE) {
       const reportsBefore = this.modeReports;
@@ -637,6 +672,15 @@ class ClaudeCodeSession implements AgentSession {
     };
     const targetModel = model ?? this.defaultModel;
     const previousWindow = this.openWindow;
+    // A model change in auto mode on a model without it makes the adapter
+    // switch to Accept edits: change the model in Manual. The next turn asks
+    // for auto again (applyApprovalMode).
+    if (this.currentMode === CLAUDE_AUTO_MODE && !(await this.switchMode(CLAUDE_PERMISSION_MODE))) {
+      throw new FatalDriverError(
+        `Claude Code is in the "${this.currentMode}" permission mode after switching to Manual`,
+        'permission_mode_unavailable',
+      );
+    }
     this.configuring = true;
     try {
       if (agentOptions.autoCompactWindow !== this.openWindow) {
@@ -1098,6 +1142,94 @@ class ClaudeCodeSession implements AgentSession {
   }
 
   /**
+   * Puts Claude Code in its auto mode for a turn whose approval mode is
+   * `auto`, and in Manual otherwise.
+   *
+   * @remarks
+   * Auto is asked for only when the mode catalog offers it and Claude Code
+   * has not refused it for the current model. The adapter answers a request
+   * for auto on a model without it by switching to Accept edits (edits with
+   * no check at all); any mode other than auto after the request is
+   * therefore treated as a refusal: back to Manual, the fixed rule decides,
+   * and the session is told once. In plan mode (read-only, entered with the
+   * user's approval) the mode is left as it is, unless plan was entered from
+   * auto and auto is no longer wanted: leaving plan would return to auto, so
+   * the session goes to Manual at once.
+   *
+   * @param mode - The session's approval mode.
+   * @returns Who decides, and the notice to show once when auto is not available.
+   * @throws FatalDriverError when Claude Code cannot be put back in Manual.
+   */
+  async applyApprovalMode(mode: ApprovalMode): Promise<ApprovalDecider> {
+    this.throwIfFatal();
+    const model = this.modelOption('model')?.currentValue ?? '';
+    const asked = mode === 'auto';
+    this.autoWanted = asked && this.offersAuto && !this.autoRefused.has(model);
+    if (this.currentMode !== 'plan' || (!this.autoWanted && this.beforePlan === CLAUDE_AUTO_MODE)) {
+      const target = this.autoWanted ? CLAUDE_AUTO_MODE : CLAUDE_PERMISSION_MODE;
+      if (this.currentMode !== target && !(await this.switchMode(target))) {
+        if (!this.autoWanted) {
+          throw new FatalDriverError(
+            `Claude Code is in the "${this.currentMode ?? 'unknown'}" permission mode after switching to Manual`,
+            'permission_mode_unavailable',
+          );
+        }
+        this.autoWanted = false;
+        this.autoRefused.add(model);
+        this.autoNoticeGiven = false;
+        if (!(await this.switchMode(CLAUDE_PERMISSION_MODE))) {
+          throw new FatalDriverError(
+            `Claude Code is in the "${this.currentMode ?? 'unknown'}" permission mode after its auto mode was refused`,
+            'permission_mode_unavailable',
+          );
+        }
+      }
+    }
+    if (this.autoWanted) return { decider: 'agent' };
+    if (!asked || this.autoNoticeGiven) return { decider: 'rule' };
+    this.autoNoticeGiven = true;
+    return {
+      decider: 'rule',
+      notice: this.offersAuto
+        ? "Claude Code's auto mode is not available for this model: in Auto, the fixed approval rule decides."
+        : 'Claude Code does not offer its auto mode in this session: in Auto, the fixed approval rule decides.',
+    };
+  }
+
+  /**
+   * Asks Claude Code for a permission mode and checks the one it is in after.
+   *
+   * @param target - The mode wanted.
+   * @returns Whether Claude Code is in that mode now.
+   */
+  private async switchMode(target: string): Promise<boolean> {
+    const connection = this.connection;
+    const sessionId = this.acpSessionId;
+    if (connection === null || sessionId === null) return false;
+    const reportsBefore = this.modeReports;
+    this.switchingMode = true;
+    try {
+      await connection.agent.request(acp.methods.agent.session.setMode, {
+        sessionId,
+        modeId: target,
+      });
+      // Let notifications sent with the response be dispatched first: the
+      // adapter may accept the request yet report another mode.
+      await new Promise((resolve) => setImmediate(resolve));
+      // No report: the successful response is the switch. A report wins.
+      if (this.modeReports === reportsBefore) this.currentMode = target;
+    } catch (error) {
+      this.ctx.log.warn('claude code refused a permission mode', {
+        mode: target,
+        error: errorText(error),
+      });
+    } finally {
+      this.switchingMode = false;
+    }
+    return this.currentMode === target;
+  }
+
+  /**
    * Throws the error that stopped this session, if any. A method rather than
    * an inline check: the field changes from notification handlers while a
    * turn is awaited.
@@ -1117,13 +1249,123 @@ class ClaudeCodeSession implements AgentSession {
    * @param modeId - Reported mode.
    */
   private onModeReported(modeId: string): void {
+    const previous = this.currentMode;
+    if (modeId === 'plan' && previous !== 'plan') this.beforePlan = previous;
     this.currentMode = modeId;
     this.modeReports += 1;
-    if (!this.enforcing || ACCEPTED_MODES.has(modeId) || this.fatal !== null) return;
-    this.fatal = new FatalDriverError(
-      `Claude Code left the Manual permission mode (now "${modeId}"); the session was stopped`,
-      'permission_mode_changed',
+    if (
+      this.enforcing &&
+      !this.switchingMode &&
+      this.fatal === null &&
+      modeId === AUTO_MODE_FALLBACK &&
+      (this.autoWanted || previous === CLAUDE_AUTO_MODE)
+    ) {
+      // The adapter left auto for Accept edits on its own, as after a switch
+      // to a model without auto mode: never leave Accept edits active.
+      this.leaveAutoFallback();
+      return;
+    }
+    if (
+      !this.enforcing ||
+      this.switchingMode ||
+      ACCEPTED_MODES.has(modeId) ||
+      (modeId === CLAUDE_AUTO_MODE && this.autoWanted) ||
+      this.fatal !== null
+    )
+      return;
+    this.stop(
+      new FatalDriverError(
+        `Claude Code left the Manual permission mode (now "${modeId}"); the session was stopped`,
+        'permission_mode_changed',
+      ),
     );
+  }
+
+  /**
+   * Records an action Claude Code's auto mode refused as dangerous, in a turn
+   * where it decides: an `action.refused` event.
+   *
+   * @remarks
+   * Only the adapter's structured denial counts (adapter 0.117.0,
+   * `permissionDenied`): a `tool_call_update` with status `failed` and
+   * `_meta.claudeCode.toolResponse.decisionReasonType` `classifier`. A
+   * denial by a rule, a mode or a hook is not the classifier's judgement,
+   * and no text of the update is parsed. The reason is the classifier's own
+   * (`decisionReason`, else the SDK `message`).
+   *
+   * @param update - A tool call update from the agent.
+   */
+  private onToolRefused(update: acp.ToolCallUpdate): void {
+    const turn = this.turn;
+    if (turn === null || !this.autoWanted || update.status !== 'failed') return;
+    const claudeCode: unknown = (update._meta as { claudeCode?: unknown } | null | undefined)
+      ?.claudeCode;
+    const response =
+      typeof claudeCode === 'object' && claudeCode !== null && 'toolResponse' in claudeCode
+        ? claudeCode.toolResponse
+        : undefined;
+    if (typeof response !== 'object' || response === null) return;
+    const fields = response as Record<string, unknown>;
+    if (fields.decisionReasonType !== 'classifier') return;
+    const text =
+      typeof fields.decisionReason === 'string'
+        ? fields.decisionReason
+        : typeof fields.message === 'string'
+          ? fields.message
+          : null;
+    turn.turn.emit({
+      type: 'action.refused',
+      payload: {
+        turnId: turn.turn.turnId,
+        toolCallId: update.toolCallId,
+        reason: text === null ? null : cutToLength(text, MAX_ACTION_REFUSAL_REASON_LENGTH),
+      },
+    });
+  }
+
+  /**
+   * Returns to Manual after the adapter replaced auto with Accept edits on
+   * its own: the model no longer offers auto mode, so the fixed rule decides,
+   * the session is told, and auto is not asked again for this model.
+   */
+  private leaveAutoFallback(): void {
+    const model = this.modelOption('model')?.currentValue ?? '';
+    this.autoWanted = false;
+    this.autoRefused.add(model);
+    // Told here, once: the next turn's applyApprovalMode does not repeat it.
+    this.autoNoticeGiven = true;
+    void this.switchMode(CLAUDE_PERMISSION_MODE).then((manual) => {
+      if (!manual) {
+        this.stop(
+          new FatalDriverError(
+            `Claude Code stayed in the "${this.currentMode ?? 'unknown'}" permission mode after leaving its auto mode; the session was stopped`,
+            'permission_mode_changed',
+          ),
+        );
+        return;
+      }
+      this.ctx.emit?.({
+        type: 'agent.error',
+        payload: {
+          turnId: null,
+          message:
+            "Claude Code's auto mode is not available for this model: in Auto, the fixed approval rule decides.",
+          code: 'approval_mode_fallback',
+          fatal: false,
+        },
+      });
+    });
+  }
+
+  /**
+   * Stops the session for good: the running turn is cancelled, the runtime
+   * is told through `onFatal`, and every later turn fails.
+   *
+   * @param error - Why.
+   */
+  private stop(error: FatalDriverError): void {
+    if (this.fatal !== null) return;
+    this.fatal = error;
     const sessionId = this.acpSessionId;
     if (this.turn !== null && this.connection !== null && sessionId !== null) {
       void this.connection.agent

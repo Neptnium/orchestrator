@@ -9,7 +9,7 @@ import {
   decideOrchestratorTool,
   decideOrchestratorToolApproval,
   decideWorkerPromptSupport,
-  DEFAULT_APPROVAL_MODE,
+  LEGACY_APPROVAL_MODE,
   DEFAULT_ORCHESTRATOR_OUTPUT_CHARS,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   EnsureOrchestratorRequestSchema,
@@ -878,7 +878,7 @@ const options = [
 describe('approval of the tools', () => {
   it('ranks the approval modes from the most cautious', () => {
     expect(APPROVAL_MODES.map((mode) => approvalModeRank(mode))).toEqual([0, 1, 2]);
-    expect(approvalModeRank(DEFAULT_APPROVAL_MODE)).toBe(0);
+    expect(approvalModeRank(LEGACY_APPROVAL_MODE)).toBe(0);
     expect(approvalModeRank('auto_approve')).toBeGreaterThan(approvalModeRank('auto'));
   });
 
@@ -2321,7 +2321,7 @@ describe('the orchestrator home', () => {
     expect(EnsureOrchestratorRequestSchema.parse({})).toEqual({
       model: null,
       effort: null,
-      approvalMode: DEFAULT_APPROVAL_MODE,
+      approvalMode: LEGACY_APPROVAL_MODE,
     });
     expect(
       EnsureOrchestratorRequestSchema.parse({
@@ -2353,6 +2353,6 @@ describe('the orchestrator home', () => {
         projectId: OTHER_WORKER,
         repoUrl: 'https://github.com/other/repo.git',
       }),
-    ).toEqual({ model: null, effort: null, approvalMode: DEFAULT_APPROVAL_MODE });
+    ).toEqual({ model: null, effort: null, approvalMode: LEGACY_APPROVAL_MODE });
   });
 });

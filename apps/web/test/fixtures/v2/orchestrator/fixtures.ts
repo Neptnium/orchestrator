@@ -2,7 +2,7 @@ import {
   EnsureOrchestratorRequestSchema,
   OrchestratorHomeSchema,
   chosenAgentFields,
-  projectRoleAgent,
+  offeredRoleAgent,
   resolveSessionAgent,
   type AgentDriverId,
   type AgentEffort,
@@ -165,7 +165,7 @@ export default {
             const { settings } = options.sampleProject ?? projectRecord();
             const agent = resolveSessionAgent(
               chosenAgentFields(body, asked.data),
-              projectRoleAgent(settings, 'orchestrator'),
+              offeredRoleAgent(settings, 'orchestrator'),
             );
             return json(201, withSettings(startedHome, agent));
           }

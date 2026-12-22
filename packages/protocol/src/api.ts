@@ -12,7 +12,7 @@ import {
   AgentOptionsSchema,
   AgentModelSchema,
   ApprovalModeSchema,
-  DEFAULT_APPROVAL_MODE,
+  LEGACY_APPROVAL_MODE,
   MAX_AGENT_MODELS,
   ModelIdSchema,
   ModelListSourceSchema,
@@ -42,7 +42,7 @@ import {
 } from './common.js';
 import { CueErrorCodeSchema } from './cues.js';
 import { EnvironmentErrorCodeSchema, RunnerEnvironmentErrorCodeSchema } from './environment.js';
-import { SessionEventSchema } from './events.js';
+import { type SessionEvent, SESSION_EVENT_TYPES, SessionEventSchema } from './events.js';
 import { PromptQueueOrderSchema } from './prompt-queue.js';
 import { GitCredentialErrorCodeSchema } from './git.js';
 import { ModelGatewayApiSchema } from './model-gateway.js';
@@ -181,7 +181,13 @@ export const CreateSessionRequestSchema = z.object({
   model: ModelIdSchema.nullish().transform(orNull),
   /** Effort; null: the default. */
   effort: AgentEffortSchema.nullish().transform(orNull),
-  approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
+  /**
+   * Approval mode. Absent, the server gives the project role's, or for a role
+   * that never chose one `NEW_SESSION_APPROVAL_MODE` lowered to the
+   * workspace's maximum: it reads the raw body (`chosenAgentFields`), never
+   * this parsed default, which stays the cautious legacy mode.
+   */
+  approvalMode: ApprovalModeSchema.default(LEGACY_APPROVAL_MODE),
   /** Agent options (fast mode, Ultracode, auto-compact window); absent: none. */
   agentOptions: AgentOptionsSchema.optional(),
   issue: SessionIssueSelectionSchema.optional(),
@@ -370,7 +376,8 @@ export const SessionSummarySchema = z.object({
   model: z.string().nullable().default(null),
   /** Effort; null: the default. */
   effort: AgentEffortSchema.nullable().default(null),
-  approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
+  /** Approval mode; absent from an older server's answer: {@link LEGACY_APPROVAL_MODE}. */
+  approvalMode: ApprovalModeSchema.default(LEGACY_APPROVAL_MODE),
   /** Agent options in effect (only those that are on); absent from older servers: none. */
   agentOptions: AgentOptionsSchema.optional(),
   /** Sidebar state, see `nextSessionActivity`. */
@@ -451,7 +458,28 @@ export type SessionDetail = z.infer<typeof SessionDetailSchema>;
 
 /** Schema of `GET /api/sessions/:id/events?after=&limit=`. */
 export const EventsPageSchema = z.object({
-  events: z.array(SessionEventSchema),
+  /**
+   * Events in seq order. An event of a type this build does not know (a
+   * newer server) is skipped, as the live stream skips it; a known type
+   * must still be valid.
+   */
+  events: z.array(z.unknown()).transform((values, context) => {
+    const known: SessionEvent[] = [];
+    for (const value of values) {
+      const type =
+        typeof value === 'object' && value !== null && 'type' in value ? value.type : undefined;
+      if (typeof type === 'string' && !(SESSION_EVENT_TYPES as readonly string[]).includes(type)) {
+        continue;
+      }
+      const parsed = SessionEventSchema.safeParse(value);
+      if (!parsed.success) {
+        context.addIssue({ code: 'custom', message: parsed.error.message });
+        return z.NEVER;
+      }
+      known.push(parsed.data as SessionEvent);
+    }
+    return known;
+  }),
   /** Pass as `after` to get the next page; equals the last returned seq. */
   nextAfter: z.int().min(0),
   /** True when more events exist after this page. */

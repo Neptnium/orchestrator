@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { insertWorkerReport } from '../worker-reports/worker-report-store.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  EventPayloadSchemas,
   type EventBody,
   type EventsPage,
   isServerEventType,
@@ -22,6 +23,7 @@ import {
   artifactBlobKey,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { AuditService } from '../audit/audit.service.js';
 import { redactArtifact } from '../artifacts/artifact-metadata.js';
 import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { BLOB_STORE, BlobLimitError, type BlobStore } from '../blob/blob-store.js';
@@ -124,8 +126,56 @@ export class EventLogService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
     @Inject(EnvironmentService) private readonly environment: EnvironmentService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {
     this.logger = logger.child('event-log');
+  }
+
+  /**
+   * Records an action the agent's own judgement refused in Auto
+   * (`action.refused`): an audit event with the refused tool call, and a
+   * warning in the server log without its command text.
+   *
+   * @param tx - The ingest transaction, after the event was appended.
+   * @param sessionId - The session.
+   * @param sandboxId - Its sandbox, whose runner wrote the event.
+   * @param event - The refusal.
+   */
+  private async recordRefusal(
+    tx: Tx,
+    sessionId: string,
+    sandboxId: string,
+    event: Extract<SessionEvent, { type: 'action.refused' }>,
+  ): Promise<void> {
+    const { turnId, toolCallId, reason } = event.payload;
+    const call =
+      toolCallId === null
+        ? undefined
+        : await tx
+            .selectFrom('session_events')
+            .select('payload')
+            .where('session_id', '=', sessionId)
+            .where('type', '=', 'tool.call')
+            .where(sql<string>`payload->>'toolCallId'`, '=', toolCallId)
+            .orderBy('seq', 'desc')
+            .limit(1)
+            .executeTakeFirst();
+    const tool = EventPayloadSchemas['tool.call'].safeParse(call?.payload);
+    await this.audit.recordIn(tx, {
+      action: 'session.action_refused',
+      actor: { kind: 'runner', sandboxId, sessionId },
+      target: { kind: 'session', id: sessionId },
+      outcome: 'denied',
+      metadata: {
+        turnId,
+        toolCallId,
+        tool: tool.success ? tool.data.name : undefined,
+        kind: tool.success ? tool.data.kind : undefined,
+        title: tool.success ? tool.data.title : undefined,
+        reason,
+      },
+    });
+    this.logger.warn('agent action refused in auto', { sessionId, turnId, toolCallId });
   }
 
   /**
@@ -508,6 +558,11 @@ export class EventLogService {
               { sessionId, seq: event.seq },
               { db: tx, singletonKey: `${sessionId}:${event.seq.toString()}` },
             );
+          } else if (event.type === 'action.refused') {
+            await this.recordRefusal(tx, session.id, sandboxId, event);
+            if (await this.notifications.raiseActionBlocked(tx, session, event)) {
+              notificationOwner = session.owner_id;
+            }
           } else if (event.type === 'agent.error' && event.payload.fatal) {
             if (await this.commands.requestStop(tx, sandboxId, sessionId, 'driver_failed')) {
               stopRequested = true;

@@ -1,4 +1,5 @@
 import {
+  APPROVAL_MODE_INFO,
   AGENT_DRIVER_IDS,
   type AdminSandboxAction,
   type AdminSandboxRow,
@@ -16,9 +17,9 @@ export const STALE_SAMPLE_MS = 30_000;
 
 /** Label of each approval mode, as the composer's approval menu names them. */
 export const APPROVAL_MODE_LABELS: Record<ApprovalMode, string> = {
-  approve_for_me: 'Approve for me',
-  auto: 'Auto',
-  auto_approve: 'Auto-approve',
+  approve_for_me: APPROVAL_MODE_INFO.approve_for_me.label,
+  auto: APPROVAL_MODE_INFO.auto.label,
+  auto_approve: APPROVAL_MODE_INFO.auto_approve.label,
 };
 
 /** How freely a sandbox's agent works, as the admin screen names it. */

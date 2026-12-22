@@ -8,6 +8,7 @@ import {
   type ResolvedSandboxTiers,
   type SandboxComputeLimits,
   type SandboxResourceTier,
+  type ApprovalMode,
   approvalModeRank,
   sandboxImageRegistry,
   SESSION_ROLES,
@@ -39,6 +40,21 @@ export function sandboxProfileFor(layers: PolicyLayers, fallback: SandboxProfile
   return layers.some(({ policy }) => policy.requireHardenedSandbox === true)
     ? 'hardened'
     : fallback;
+}
+
+/**
+ * Reads the most permissive approval mode the policy allows.
+ * @param layers - Applicable policies.
+ * @returns The lowest `maxApprovalMode` of the layers, or undefined when none sets one.
+ */
+export function maxApprovalModeOf(layers: PolicyLayers): ApprovalMode | undefined {
+  let max: ApprovalMode | undefined;
+  for (const { policy } of layers) {
+    const cap = policy.maxApprovalMode;
+    if (cap !== undefined && (max === undefined || approvalModeRank(cap) < approvalModeRank(max)))
+      max = cap;
+  }
+  return max;
 }
 
 /**

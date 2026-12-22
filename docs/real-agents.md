@@ -389,7 +389,7 @@ files. The driver streams terminal text, recognizes reasoning and successful
 edit markers, and uses token counts when Aider prints them as integers.
 The gateway records vendor-reported usage independently. Aider's CLI
 output can include status messages alongside assistant text. Aider offers
-**Auto-approve** because headless mode answers its confirmations internally.
+**Never ask** (`auto_approve`) because headless mode answers its confirmations internally.
 It has no structured plan or project MCP stream. Automatic commits, lint,
 tests and shell suggestions are disabled. Cancel stops the turn's process group.
 

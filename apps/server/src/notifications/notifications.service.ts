@@ -40,6 +40,12 @@ type NotificationSession = Pick<SessionRow, 'owner_id' | 'name' | 'title' | 'pro
   project_name: string | null;
 };
 
+/**
+ * Window over which the refusals of one session's agent make one
+ * `action_blocked` notification, in milliseconds.
+ */
+export const ACTION_BLOCKED_WINDOW_MS = 5 * 60_000;
+
 /** A trigger from an owning session. The recipient is looked up in Postgres. */
 export interface RaiseNotification {
   sessionId: string;
@@ -58,10 +64,16 @@ export interface RaiseNotification {
         NotificationSubject,
         {
           type:
-            'needs_input' | 'budget_threshold' | 'kill_switch' | 'usage_forecast' | 'usage_spike';
+            | 'needs_input'
+            | 'action_blocked'
+            | 'budget_threshold'
+            | 'kill_switch'
+            | 'usage_forecast'
+            | 'usage_spike';
         }
       >
-    | { type: 'needs_input' };
+    | { type: 'needs_input' }
+    | { type: 'action_blocked'; count: number };
   /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
   requestSeq?: number;
   pullRequest?: NonNullable<Notification['pullRequest']>;
@@ -252,6 +264,60 @@ export class NotificationsService {
       return this.clearSessionPermissions(tx, session.id);
     }
     return false;
+  }
+
+  /**
+   * Tells the session's owner that, in Auto, the agent refused an action it
+   * judged dangerous (`action.refused`): one notification per session and
+   * {@link ACTION_BLOCKED_WINDOW_MS}, which counts the refusals of its window.
+   *
+   * @remarks
+   * The first refusal of a window raises the notification, delivered as any
+   * other (in the app, chat and push). A later one in the same window does
+   * not notify again: it updates that notification's count, and marks it
+   * unread again.
+   *
+   * @param tx - Transaction holding the session row, after the event was appended.
+   * @param session - The session.
+   * @param event - The refusal.
+   * @returns Whether visible notifications changed.
+   */
+  async raiseActionBlocked(
+    tx: Tx,
+    session: SessionRow,
+    event: Extract<SessionEvent, { type: 'action.refused' }>,
+  ): Promise<boolean> {
+    // The server's clock, as `created_at` of the stored events.
+    const window = Math.floor(Date.now() / ACTION_BLOCKED_WINDOW_MS);
+    const since = new Date(window * ACTION_BLOCKED_WINDOW_MS);
+    const counted = await tx
+      .selectFrom('session_events')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('session_id', '=', session.id)
+      .where('type', '=', 'action.refused')
+      .where('created_at', '>=', since)
+      .where('seq', '<=', event.seq)
+      .executeTakeFirstOrThrow();
+    const count = Math.max(1, Number(counted.count));
+    const dedupeKey = `${session.id}:action_blocked:${String(window)}`;
+    const raised = await this.raise(
+      { sessionId: session.id, subject: { type: 'action_blocked', count }, dedupeKey },
+      tx,
+    );
+    if (raised !== null) return true;
+    const text = notificationText({
+      type: 'action_blocked',
+      count,
+      sessionName: secrets.redact(session.name),
+    });
+    const updated = await tx
+      .updateTable('notifications')
+      .set({ ...text, read_at: null })
+      .where('session_id', '=', session.id)
+      .where('type', '=', 'action_blocked')
+      .where('dedupe_key', '=', dedupeKey)
+      .executeTakeFirst();
+    return updated.numUpdatedRows > 0n;
   }
 
   /**
@@ -634,7 +700,7 @@ export class NotificationsService {
         .execute();
     }
     const text = notificationText(
-      subject.type === 'needs_input'
+      subject.type === 'needs_input' || subject.type === 'action_blocked'
         ? { ...subject, sessionName: secrets.redact(session.name) }
         : subject.type === 'pr_opened'
           ? { ...subject, baseRef: secrets.redact(subject.baseRef) }

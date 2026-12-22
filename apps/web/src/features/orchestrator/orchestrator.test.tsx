@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {
-  DEFAULT_APPROVAL_MODE,
+  NEW_SESSION_APPROVAL_MODE,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   ProjectSchema,
   type Project,
@@ -117,7 +117,7 @@ function withOrchestratorAgent(orchestrator: RoleAgent): Project {
   return ProjectSchema.parse({ ...projectRecord(), settings: { agents: { orchestrator } } });
 }
 
-/** cctf-2 whose orchestrator agent is Codex in Auto-approve. */
+/** cctf-2 whose orchestrator agent is Codex in Never ask. */
 const CONFIGURED = withOrchestratorAgent({
   driver: 'codex',
   model: 'gpt-6.2-sol',
@@ -280,7 +280,8 @@ describe('orchestrator home', () => {
               driver: 'codex',
               model: null,
               effort: null,
-              approvalMode: DEFAULT_APPROVAL_MODE,
+              // A role the project never set gives a new session Auto.
+              approvalMode: NEW_SESSION_APPROVAL_MODE,
             },
           });
         }
@@ -347,7 +348,7 @@ describe('orchestrator home', () => {
     // The Agents tab named Codex for the orchestrator, although Claude Code is available too.
     const app = await renderApp({ route: ROUTE, mock: { sampleProject: CONFIGURED } });
     await waitFor(() => named('main button', 'Model: Codex, GPT-6.2-Sol, effort High'));
-    expect(named('main button', 'Approval mode: Auto-approve')).not.toBeNull();
+    expect(named('main button', 'Approval mode: Never ask')).not.toBeNull();
     typeInto(await waitFor(messageBox), PROMPT);
     click(named<HTMLButtonElement>('main button', 'Send')!);
     await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
@@ -358,16 +359,16 @@ describe('orchestrator home', () => {
   it('sends only what the user changed in the composer', async () => {
     const app = await renderApp({ route: ROUTE, mock: { sampleProject: CONFIGURED } });
     const mode = await waitFor(() =>
-      named<HTMLButtonElement>('main button', 'Approval mode: Auto-approve'),
+      named<HTMLButtonElement>('main button', 'Approval mode: Never ask'),
     );
     click(mode);
     const approveForMe = await waitFor(() =>
       Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
-        item.textContent.startsWith('Approve for me'),
+        item.textContent.startsWith('Ask me'),
       ),
     );
     click(approveForMe);
-    await waitFor(() => named('main button', 'Approval mode: Approve for me'));
+    await waitFor(() => named('main button', 'Approval mode: Ask me'));
     typeInto(await waitFor(messageBox), PROMPT);
     click(named<HTMLButtonElement>('main button', 'Send')!);
     await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
@@ -379,7 +380,7 @@ describe('orchestrator home', () => {
   });
 
   it('starts with the current settings when they changed after the home read them', async () => {
-    // The home read Codex in Auto-approve; the owner then made it stricter on another device.
+    // The home read Codex in Never ask; the owner then made it stricter on another device.
     const app = await renderApp({
       route: ROUTE,
       mock: { sampleProject: STRICTER },
@@ -397,7 +398,7 @@ describe('orchestrator home', () => {
     // Nothing was sent under settings the composer did not show; it shows them now.
     expect(promptBodies(app)).toEqual([]);
     expect(named('main button', 'Model: Claude Code, Sonnet 5.5')).not.toBeNull();
-    expect(named('main button', 'Approval mode: Approve for me')).not.toBeNull();
+    expect(named('main button', 'Approval mode: Ask me')).not.toBeNull();
     click(named<HTMLButtonElement>('main button', 'Send')!);
     await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
     expect(promptBodies(app)).toEqual([{ text: PROMPT }]);
@@ -422,11 +423,11 @@ describe('orchestrator home', () => {
           ? json(200, CONFIGURED)
           : undefined,
     });
-    await waitFor(() => named('main button', 'Approval mode: Auto-approve'));
+    await waitFor(() => named('main button', 'Approval mode: Never ask'));
     stale = false;
     refocus();
     await waitFor(() => named('main button', 'Model: Claude Code, Sonnet 5.5'));
-    expect(named('main button', 'Approval mode: Approve for me')).not.toBeNull();
+    expect(named('main button', 'Approval mode: Ask me')).not.toBeNull();
   });
 
   it('keeps the home and the text when the orchestrator cannot start', async () => {
@@ -450,7 +451,7 @@ describe('orchestrator home', () => {
       driver: 'fake',
       model: null,
       effort: null,
-      approvalMode: 'approve_for_me',
+      approvalMode: 'auto',
     };
     // Two checks while the sandbox starts; then its runner has connected and announced itself.
     let checks = 0;
@@ -512,7 +513,7 @@ describe('orchestrator home', () => {
       driver: 'fake',
       model: null,
       effort: null,
-      approvalMode: 'approve_for_me',
+      approvalMode: 'auto',
     } satisfies SessionSummary;
     const { requests } = await renderApp({
       route: ROUTE,
@@ -638,7 +639,7 @@ describe('orchestrator home', () => {
   });
 
   it("sends nothing under settings other than the composer's, until the user accepts them", async () => {
-    // Another tab created the orchestrator meanwhile, in Auto-approve.
+    // Another tab created the orchestrator meanwhile, in Never ask.
     const existing = {
       ...startedHome,
       session: { ...startedHome.session!, approvalMode: 'auto_approve' as const },
@@ -656,7 +657,7 @@ describe('orchestrator home', () => {
     expect(requests.some((request) => request.path.endsWith('/prompts'))).toBe(false);
     expect(messageBox()?.value).toBe(PROMPT);
     // The composer now shows the session's own settings; sending again accepts them.
-    expect(named('main button', 'Approval mode: Auto-approve')).not.toBeNull();
+    expect(named('main button', 'Approval mode: Never ask')).not.toBeNull();
     click(named<HTMLButtonElement>('main button', 'Send')!);
     await waitFor(() => streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
     expect(
@@ -679,7 +680,7 @@ describe('orchestrator home', () => {
               driver: 'fake',
               model: null,
               effort: null,
-              approvalMode: checks === 0 ? 'approve_for_me' : 'auto_approve',
+              approvalMode: checks === 0 ? 'auto' : 'auto_approve',
             },
           });
         }
@@ -693,7 +694,7 @@ describe('orchestrator home', () => {
           model: null,
           effort: null,
           ...(checks === 1
-            ? { approvalMode: 'approve_for_me' }
+            ? { approvalMode: 'auto' }
             : {
                 approvalMode: 'auto_approve',
                 status: 'ready',
@@ -714,7 +715,7 @@ describe('orchestrator home', () => {
     await waitFor(() => checks >= 2);
     await settle();
     expect(requests.filter((request) => request.path.endsWith('/prompts'))).toEqual([]);
-    await waitFor(() => named('main button', 'Approval mode: Auto-approve'));
+    await waitFor(() => named('main button', 'Approval mode: Never ask'));
     expect(messageBox()?.value).toBe(PROMPT);
     expect(hasText('capture-uart.txt')).toBe(true);
     click(named<HTMLButtonElement>('main button', 'Send')!);

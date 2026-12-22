@@ -747,3 +747,100 @@ it('rejects cancelling an unknown prompt instead of leaving the command unanswer
   });
   expect(result).toEqual({ acked: false, rejected: 'Prompt is not queued' });
 });
+
+it.each([
+  ['agent', 'user'],
+  ['rule', 'approval_mode'],
+] as const)(
+  'in Auto, when the %s decides, an edit request is answered by the %s',
+  async (decider, source) => {
+    const modes: string[] = [];
+    const turnFn = async (turn: Parameters<AgentSession['runTurn']>[0]) => {
+      turn.emit({
+        type: 'tool.call',
+        payload: {
+          turnId: turn.turnId,
+          toolCallId: 'tool',
+          kind: 'edit',
+          name: 'edit',
+          title: 'edit',
+          input: null,
+        },
+      });
+      const answer = await turn.requestPermission({
+        toolCallId: 'tool',
+        title: 'permission',
+        description: null,
+        options: [{ optionId: 'once', kind: 'allow_once', label: 'Once' }],
+      });
+      expect(answer).toEqual({ decision: 'allow', optionId: 'once' });
+      return { stopReason: 'end_turn' as const, usage: null };
+    };
+    const h = await runtimeHarness(turnFn, {
+      startSession: () =>
+        Promise.resolve({
+          runTurn: turnFn,
+          close: () => Promise.resolve(),
+          applyApprovalMode: (mode) => {
+            modes.push(mode);
+            return Promise.resolve(
+              mode !== 'auto'
+                ? { decider: 'rule' as const }
+                : decider === 'agent'
+                  ? { decider: 'agent' as const }
+                  : { decider: 'rule' as const, notice: 'The fixed approval rule decides.' },
+            );
+          },
+        }),
+    });
+    direct = h;
+    const sessionId = h.store.sessionId;
+    await h.command({
+      kind: 'session.configure',
+      sessionId,
+      commandId: randomUUID(),
+      approvalMode: 'auto',
+    });
+    await h.prompt();
+    await waitFor(
+      async () =>
+        (await readBufferedEvents(h.store)).some(({ type }) => type === 'permission.requested'),
+      'permission requested',
+    );
+    const request = (await readBufferedEvents(h.store)).find(
+      (event) => event.type === 'permission.requested',
+    );
+    if (request === undefined) throw new Error('Missing permission request');
+    if (source === 'user') {
+      // A change of approval mode during the turn reaches the agent at once.
+      await h.command({
+        kind: 'session.configure',
+        sessionId,
+        commandId: randomUUID(),
+        approvalMode: 'approve_for_me',
+      });
+      await waitFor(() => Promise.resolve(modes.length === 2), 'mode applied again');
+      expect(modes).toEqual(['auto', 'approve_for_me']);
+      await h.command({
+        kind: 'session.permission',
+        sessionId,
+        commandId: randomUUID(),
+        requestId: request.payload.requestId,
+        decision: 'allow',
+        optionId: null,
+      });
+    }
+    await waitFor(
+      async () => (await readBufferedEvents(h.store)).some(({ type }) => type === 'turn.completed'),
+      'turn completed',
+    );
+    const events = await readBufferedEvents(h.store);
+    expect(events.find(({ type }) => type === 'permission.resolved')).toMatchObject({
+      payload: { decision: 'allow', optionId: 'once', source },
+    });
+    const notices = events.filter(
+      (event) => event.type === 'agent.error' && event.payload.code === 'approval_mode_fallback',
+    );
+    expect(notices).toHaveLength(decider === 'rule' ? 1 : 0);
+  },
+);

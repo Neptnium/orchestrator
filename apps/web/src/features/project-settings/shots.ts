@@ -171,6 +171,16 @@ export default [
         clicks: ['button[aria-label^="Reviewer model"]'],
       },
       {
+        // Auto is the default, and for Claude Code the sentence says who decides.
+        name: 'settings-agents-approval-menu',
+        route: settingsUrl('agents'),
+        mock: SETTINGS_MOCK,
+        viewports: ['desktop'],
+        fullPage: false,
+        waitFor: READY,
+        clicks: ['button[aria-label^="Worker approval"]'],
+      },
+      {
         name: 'settings-scripts-edited',
         route: settingsUrl('sandbox'),
         mock: SETTINGS_MOCK,

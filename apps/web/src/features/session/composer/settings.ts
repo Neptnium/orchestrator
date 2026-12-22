@@ -1,7 +1,7 @@
 import {
   AGENT_OPTION_NAMES,
   applyAgentOptionsPatch,
-  DEFAULT_APPROVAL_MODE,
+  LEGACY_APPROVAL_MODE,
   normalizeAgentOptions,
   type AgentEffort,
   type AgentOptions,
@@ -46,7 +46,7 @@ export interface SettingsChange {
 export const DEFAULT_SETTINGS: AgentSettings = {
   model: null,
   effort: null,
-  approvalMode: DEFAULT_APPROVAL_MODE,
+  approvalMode: LEGACY_APPROVAL_MODE,
   agentOptions: {},
 };
 
@@ -170,4 +170,24 @@ export function appliedConfigureCommands(events: readonly SessionEvent[]): Set<s
     if (event.type === 'session.configured') ids.add(event.payload.commandId);
   }
   return ids;
+}
+
+/**
+ * Tells whether a session reported that its agent's own judgement is not
+ * available in Auto (the runner's `approval_mode_fallback` notice), so the
+ * fixed rule decides, until the settings change or the agent restarts (the
+ * runner then asks the agent again).
+ *
+ * @param events - The session's events, in seq order.
+ * @returns True when the fixed rule decides in Auto.
+ */
+export function ruleDecidesInAuto(events: readonly SessionEvent[]): boolean {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event === undefined) continue;
+    if (event.type === 'agent.error' && event.payload.code === 'approval_mode_fallback')
+      return true;
+    if (event.type === 'session.configured' || event.type === 'session.ready') return false;
+  }
+  return false;
 }

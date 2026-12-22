@@ -644,6 +644,13 @@ it('persists and edits a note from a normal turn, then links the sessions and st
   const draft = await test.api.json<Continuation>('GET', base);
   expect(draft).toMatchObject({ id: asked.id, status: 'draft', note: 'Generated note' });
 
+  // The source runs in the most cautious mode: its successor, whose project
+  // role would otherwise give a new session Auto, gets no more than that.
+  await test.db
+    .updateTable('sessions')
+    .set({ approval_mode: 'approve_for_me' })
+    .where('id', '=', session.id)
+    .execute();
   const edited = {
     draftId: draft.id,
     note: 'Edited note',
@@ -668,6 +675,7 @@ it('persists and edits a note from a normal turn, then links the sessions and st
     ownerId: owner.id,
     driver: 'fake',
     model: edited.model,
+    approvalMode: 'approve_for_me',
   });
   const next = await attach(test, successor, CAPABILITIES);
   expect(next.command).toMatchObject({

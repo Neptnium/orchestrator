@@ -209,6 +209,8 @@ export const AUDIT_ACTIONS = [
   'artifact.published',
   'artifact.publication_updated',
   'artifact.publication_revoked',
+  // In Auto, the agent's own judgement refused an action (`action.refused`).
+  'session.action_refused',
   ...MEMORY_AUDIT_ACTIONS,
   ...KILL_SWITCH_AUDIT_ACTIONS,
   ...CONTEXT_AUDIT_ACTIONS,

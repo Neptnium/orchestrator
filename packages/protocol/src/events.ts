@@ -125,6 +125,9 @@ export type ToolKind = z.infer<typeof ToolKindSchema>;
  */
 export const PERMISSION_RESOLUTION_SOURCES = ['user', 'approval_mode', 'cancelled'] as const;
 
+/** Longest reason kept in an `action.refused` event, in characters. */
+export const MAX_ACTION_REFUSAL_REASON_LENGTH = 2000;
+
 /** Payload schemas, one per event type. */
 export const EventPayloadSchemas = {
   /** Written by the server when the session is created. Always seq 1. */
@@ -137,7 +140,7 @@ export const EventPayloadSchemas = {
     model: ModelIdSchema.nullable().optional(),
     /** Effort asked at creation; `null` or absent: the default. */
     effort: AgentEffortSchema.nullable().optional(),
-    /** Approval mode at creation; absent: `DEFAULT_APPROVAL_MODE`. */
+    /** Approval mode at creation; absent: `LEGACY_APPROVAL_MODE`. */
     approvalMode: ApprovalModeSchema.optional(),
     /** Agent options at creation; absent: none. */
     agentOptions: AgentOptionsSchema.optional(),
@@ -678,6 +681,20 @@ export const EventPayloadSchemas = {
       .object({ inputTokens: z.int().min(0), outputTokens: z.int().min(0) })
       .nullable()
       .default(null),
+  }),
+  /**
+   * Written by the runner when, in the `auto` approval mode, the agent's own
+   * judgement (Claude Code's auto mode classifier) refused an action it
+   * found dangerous, instead of asking. The action is the `tool.call` named
+   * by `toolCallId`; `reason` is the agent's explanation, when it gives one.
+   * The server records an audit event, logs it and notifies the session's
+   * owner (coalesced). Only the agent's classifier refuses: the fixed rule
+   * never does. Added with this release: an older client skips it.
+   */
+  'action.refused': z.object({
+    turnId: LocalIdSchema,
+    toolCallId: LocalIdSchema.nullable(),
+    reason: z.string().max(MAX_ACTION_REFUSAL_REASON_LENGTH).nullable(),
   }),
   /** An error reported by the agent or the runner. `fatal` errors end the session. */
   'agent.error': z.object({

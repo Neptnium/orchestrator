@@ -3,6 +3,7 @@ import {
   AGENT_EFFORT_LABELS,
   APPROVAL_MODE_INFO,
   catalogRoleAgent,
+  offeredRoleAgent,
   checkAgentSettings,
   ROLE_AGENT_LABELS,
   NO_AVAILABLE_ROLE_AGENT,
@@ -24,7 +25,7 @@ import { Menu } from '../../../ui/Menu';
 import { Spinner } from '../../../ui/Spinner';
 import { projectDriversQuery } from '../../projects/queries';
 import {
-  APPROVAL_CHOICES,
+  approvalChoices,
   chooseApproval,
   chooseDriver,
   chooseEffort,
@@ -147,7 +148,8 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
   const [announcement, setAnnouncement] = useState('');
   const headingId = useId();
   const problemIds = { driver: useId(), model: useId(), effort: useId() };
-  const saved = project.settings.agents[role];
+  // A role the project never set offers Auto, as a new session gets it.
+  const saved = offeredRoleAgent(project.settings, role);
   const selected =
     saved.driver === 'fake' && drivers === undefined
       ? undefined
@@ -269,8 +271,8 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
           text={APPROVAL_MODE_INFO[agent.approvalMode].label}
           choices={
             agent.driver === 'aider'
-              ? APPROVAL_CHOICES.filter(({ value }) => value === 'auto_approve')
-              : APPROVAL_CHOICES
+              ? approvalChoices(agent.driver).filter(({ value }) => value === 'auto_approve')
+              : approvalChoices(agent.driver)
           }
           value={agent.approvalMode}
           disabled={pending || selected === undefined}

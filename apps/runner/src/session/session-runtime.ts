@@ -11,7 +11,7 @@ import {
   choosePermissionOption,
   decideApproval,
   decideOrchestratorToolApproval,
-  DEFAULT_APPROVAL_MODE,
+  LEGACY_APPROVAL_MODE,
   MAX_PULL_REQUEST_BODY_LENGTH,
   MAX_PULL_REQUEST_TITLE_LENGTH,
   type ModelGatewayGrant,
@@ -218,6 +218,12 @@ interface ActiveTurn {
   finished: boolean;
   /** Set when a fatal driver error stopped this turn: reported with stop reason `error`. */
   fatal?: boolean;
+  /**
+   * Whether the agent's own judgement decides in this turn (Claude Code's
+   * auto mode behind `auto`): its permission requests go to the person,
+   * never to the fixed rule.
+   */
+  agentDecides?: boolean;
 }
 
 interface ActiveTask {
@@ -1079,14 +1085,61 @@ export class SessionRuntime {
         payload: {
           commandId: command.commandId,
           ...this.settings,
-          approvalMode: session.approvalMode ?? DEFAULT_APPROVAL_MODE,
+          approvalMode: session.approvalMode ?? LEGACY_APPROVAL_MODE,
         },
       },
       reply,
       () => {
         this.approvalMode = session.approvalMode;
+        // A change during a turn reaches the agent at once: Claude Code
+        // leaves its auto mode when the approval mode is no longer `auto`.
+        const active = this.turn;
+        const agent = this.agent;
+        if (active !== null && !active.finished && agent !== null) {
+          this.applyApprovalMode(agent, active).catch((error: unknown) => {
+            void this.failAgent(
+              error instanceof FatalDriverError
+                ? error
+                : new FatalDriverError(errorMessage(error), 'permission_mode_unavailable'),
+              active.turnId,
+            );
+          });
+        }
       },
     );
+  }
+
+  /**
+   * Puts the agent in the permission mode of the session's approval mode
+   * (`AgentSession.applyApprovalMode`) and records who decides in the turn.
+   *
+   * @param agent - The running agent.
+   * @param active - The turn.
+   * @throws FatalDriverError from the driver when the agent cannot return to
+   *   asking about every action.
+   */
+  private async applyApprovalMode(agent: AgentSession, active: ActiveTurn): Promise<void> {
+    if (agent.applyApprovalMode === undefined) {
+      active.agentDecides = false;
+      return;
+    }
+    // Requests raised while the mode changes go to the person.
+    active.agentDecides = true;
+    const { decider, notice } = await agent.applyApprovalMode(
+      this.approvalMode ?? LEGACY_APPROVAL_MODE,
+    );
+    active.agentDecides = decider === 'agent';
+    if (notice !== undefined) {
+      await this.emit({
+        type: 'agent.error',
+        payload: {
+          turnId: active.turnId,
+          message: truncate(notice),
+          code: 'approval_mode_fallback',
+          fatal: false,
+        },
+      });
+    }
   }
 
   /**
@@ -1993,7 +2046,7 @@ export class SessionRuntime {
           ...this.toolEnvironment(),
         },
         settings: this.settings,
-        approvalMode: this.approvalMode ?? DEFAULT_APPROVAL_MODE,
+        approvalMode: this.approvalMode ?? LEGACY_APPROVAL_MODE,
         onModelsChanged: () => {
           if (this.modelReportsEnabled) void this.reportModels();
         },
@@ -2270,7 +2323,7 @@ export class SessionRuntime {
       payload: {
         commandId: randomUUID(),
         ...this.settings,
-        approvalMode: session.approvalMode ?? DEFAULT_APPROVAL_MODE,
+        approvalMode: session.approvalMode ?? LEGACY_APPROVAL_MODE,
       },
     };
     state.pendingComposerEvent = event;
@@ -2723,6 +2776,8 @@ export class SessionRuntime {
       const configured = await this.applySettings(agent, settings, active.turnId, signal);
       signal.throwIfAborted();
       if (!configured) return { stopReason: 'cancelled', usage: null };
+      await this.applyApprovalMode(agent, active);
+      signal.throwIfAborted();
       return agent.runTurn(this.turnContext(active, prompt, attachments));
     };
     let result: TurnResult | null;
@@ -2920,11 +2975,11 @@ export class SessionRuntime {
     const automatic =
       orchestrator !== undefined
         ? decideOrchestratorToolApproval(
-            this.approvalMode ?? DEFAULT_APPROVAL_MODE,
+            this.approvalMode ?? LEGACY_APPROVAL_MODE,
             orchestrator.op,
             payload.options,
           )
-        : this.approvalMode === undefined
+        : this.approvalMode === undefined || active.agentDecides === true
           ? undefined
           : decideApproval(this.approvalMode, {
               options: payload.options,
@@ -2987,7 +3042,7 @@ export class SessionRuntime {
       { optionId: 'allow', label: 'Allow once', kind: 'allow_once' },
       { optionId: 'deny', label: 'Deny', kind: 'reject_once' },
     ];
-    const mode = this.approvalMode ?? DEFAULT_APPROVAL_MODE;
+    const mode = this.approvalMode ?? LEGACY_APPROVAL_MODE;
     const approval = decideOrchestratorToolApproval(mode, request.op, options);
     if (active !== null) {
       if (approval.action === 'ask') waitingForPermission();

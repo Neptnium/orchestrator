@@ -565,11 +565,12 @@ describe('orchestrator home', () => {
     const project = await createProject();
     const { status, session } = await ensure(project.id, {});
     expect(status).toBe(201);
+    // A new session of a role never set starts in Auto.
     expect(session).toMatchObject({
       driver: 'fake',
       model: null,
       effort: null,
-      approvalMode: 'approve_for_me',
+      approvalMode: 'auto',
     });
   });
 

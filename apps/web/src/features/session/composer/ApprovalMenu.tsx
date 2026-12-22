@@ -3,6 +3,8 @@ import {
   APPROVAL_MODES,
   type AgentDriverId,
   type ApprovalMode,
+  approvalModeDescription,
+  NEW_SESSION_APPROVAL_MODE,
 } from '@app/protocol';
 import { cx } from '../../../ui/cx';
 import { DropdownTrigger } from '../../../ui/DropdownTrigger';
@@ -11,12 +13,27 @@ import { Menu, type MenuItem } from '../../../ui/Menu';
 import { Spinner } from '../../../ui/Spinner';
 import type { Placement } from '../../../ui/use-anchored-position';
 
-/** The three modes with their one-line descriptions (the protocol's wording). */
-const ITEMS: MenuItem<ApprovalMode>[] = APPROVAL_MODES.map((mode) => ({
-  value: mode,
-  label: APPROVAL_MODE_INFO[mode].label,
-  description: APPROVAL_MODE_INFO[mode].description,
-}));
+/**
+ * The three modes with their one-line descriptions (the protocol's wording),
+ * the default of a new session marked, and in Auto who decides for the agent.
+ *
+ * @param driver - The agent, when known.
+ * @param ruleDecides - Whether the session said the fixed rule decides in Auto.
+ * @returns The menu items.
+ */
+export function approvalItems(
+  driver?: AgentDriverId,
+  ruleDecides = false,
+): MenuItem<ApprovalMode>[] {
+  return APPROVAL_MODES.map((mode) => ({
+    value: mode,
+    label:
+      mode === NEW_SESSION_APPROVAL_MODE
+        ? `${APPROVAL_MODE_INFO[mode].label} (default)`
+        : APPROVAL_MODE_INFO[mode].label,
+    description: approvalModeDescription(mode, driver, ruleDecides),
+  }));
+}
 
 /**
  * Look of the trigger: `ghost` is the composer's (shield, mode, chevron;
@@ -30,6 +47,8 @@ export interface ApprovalMenuProps {
   value: ApprovalMode;
   /** Agent, when its supported modes constrain the menu. */
   driver?: AgentDriverId;
+  /** The session said its agent's own judgement is not available: Auto describes the fixed rule. */
+  ruleDecides?: boolean;
   /** Called with a new mode (never with the current one). */
   onChange: (mode: ApprovalMode) => void;
   /** Trigger look; `ghost` by default. */
@@ -50,7 +69,7 @@ export interface ApprovalMenuProps {
 
 /**
  * The approval mode menu (SPEC.md "Composer", V2Composer.html "Approval menu
- * open"): "Approve for me", "Auto" and "Auto-approve", each with its
+ * open"): "Ask me", "Auto" and "Never ask" (`APPROVAL_MODE_INFO`), each with its
  * one-line description, the current one selected. Keyboard and focus come
  * from the `Menu` primitive.
  *
@@ -60,6 +79,7 @@ export interface ApprovalMenuProps {
 export function ApprovalMenu({
   value,
   driver,
+  ruleDecides = false,
   onChange,
   variant = 'ghost',
   placement = variant === 'ghost' ? 'top-end' : 'bottom-start',
@@ -78,11 +98,11 @@ export function ApprovalMenu({
           ? [
               {
                 value: 'auto_approve',
-                label: 'Auto-approve',
+                label: APPROVAL_MODE_INFO.auto_approve.label,
                 description: 'Aider runs headless without approval prompts',
               },
             ]
-          : ITEMS
+          : approvalItems(driver, ruleDecides)
       }
       value={value}
       onSelect={(mode) => {
@@ -103,8 +123,8 @@ export function ApprovalMenu({
               disabled
                 ? disabledReason
                 : pending
-                  ? `Applying: ${APPROVAL_MODE_INFO[value].description}`
-                  : APPROVAL_MODE_INFO[value].description
+                  ? `Applying: ${approvalModeDescription(value, driver, ruleDecides)}`
+                  : approvalModeDescription(value, driver, ruleDecides)
             }
             leading={pending ? <Spinner tone="idle" size={16} /> : <Icon name="shield" />}
             className={cx(

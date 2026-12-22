@@ -79,6 +79,15 @@ export default [
     shots: [
       { name: 'home', route: '/', fullPage: false },
       {
+        // The approval menu of a Claude Code session: Auto is the default, and
+        // in Auto Claude Code decides which actions are safe.
+        name: 'session-approval-menu',
+        route: fixtureSessionPath('elf-run'),
+        waitFor: 'button[aria-label^="Approval mode"]',
+        clicks: ['button[aria-label^="Approval mode"]'],
+        fullPage: false,
+      },
+      {
         name: 'session-shared-composer',
         route: presenceSessionPath,
         mock: { sessionPresence: 'takeover' },

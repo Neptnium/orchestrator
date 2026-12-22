@@ -450,25 +450,28 @@ describe('what a new session inherits (POST /api/sessions)', () => {
     await createSession(test.api, { projectId: created.id, driver: 'fake' });
   });
 
-  it('gives a session without project exactly what it got before', async () => {
+  it('gives a session without project its agent, and the Auto mode of a new session', async () => {
     const session = await createSession(test.api, { repoUrl: REPO });
     expect(session).toMatchObject({
       driver: 'fake',
       model: null,
       effort: null,
-      approvalMode: 'approve_for_me',
+      approvalMode: 'auto',
     });
     const created = (await history(test.api, session.id))[0];
+    // The mode is written: the runner gives a session that recorded none the
+    // legacy, most cautious mode.
     expect(created?.payload).toEqual({
       name: 'task',
       repoUrl: REPO,
       driver: 'fake',
+      approvalMode: 'auto',
       sandboxId: session.sandboxId,
     });
     const { command } = await attach(test, session, ['session.configure', 'approval_modes']);
     expect(command).not.toHaveProperty('model');
     expect(command).not.toHaveProperty('effort');
-    expect(command).not.toHaveProperty('approvalMode');
+    expect(command).toHaveProperty('approvalMode', 'auto');
     expect(command).not.toHaveProperty('scripts');
 
     const chosen = await createSession(test.api, { approvalMode: 'auto', model: 'm3' });

@@ -12,9 +12,12 @@ import { ProjectSandboxImageSchema } from './sandbox-image.js';
 import {
   AgentEffortSchema,
   type AgentModel,
+  type ApprovalMode,
   ApprovalModeSchema,
-  DEFAULT_APPROVAL_MODE,
+  clampApprovalMode,
+  LEGACY_APPROVAL_MODE,
   ModelIdSchema,
+  NEW_SESSION_APPROVAL_MODE,
 } from './agent.js';
 import type { DriverInfo } from './api.js';
 import {
@@ -73,7 +76,7 @@ export const FALLBACK_ROLE_AGENT: Readonly<RoleAgent> = {
   driver: 'fake',
   model: null,
   effort: null,
-  approvalMode: DEFAULT_APPROVAL_MODE,
+  approvalMode: LEGACY_APPROVAL_MODE,
 };
 
 /** Guidance when an unset role has no usable agent. */
@@ -404,6 +407,75 @@ export function resolveSessionAgent(choice: SessionAgentChoice, roleAgent: RoleA
     approvalMode:
       choice.approvalMode ?? (driver === 'aider' ? 'auto_approve' : roleAgent.approvalMode),
   };
+}
+
+/**
+ * Tells whether a role agent is the one a project stores for a role it never
+ * set ({@link FALLBACK_ROLE_AGENT}): saving settings stores the whole
+ * normalized settings, so an unset role reads back as that agent.
+ *
+ * @param agent - A role agent.
+ * @returns True for the fallback agent.
+ */
+export function isUnsetRoleAgent(agent: RoleAgent): boolean {
+  return (
+    agent.driver === FALLBACK_ROLE_AGENT.driver &&
+    agent.model === FALLBACK_ROLE_AGENT.model &&
+    agent.effort === FALLBACK_ROLE_AGENT.effort &&
+    agent.approvalMode === FALLBACK_ROLE_AGENT.approvalMode
+  );
+}
+
+/**
+ * The agent a role of a project offers to a new session, as the app shows it:
+ * {@link projectRoleAgent}, except that a role the project never set offers
+ * {@link NEW_SESSION_APPROVAL_MODE} instead of the stored legacy mode.
+ *
+ * @remarks
+ * Before the workspace's maximum approval mode: the server clamps a
+ * defaulted mode to it ({@link newSessionApprovalMode}).
+ *
+ * @param settings - The project's settings, or null for a session without project.
+ * @param role - The role.
+ * @returns The role's agent for a new session.
+ */
+export function offeredRoleAgent(settings: ProjectSettings | null, role: SessionRole): RoleAgent {
+  const agent = projectRoleAgent(settings, role);
+  return isUnsetRoleAgent(agent) ? { ...agent, approvalMode: NEW_SESSION_APPROVAL_MODE } : agent;
+}
+
+/**
+ * The approval mode the server writes for a new session that did not choose
+ * one, or undefined to leave {@link resolveSessionAgent} as it is.
+ *
+ * @remarks
+ * - a chosen mode is kept (a mode above the workspace's maximum is still
+ *   refused at start, as before);
+ * - an Aider session keeps `auto_approve`, the only mode it runs in;
+ * - a role the project set keeps its stored mode;
+ * - a role it never set, and a session without project, get
+ *   {@link NEW_SESSION_APPROVAL_MODE} lowered to the workspace's maximum.
+ *
+ * A continuation (hand-off) is then capped by its source session's mode, so
+ * a session never hands another a more permissive mode than its own.
+ *
+ * @param choice - What the session chose, after the server picked a driver.
+ * @param roleAgent - The role's stored agent ({@link projectRoleAgent}).
+ * @param limits - The workspace's maximum approval mode, and the mode of the
+ *   session a continuation comes from.
+ * @returns The mode to write, or undefined.
+ */
+export function newSessionApprovalMode(
+  choice: SessionAgentChoice,
+  roleAgent: RoleAgent,
+  limits: { policyMax?: ApprovalMode | undefined; sourceMode?: ApprovalMode | undefined },
+): ApprovalMode | undefined {
+  if (choice.approvalMode !== undefined) return undefined;
+  if ((choice.driver ?? roleAgent.driver) === 'aider') return undefined;
+  const mode = isUnsetRoleAgent(roleAgent)
+    ? clampApprovalMode(NEW_SESSION_APPROVAL_MODE, limits.policyMax)
+    : roleAgent.approvalMode;
+  return clampApprovalMode(mode, limits.sourceMode);
 }
 
 /** The agent fields of a parsed request body, see {@link chosenAgentFields}. */
