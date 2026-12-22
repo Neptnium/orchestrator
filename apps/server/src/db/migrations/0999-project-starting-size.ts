@@ -121,15 +121,18 @@ export async function up(db: Db): Promise<void> {
   `.execute(db);
   if (projects.length === 0) return;
 
-  // Read without row locks: a request of the previous version locks an
-  // organization row, then a project row (PATCH /api/projects/:id/access);
-  // locking the organization here, after the projects, could deadlock it.
-  const { rows: organizations } = await sql<{ id: string; policy: unknown }>`
-    select id, policy from organizations
-  `.execute(db);
-  // One statement, one snapshot: the import writes its rows and its mark in
-  // one transaction, so the mark and the rows read here agree.
-  const { rows: snapshot } = await sql<{ imported: boolean; settings: unknown }>`
+  // One statement without row locks, so one snapshot of the policies, the
+  // import's mark and the installation's rows: the import writes its rows
+  // and its mark in one transaction, and a policy and a setting saved one
+  // after the other are seen together or not at all. No lock: a request of
+  // the previous version locks an organization row, then a project row
+  // (PATCH /api/projects/:id/access); locking the organization here, after
+  // the projects, could deadlock it.
+  const { rows: snapshot } = await sql<{
+    imported: boolean;
+    settings: unknown;
+    organizations: unknown;
+  }>`
     select
       exists (select 1 from installation_settings_imports where area = 'sandboxes') as imported,
       coalesce(
@@ -137,8 +140,15 @@ export async function up(db: Db): Promise<void> {
           from installation_settings
           where key in (${SETTING_KEYS.cpus}, ${SETTING_KEYS.memoryBytes})),
         '[]'::jsonb
-      ) as settings
+      ) as settings,
+      coalesce(
+        (select jsonb_agg(jsonb_build_object('id', id, 'policy', policy)) from organizations),
+        '[]'::jsonb
+      ) as organizations
   `.execute(db);
+  const organizations = (
+    Array.isArray(snapshot[0]?.organizations) ? snapshot[0].organizations : []
+  ) as { id: string; policy: unknown }[];
   const imported = snapshot[0]?.imported === true;
   const settings = (Array.isArray(snapshot[0]?.settings) ? snapshot[0].settings : []) as {
     key: string;

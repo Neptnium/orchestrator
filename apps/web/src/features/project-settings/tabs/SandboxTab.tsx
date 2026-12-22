@@ -1,6 +1,5 @@
 import {
-  formatSandboxMemory,
-  formatSandboxMemoryLimit,
+  formatSandboxMemoryGiB,
   GIB,
   ProjectSettingsPatchSchema,
   SANDBOX_TIER_RESOURCES,
@@ -222,26 +221,16 @@ type SizeValues = Record<TierResource, string>;
 const STARTS = 'A new sandbox starts with';
 
 /**
- * An amount as people read it.
- *
- * @param resource - CPU or memory.
- * @param value - Cores, or bytes.
- * @returns "4 vCPU" or "4 GiB".
- */
-function shown(resource: TierResource, value: number): string {
-  return resource === 'cpus' ? `${String(value)} vCPU` : formatSandboxMemory(value);
-}
-
-/**
- * A limit as people can type it: memory in GiB the field saves within the
- * limit, never rounded above it.
+ * An amount as people read and type it: vCPU as stored, memory in GiB the
+ * field saves as exactly that byte count (never rounded, so a limit shown
+ * can be typed and saved, and a tiny one does not read as 0 GiB).
  *
  * @param resource - CPU or memory.
  * @param value - Cores, or bytes.
  * @returns "4 vCPU" or "1.236 GiB".
  */
-function shownLimit(resource: TierResource, value: number): string {
-  return resource === 'cpus' ? `${String(value)} vCPU` : formatSandboxMemoryLimit(value);
+function shown(resource: TierResource, value: number): string {
+  return resource === 'cpus' ? `${String(value)} vCPU` : formatSandboxMemoryGiB(value);
 }
 
 /**
@@ -410,7 +399,7 @@ function SizeSource({
       . Type a value to use another starting size in this project, up to{' '}
       {cpus !== undefined && memoryBytes !== undefined ? (
         <span className="font-medium text-ink-2">
-          {shownLimit('cpus', cpus)} and {shownLimit('memoryBytes', memoryBytes)}
+          {shown('cpus', cpus)} and {shown('memoryBytes', memoryBytes)}
         </span>
       ) : (
         "the workspace's automatic approval maximum"
@@ -526,7 +515,7 @@ function SandboxSizeSection({ project }: RowProps) {
         <SizeSource link={link} maximum={maximum} />
         {clamped.map(({ resource, value, limit }) => (
           <FieldMessage key={resource} tone="note">
-            {`The workspace's automatic approval maximum is now ${shownLimit(resource, limit)}: new sandboxes start with ${shownLimit(resource, limit)}, not the ${shown(resource, value)} saved here.`}
+            {`The workspace's automatic approval maximum is now ${shown(resource, limit)}: new sandboxes start with ${shown(resource, limit)}, not the ${shown(resource, value)} saved here.`}
           </FieldMessage>
         ))}
         {changed && (

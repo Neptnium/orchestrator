@@ -108,6 +108,26 @@ describe("a project's starting size", () => {
     ]);
   });
 
+  it('names both memory amounts exactly, as a GiB field saves them', () => {
+    const odd = workspace({ cpus: 4, memoryBytes: Math.round(1.2345678 * GIB) });
+    expect(
+      projectStartingSizeRefusals(
+        odd,
+        { default: { memoryBytes: Math.round(1.2349 * GIB) } },
+        undefined,
+        installation,
+      ),
+    ).toEqual([
+      "A project's sandboxes can start with 1.2345678 GiB of memory at most (requested 1.2349 GiB): the automatic approval maximum, set in Settings › Sandboxes › Size.",
+    ]);
+    const tiny = workspace({ cpus: 4, memoryBytes: 1024 ** 2 });
+    expect(
+      projectStartingSizeRefusals(tiny, { default: { memoryBytes: GIB } }, undefined, installation),
+    ).toEqual([
+      "A project's sandboxes can start with 0.0009765625 GiB of memory at most (requested 1 GiB): the automatic approval maximum, set in Settings › Sandboxes › Size.",
+    ]);
+  });
+
   it('is never above the largest sandbox the server allows', () => {
     // No policy: the automatic maximum is the installation's starting size, under the ceiling.
     const small = { ...installation, resourceMax: { cpus: 2, memoryBytes: 2 * GIB } };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { OrganizationPolicySchema } from './organization-policies.js';
-import { formatSandboxMemoryLimit } from './resource-requests.js';
+import { formatSandboxMemoryGiB } from './resource-requests.js';
 import { ProjectSettingsPatchSchema, ProjectSettingsSchema } from './project-settings.js';
 
 describe('sandbox resource tiers', () => {
@@ -56,7 +56,7 @@ describe('project starting size', () => {
   });
 });
 
-describe('formatSandboxMemoryLimit', () => {
+describe('formatSandboxMemoryGiB', () => {
   const GIB = 1024 ** 3;
   // What a GiB field saves for its text.
   const saved = (text: string) => Math.round(Number(text.replace(' GiB', '')) * GIB);
@@ -65,9 +65,17 @@ describe('formatSandboxMemoryLimit', () => {
     [8 * GIB, '8 GiB'],
     [Math.round(1.236 * GIB), '1.236 GiB'],
     [64 * 1024 ** 2, '0.0625 GiB'],
-    [Math.round(1.2345678 * GIB), '1.234 GiB'],
-  ])('shows %d bytes as %s, which a GiB field saves within the limit', (bytes, text) => {
-    expect(formatSandboxMemoryLimit(bytes)).toBe(text);
-    expect(saved(text)).toBeLessThanOrEqual(bytes);
+    [Math.round(1.2345678 * GIB), '1.2345678 GiB'],
+    [Math.round(1.2349 * GIB), '1.2349 GiB'],
+    [1024 ** 2, '0.0009765625 GiB'],
+  ])('shows %d bytes as %s, which a GiB field saves as exactly that many bytes', (bytes, text) => {
+    expect(formatSandboxMemoryGiB(bytes)).toBe(text);
+    expect(saved(text)).toBe(bytes);
+  });
+
+  it('round-trips any byte count', () => {
+    for (const bytes of [1, 7, 1023, GIB - 1, GIB + 1, 3 * GIB + 12345, 123_456_789_012]) {
+      expect(saved(formatSandboxMemoryGiB(bytes))).toBe(bytes);
+    }
   });
 });

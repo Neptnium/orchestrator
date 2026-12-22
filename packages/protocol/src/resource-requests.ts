@@ -112,21 +112,22 @@ export function formatSandboxMemory(bytes: number): string {
 }
 
 /**
- * Formats a memory limit in GiB as a GiB field can save it: the shortest
- * text, up to six decimals, that a field rounding to whole bytes saves as
- * exactly the limit; else the limit floored to a thousandth of a GiB, which
- * saves just under it. {@link formatSandboxMemory} rounds to two decimals,
- * so a limit of 1.236 GiB would read "1.24 GiB" and that value be refused.
- * @param bytes - The limit, in bytes.
- * @returns Text such as `1.236 GiB`.
+ * Formats a memory amount in GiB exactly: the shortest text that a GiB field
+ * rounding to whole bytes saves as this very byte count. Ten decimals always
+ * suffice (a byte is about 9.3e-10 GiB). {@link formatSandboxMemory} rounds
+ * to two decimals and switches to MiB, so a limit of 1.236 GiB would read
+ * "1.24 GiB" and 1 MiB could not be typed in a GiB field; use this where a
+ * person compares or types the amount.
+ * @param bytes - The amount, in bytes.
+ * @returns Text such as `1.236 GiB` or `0.0009765625 GiB`.
  */
-export function formatSandboxMemoryLimit(bytes: number): string {
+export function formatSandboxMemoryGiB(bytes: number): string {
   const exact = bytes / GIB;
-  for (let digits = 0; digits <= 6; digits++) {
+  for (let digits = 0; digits < 10; digits++) {
     const text = Number(exact.toFixed(digits));
     if (Math.round(text * GIB) === bytes) return `${String(text)} GiB`;
   }
-  return `${String(Math.floor(exact * 1000) / 1000)} GiB`;
+  return `${String(Number(exact.toFixed(10)))} GiB`;
 }
 
 /**

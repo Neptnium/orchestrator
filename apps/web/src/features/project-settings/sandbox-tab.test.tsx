@@ -228,6 +228,19 @@ describe('Sandbox tab inherited fields', () => {
     await waitFor(() => server.project().settings.sandboxResources?.default?.memoryBytes === odd);
   });
 
+  it('shows a tiny memory maximum exactly, not as 0 GiB', async () => {
+    await openSandbox(settingsProjectInOrganization, {
+      ...settingsOrganizationPolicy,
+      policy: {
+        sandboxResources: {
+          default: { cpus: 2, memoryBytes: 1024 ** 2 },
+          autoApproveMax: { cpus: 4, memoryBytes: 1024 ** 2 },
+        },
+      },
+    });
+    await waitFor(() => sizeText().includes('up to 4 vCPU and 0.0009765625 GiB.'));
+  });
+
   it('says which size applies when the workspace lowered its maximum below the saved one', async () => {
     await openSandbox({
       ...settingsProjectInOrganization,
