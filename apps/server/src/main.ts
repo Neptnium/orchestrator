@@ -1,6 +1,6 @@
 import { JsonLogger } from './common/logger.js';
 import { loadConfig, retiredAgentHostVariables } from './config/config.js';
-import { legacyEnvironmentWarnings } from './config/legacy-environment.js';
+import { readImportMarks, startUpNotices } from './config/start-up-notices.js';
 import { tracingLogFields } from './observability/observability-config.js';
 import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
@@ -32,10 +32,15 @@ if (retired.length > 0) {
     variables: retired,
   });
 }
-// Variables that left the environment never stop the server: it says which
-// ones still apply for now, and which ones it ignored.
-for (const warning of legacyEnvironmentWarnings(process.env)) {
-  logger.warn(warning.message, warning.fields);
+// Variables that left the environment never stop the server. Once per
+// start it says which ones still apply for now, which values it refused (an
+// error while the environment would still have decided) and which it ignores.
+for (const notice of startUpNotices(
+  process.env,
+  config,
+  await readImportMarks(config.databaseUrl),
+)) {
+  logger[notice.level](notice.message, notice.fields);
 }
 let tracing: TracingHandle | null = null;
 if (config.tracing !== null) {

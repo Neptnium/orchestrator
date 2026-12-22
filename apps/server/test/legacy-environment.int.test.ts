@@ -2,18 +2,29 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
-import { defaultInstallationSettings } from '@app/protocol';
+import { NETWORK_SETTINGS_PATH, defaultInstallationSettings, egressAllowed } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { JsonLogger } from '../src/common/logger.js';
 import { loadConfig, retiredAgentHostVariables } from '../src/config/config.js';
 import {
+  DEPRECATED_MESSAGE,
   LEGACY_VARIABLE_NAMES,
-  legacyEnvironmentWarnings,
+  NOT_VALID_MESSAGE,
+  REFUSED_MESSAGE,
 } from '../src/config/legacy-environment.js';
+import { readImportMarks, startUpNotices } from '../src/config/start-up-notices.js';
 import { type Db, DATABASE } from '../src/db/database.js';
+import { parseEgressAllowlist } from '../src/egress/egress-allowlist.js';
+import { readInstallationEgressRules } from '../src/egress/installation-egress-rules.js';
 import { startServer } from '../src/server.js';
 import { readInstallationSettings } from '../src/settings/installation-settings-store.js';
-import { ADMIN_EMAIL, ADMIN_PASSWORD, StubSandboxProvider, createTestDatabase } from './harness.js';
+import {
+  ADMIN_EMAIL,
+  ADMIN_PASSWORD,
+  ApiClient,
+  StubSandboxProvider,
+  createTestDatabase,
+} from './harness.js';
 
 /*
  * The upgrade path of the environment cleanup: an installation keeps the
@@ -83,15 +94,30 @@ function cleaned(env: Record<string, string>): Record<string, string> {
   );
 }
 
-/** Starts a server from an environment, reads what an operator would check, then stops it. */
-async function start(env: Record<string, string>) {
+/**
+ * Starts a server from an environment as `main.ts` does, reads what an
+ * operator would check, then stops it.
+ * @param env - The server's environment.
+ * @param during - Something to do while the server runs.
+ */
+async function start(
+  env: Record<string, string>,
+  during: (url: string) => Promise<void> = () => Promise.resolve(),
+) {
   const config = loadConfig(env);
+  // Read before the start, which runs the imports: what main.ts logs once.
+  const marks = await readImportMarks(database.url);
+  const notices = startUpNotices(env, config, marks);
   const logger = new RecordingLogger('error');
   const server = await startServer(config, new StubSandboxProvider(), logger);
   try {
     const db = server.app.get<Db>(DATABASE);
+    await during(server.url);
     return {
       config,
+      marks,
+      notices,
+      egressRules: await readInstallationEgressRules(db, config),
       live: (await fetch(`${server.url}/api/health/live`)).status,
       ready: (await fetch(`${server.url}/api/health/ready`)).status,
       settings: (await readInstallationSettings(db)).values,
@@ -126,7 +152,7 @@ describe('an installation upgraded with its env file unchanged', () => {
     expect(started.settings).toEqual(defaultInstallationSettings());
     expect(started.told('settings imported')).toEqual([]);
     expect(started.told('environment variables ignored')).toEqual([]);
-    expect(legacyEnvironmentWarnings(env)).toEqual([]);
+    expect(started.notices).toEqual([]);
     // The same server as one started without any of these variables.
     const fresh = loadConfig(cleaned(env));
     expect(started.config.streamLimits).toEqual(fresh.streamLimits);
@@ -177,9 +203,17 @@ describe('an installation upgraded with its env file unchanged', () => {
     // A value that is not valid is ignored instead of stopping the server.
     expect(first.config.sandbox.monitorIntervalMs).toBe(2000);
     expect(first.settings['data.attachmentRetentionHours']).toBe(0);
-    expect(legacyEnvironmentWarnings(env)).toEqual([
+    // What the start logs, once. The retention that is not valid is refused
+    // as an error: the Data area was not imported before this start.
+    const retention = {
+      variable: 'ORCH_ATTACHMENT_REFERENCED_TTL_HOURS',
+      page: 'Settings › Data › Retention',
+    };
+    expect(first.marks).toEqual(new Set());
+    expect(first.notices).toEqual([
       {
-        message: expect.stringContaining('environment variables deprecated') as string,
+        level: 'warn',
+        message: DEPRECATED_MESSAGE,
         fields: {
           variables: [
             { variable: 'ORCH_MAX_USER_STREAMS' },
@@ -187,17 +221,11 @@ describe('an installation upgraded with its env file unchanged', () => {
           ],
         },
       },
+      { level: 'error', message: REFUSED_MESSAGE, fields: { variables: [retention] } },
       {
-        message: expect.stringContaining('environment variables not valid') as string,
-        fields: {
-          variables: [
-            { variable: 'ORCH_MONITOR_INTERVAL_MS' },
-            {
-              variable: 'ORCH_ATTACHMENT_REFERENCED_TTL_HOURS',
-              page: 'Settings › Data › Retention',
-            },
-          ],
-        },
+        level: 'warn',
+        message: NOT_VALID_MESSAGE,
+        fields: { variables: [{ variable: 'ORCH_MONITOR_INTERVAL_MS' }] },
       },
     ]);
     expect(retiredAgentHostVariables(env)).toEqual(['ORCH_AGENT_EXECUTION_MODE']);
@@ -208,6 +236,14 @@ describe('an installation upgraded with its env file unchanged', () => {
     expect(second.stored).toEqual(first.stored);
     expect(second.told('settings imported')).toEqual([]);
     expect(second.told('environment variables ignored')).toEqual([]);
+    // The areas are imported now: the app decides, and the same value is only a warning.
+    expect([...second.marks].sort()).toEqual(expect.arrayContaining(['agents', 'data', 'signIn']));
+    expect(second.notices.map(({ level }) => level)).toEqual(['warn', 'warn']);
+    expect(second.notices[1]).toEqual({
+      level: 'warn',
+      message: NOT_VALID_MESSAGE,
+      fields: { variables: [{ variable: 'ORCH_MONITOR_INTERVAL_MS' }, retention] },
+    });
 
     // A setting's variable changed after the import no longer decides: the
     // server says so, naming the page that holds the setting.
@@ -233,7 +269,68 @@ describe('an installation upgraded with its env file unchanged', () => {
     });
     expect(last.config.streamLimits.perUser).toBe(100);
     expect(last.config.runnerClockSkewSeconds).toBe(300);
-    expect(legacyEnvironmentWarnings(clean)).toEqual([]);
+    expect(last.notices).toEqual([]);
     expect(last.told('environment variables ignored')).toEqual([]);
+  });
+
+  it('starts without any of the variables that left the environment', async () => {
+    const started = await start(cleaned(previousRelease()));
+    expect(started.live).toBe(200);
+    expect(started.ready).toBe(200);
+    expect(started.notices).toEqual([]);
+    expect(started.stored).toEqual({});
+    expect(started.settings).toEqual(defaultInstallationSettings());
+  });
+});
+
+describe('a wildcard allowlist left in the environment', () => {
+  const wildcard = {
+    variables: [{ variable: 'ORCH_EGRESS_ALLOWLIST', page: 'Settings › Network › Allowed hosts' }],
+  };
+
+  it('is never applied or imported: an error before the Network import, a warning after', async () => {
+    // A wildcard would defeat restricted egress. The previous release stopped
+    // at start-up for it; this one starts, and must not let it through.
+    const env = previousRelease({ ORCH_EGRESS_ALLOWLIST: '*' });
+    const builtIn = parseEgressAllowlist(undefined);
+
+    // Before the Network area's import is recorded.
+    const first = await start(env);
+    expect(first.marks.has('network')).toBe(false);
+    expect(first.live).toBe(200);
+    expect(first.ready).toBe(200);
+    // Not imported: nothing is stored for the setting.
+    expect(first.stored).not.toHaveProperty('network.allowedHosts');
+    expect(first.settings['network.allowedHosts']).toEqual({ builtIn: true, rules: [] });
+    // Not applied: the allowlist in effect is the built-in list, no host more.
+    expect(first.config.egress.allowlist).toEqual(builtIn);
+    expect(first.egressRules).toEqual(builtIn);
+    expect(egressAllowed(first.egressRules, 'example.com', 443)).toBe(false);
+    // One error names the variable, says it was refused, and names the page.
+    expect(first.notices).toEqual([{ level: 'error', message: REFUSED_MESSAGE, fields: wildcard }]);
+    expect(REFUSED_MESSAGE).toContain('refused');
+    expect(first.told('settings imported')).toEqual([]);
+
+    // After the import the variable is ignored like any other that moved,
+    // and the Network page still refuses a wildcard when an administrator
+    // saves one.
+    const second = await start(env, async (url) => {
+      const api = new ApiClient(url);
+      expect((await api.login()).status).toBe(200);
+      for (const rules of [['*'], ['*.com'], ['registry.example.com', '*']]) {
+        const refused = await api.request('PUT', NETWORK_SETTINGS_PATH, {
+          allowedHosts: { builtIn: true, rules },
+        });
+        expect(refused.status, rules.join(',')).toBe(400);
+      }
+    });
+    expect(second.marks.has('network')).toBe(true);
+    expect(second.live).toBe(200);
+    expect(second.notices).toEqual([
+      { level: 'warn', message: NOT_VALID_MESSAGE, fields: wildcard },
+    ]);
+    expect(second.stored).not.toHaveProperty('network.allowedHosts');
+    expect(second.egressRules).toEqual(builtIn);
+    expect(egressAllowed(second.egressRules, 'example.com', 443)).toBe(false);
   });
 });

@@ -12,10 +12,12 @@ import {
   AGENT_DEADLINE_VARIABLES,
   LEGACY_VARIABLE_NAMES,
   type LegacyVariableName,
-  legacyEnvironmentWarnings,
+  legacyEnvironmentNotices,
   legacyVariableDefault,
   legacyVariableKind,
+  NOT_VALID_MESSAGE,
   readLegacyEnvironment,
+  REFUSED_MESSAGE,
 } from './legacy-environment.js';
 
 const MIB = 1024 ** 2;
@@ -88,7 +90,7 @@ describe('variables that left the environment', () => {
     expect(legacy.invalid).toEqual([]);
     expect(legacy.deprecated).toEqual([]);
     expect(legacy.values).toEqual(readLegacyEnvironment({}).values);
-    expect(legacyEnvironmentWarnings(previousRelease)).toEqual([]);
+    expect(legacyEnvironmentNotices(previousRelease)).toEqual([]);
     // And it passed most of these variables: the fixture is a real upgrade.
     expect(LEGACY_VARIABLE_NAMES.filter((name) => name in previousRelease).length).toBeGreaterThan(
       30,
@@ -126,10 +128,12 @@ describe('variables that left the environment', () => {
     expect(config.streamLimits).toEqual({ perUser: 250, perToken: 32 });
     expect(config.sandbox.stopTimeoutSeconds).toBe(25);
     expect(config.projects.repoHeadLookup).toBe(false);
-    const warnings = legacyEnvironmentWarnings(env);
+    const warnings = legacyEnvironmentNotices(env);
     expect(warnings).toEqual([
       {
-        message: expect.stringContaining('deprecated: their values are now built in') as string,
+        level: 'warn',
+        // Says until when: this release and the next one.
+        message: expect.stringContaining('no longer configurable after') as string,
         fields: {
           variables: [
             { variable: 'ORCH_MAX_USER_STREAMS' },
@@ -143,7 +147,7 @@ describe('variables that left the environment', () => {
     expect(JSON.stringify(warnings)).not.toMatch(/250|"25"/);
   });
 
-  it('ignores a value that is not valid instead of stopping the server', () => {
+  it('never applies a value that is not valid, and never stops the server for it', () => {
     const env = {
       ...base,
       ORCH_MONITOR_INTERVAL_MS: '5',
@@ -151,7 +155,6 @@ describe('variables that left the environment', () => {
       ORCH_SESSION_TTL_HOURS: '0',
       ORCH_EGRESS_ALLOWLIST: 'default,not a host!',
       ORCH_AUDIT_RETENTION_DAYS: 'forever',
-      ORCH_MODEL_GATEWAY_ONLY: 'yes',
       ORCH_MODEL_GATEWAY_ANTHROPIC_URL: 'ftp://models.example',
     };
     const config = loadConfig(env);
@@ -161,33 +164,77 @@ describe('variables that left the environment', () => {
     expect(config.sandbox.runnerEnv).not.toHaveProperty('ORCH_AGENT_STOP_GRACE_MS');
     expect(config.sessionTtlHours).toBe(720);
     expect(config.modelGateway.upstreams.anthropic).toBe('https://api.anthropic.com');
-    expect(legacyEnvironmentWarnings(env)).toEqual([
+
+    // Before the import of their area the environment would still have
+    // decided these settings: refusing the value is an error, with the page
+    // where the setting is saved. A constant's built-in value applies anyway.
+    const settings = [
+      { variable: 'ORCH_SESSION_TTL_HOURS', page: 'Settings › Sign-in › Stay signed in for' },
+      { variable: 'ORCH_EGRESS_ALLOWLIST', page: 'Settings › Network › Allowed hosts' },
+      { variable: 'ORCH_AUDIT_RETENTION_DAYS', page: 'Settings › Data › Retention' },
       {
-        message: expect.stringContaining(
-          'environment variables not valid: they are ignored',
-        ) as string,
-        fields: {
-          variables: [
-            { variable: 'ORCH_MONITOR_INTERVAL_MS' },
-            { variable: 'ORCH_AGENT_STOP_GRACE_MS' },
-            { variable: 'ORCH_SESSION_TTL_HOURS', page: 'Settings › Sign-in › Stay signed in for' },
-            { variable: 'ORCH_EGRESS_ALLOWLIST', page: 'Settings › Network › Allowed hosts' },
-            {
-              variable: 'ORCH_AUDIT_RETENTION_DAYS',
-              page: expect.stringMatching(/^Settings › Data/) as string,
-            },
-            {
-              variable: 'ORCH_MODEL_GATEWAY_ONLY',
-              page: expect.stringMatching(/^Settings › Agents and models/) as string,
-            },
-            {
-              variable: 'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
-              page: expect.stringMatching(/^Settings › Agents and models/) as string,
-            },
-          ],
-        },
+        variable: 'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
+        page: 'Settings › Agents and models › Providers',
+      },
+    ];
+    const constants = [
+      { variable: 'ORCH_MONITOR_INTERVAL_MS' },
+      { variable: 'ORCH_AGENT_STOP_GRACE_MS' },
+    ];
+    expect(legacyEnvironmentNotices(env)).toEqual([
+      { level: 'error', message: REFUSED_MESSAGE, fields: { variables: settings } },
+      { level: 'warn', message: NOT_VALID_MESSAGE, fields: { variables: constants } },
+    ]);
+    expect(REFUSED_MESSAGE).toMatch(/refused.*not valid.*Nothing was applied or imported/);
+
+    // Once an area was imported the app decides its settings: the variable
+    // no longer matters, and a value that is not valid is only a warning.
+    expect(legacyEnvironmentNotices(env, new Set(['network', 'data']))).toEqual([
+      {
+        level: 'error',
+        message: REFUSED_MESSAGE,
+        fields: { variables: [settings[0], settings[3]] },
+      },
+      {
+        level: 'warn',
+        message: NOT_VALID_MESSAGE,
+        fields: { variables: [...constants, settings[1], settings[2]] },
       },
     ]);
+    const all = new Set(['signIn', 'network', 'data', 'agents']);
+    expect(legacyEnvironmentNotices(env, all).map(({ level }) => level)).toEqual(['warn']);
+    // Names and pages only.
+    expect(JSON.stringify(legacyEnvironmentNotices(env))).not.toMatch(/forever|ftp:|not a host/);
+  });
+
+  it('falls back to the restrictive side when the default is the permissive one', () => {
+    // Model access: a value that is not valid cannot mean "direct access".
+    for (const value of ['yes', 'TRUE', 'on', 'flase']) {
+      const env = { ...base, ORCH_MODEL_GATEWAY_ONLY: value };
+      expect(loadConfig(env).modelGateway.only, value).toBe(true);
+      expect(legacyEnvironmentNotices(env)).toEqual([
+        {
+          level: 'error',
+          message: REFUSED_MESSAGE,
+          fields: {
+            variables: [
+              {
+                variable: 'ORCH_MODEL_GATEWAY_ONLY',
+                page: 'Settings › Agents and models › Model access',
+              },
+            ],
+          },
+        },
+      ]);
+    }
+    expect(loadConfig(base).modelGateway.only).toBe(false);
+    expect(loadConfig({ ...base, ORCH_MODEL_GATEWAY_ONLY: 'false' }).modelGateway.only).toBe(false);
+    // Allowed hosts: a wildcard, or any rule that is not one, leaves the built-in list alone.
+    for (const value of ['*', '*.com', 'default,*', 'https://example.com/path']) {
+      expect(loadConfig({ ...base, ORCH_EGRESS_ALLOWLIST: value }).egress.allowlist, value).toEqual(
+        loadConfig(base).egress.allowlist,
+      );
+    }
   });
 
   it('still gives the import the value of a variable that became a setting', () => {
@@ -224,10 +271,10 @@ describe('variables that left the environment', () => {
     expect(legacyVariableDefault('ORCH_SANDBOX_ORPHAN_STOP_MINUTES', kubernetes)).toBe(0);
     // The chart of the previous release passed 0: not a change to report.
     expect(
-      legacyEnvironmentWarnings({ ...kubernetes, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '0' }),
+      legacyEnvironmentNotices({ ...kubernetes, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '0' }),
     ).toEqual([]);
     expect(
-      legacyEnvironmentWarnings({ ...base, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '0' }),
+      legacyEnvironmentNotices({ ...base, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '0' }),
     ).toHaveLength(1);
   });
 

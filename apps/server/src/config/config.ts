@@ -234,9 +234,9 @@ const ConfigSchema = z.object({
   ORCH_SANDBOX_DOCKERFILE_BUILDS: bool.default(false),
   // Retired: ignored with a warning (the server learns the capability per image).
   ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: optional(z.string()),
-  CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
-  ANTHROPIC_API_KEY: z.string().min(1).optional(),
-  OPENAI_API_KEY: z.string().min(1).optional(),
+  CLAUDE_CODE_OAUTH_TOKEN: optional(z.string()),
+  ANTHROPIC_API_KEY: optional(z.string()),
+  OPENAI_API_KEY: optional(z.string()),
   ORCH_SANDBOX_IDLE_STOP_MINUTES: z.coerce.number().min(0).max(525600).default(0),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(MIN_SANDBOX_MEMORY_MIB).default(2048),
@@ -276,9 +276,11 @@ const ConfigSchema = z.object({
   ORCH_S3_PREFIX: optional(z.string()),
   ORCH_WEB_DIST: z.string().default(fileURLToPath(new URL('../../../web/dist', import.meta.url))),
   ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(5).default(180),
-  ORCH_GIT_HOST: optional(z.enum(['none', 'github'])),
-  // The GitHub settings are plain text here and checked by resolveGitHost, only
-  // once GitHub is selected: with ORCH_GIT_HOST=none they must not matter.
+  // The git host and the GitHub settings are plain text here and checked by
+  // resolveGitHost, which never stops the server: the App of the environment
+  // is imported as a connection, then ignored. With ORCH_GIT_HOST=none the
+  // GitHub settings must not matter.
+  ORCH_GIT_HOST: optional(z.string()),
   ORCH_GITHUB_APP_ID: optional(z.string()),
   ORCH_GITHUB_APP_PRIVATE_KEY: optional(z.string()),
   ORCH_GITHUB_APP_PRIVATE_KEY_FILE: optional(z.string()),
@@ -607,6 +609,14 @@ export interface AppConfig {
   webDist: string;
   /** Git host integration. */
   gitHost: GitHostConfig;
+  /**
+   * What is wrong with the GitHub App of the environment (`ORCH_GIT_HOST`,
+   * `ORCH_GITHUB_*`), naming variables and never a key or a secret; empty
+   * when it is valid or absent. With a problem `gitHost` is `none`: an App
+   * that is incomplete or not valid is never used or imported, and never
+   * stops the server (the connections live in Settings › Source control).
+   */
+  gitHostProblems: readonly string[];
   /** Seconds between refreshes of an open GitHub pull request without a webhook. */
   githubPollIntervalSeconds: number;
   /** Web Push keys (derived from `ORCH_ENVIRONMENT_KEY`) and subscription cap. */
@@ -754,7 +764,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
         'to seed the admin, or leave both empty to create it on the first-run setup page',
     );
   }
-  const gitHost = resolveGitHost(c);
+  const { gitHost, problems: gitHostProblems } = resolveGitHost(c);
   const observabilityProblems: string[] = [];
   const metrics = readMetricsConfig(
     { host: c.ORCH_METRICS_HOST, port: c.ORCH_METRICS_PORT, token: c.ORCH_METRICS_TOKEN },
@@ -930,6 +940,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     usage: { maxAccountsPerDriver: k.ORCH_USAGE_ACCOUNTS_PER_DRIVER },
     webDist: c.ORCH_WEB_DIST,
     gitHost,
+    gitHostProblems,
     githubPollIntervalSeconds: k.ORCH_GITHUB_POLL_INTERVAL_SECONDS,
     push: {
       ...loadPushConfig(environmentKeys, env.ORCH_PUSH_ENCRYPTION_KEY),
@@ -1138,17 +1149,32 @@ function resolveS3(c: z.infer<typeof ConfigSchema>, store: 'local' | 's3'): S3Bl
  * before this decision. Messages name variables only: the key and the
  * webhook secret never appear in an error.
  *
+ * These variables are on their way out: the App they describe is imported
+ * once as a source control connection, then ignored. So nothing here stops
+ * the server. A selector that names no git host, or an App that is
+ * incomplete or not valid, gives `none` and the list of what is wrong: the
+ * App is not used and not imported, and the start-up log says so.
+ *
  * @param c - Parsed environment.
- * @returns The git host configuration.
- * @throws Error listing every missing or invalid GitHub variable.
+ * @returns The git host configuration, and every missing or invalid
+ *   variable when the environment's App could not be used.
  */
-function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
+function resolveGitHost(c: z.infer<typeof ConfigSchema>): {
+  gitHost: GitHostConfig;
+  problems: string[];
+} {
   const hasApp =
     c.ORCH_GITHUB_APP_ID !== undefined ||
     c.ORCH_GITHUB_APP_PRIVATE_KEY !== undefined ||
     c.ORCH_GITHUB_APP_PRIVATE_KEY_FILE !== undefined;
   const provider = c.ORCH_GIT_HOST ?? (hasApp ? 'github' : 'none');
-  if (provider === 'none') return { provider };
+  if (provider === 'none') return { gitHost: { provider }, problems: [] };
+  if (provider !== 'github') {
+    return {
+      gitHost: { provider: 'none' },
+      problems: ['ORCH_GIT_HOST: must be none or github'],
+    };
+  }
 
   const problems: string[] = [];
   if (c.ORCH_GITHUB_APP_ID === undefined) {
@@ -1195,17 +1221,20 @@ function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
     );
   }
   if (problems.length > 0 || c.ORCH_GITHUB_APP_ID === undefined) {
-    throw new Error(`Invalid configuration: ${problems.join('; ')}`);
+    return { gitHost: { provider: 'none' }, problems };
   }
   return {
-    provider,
-    github: {
-      appId: c.ORCH_GITHUB_APP_ID,
-      privateKey,
-      apiUrl,
-      host,
-      webhookSecret,
+    gitHost: {
+      provider,
+      github: {
+        appId: c.ORCH_GITHUB_APP_ID,
+        privateKey,
+        apiUrl,
+        host,
+        webhookSecret,
+      },
     },
+    problems,
   };
 }
 

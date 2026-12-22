@@ -127,9 +127,15 @@ the upgrade, and no variable of the table below stops the server:
   changed it, in this release and the next one. Each start then logs
   `environment variables deprecated`, with the names. The release after
   that ignores the variable.
-- **A value that is not valid** no longer stops the server. The built-in
-  value or the setting's default applies, and each start logs
-  `environment variables not valid`, with the names.
+- **A value that is not valid** no longer stops the server, and is never
+  applied. For a setting that was not imported yet, the start logs an error,
+  `environment variables refused`, with the variable and the page where the
+  setting is saved: nothing is imported for it, and the safe value applies
+  (the setting's default; for model access, through the gateway; for the
+  allowed hosts, the built-in list alone). For a constant, or a setting
+  imported at an earlier start, the start logs the warning
+  `environment variables not valid`: the built-in value or the saved setting
+  applies.
 
 Once a start logs none of these messages for a variable, remove it from
 `.env`. The new `.env.example` shows what remains.
@@ -187,6 +193,12 @@ Other changes to the example files and the deployment:
   compose no longer gives them a default. They are still read when set
   ([Fake agent](install.md#fake-agent)), so an installation that offers the
   fake agent keeps it.
+- The GitHub App and agent credential variables are imported once
+  ([below](#github-app-and-agent-credentials-of-the-environment)). A GitHub
+  App that is incomplete or not valid no longer stops the server either: it
+  is not used and not imported, and the start logs
+  `the GitHub App of the environment was refused` as an error, with what is
+  wrong. An agent credential variable left empty is read as not set.
 - Variables retired by earlier releases stay ignored, each with its own
   start-up warning: `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES` (the server
   learns from each image whether its runner supports orchestrator prompts),
@@ -301,8 +313,9 @@ audit events. From then on those variables are ignored: the server never
 edits your files, logs at each start that a variable still set is ignored,
 and you can remove them once every server runs this version. When you
 remove the `ORCH_GITHUB_*` variables, remove `ORCH_GIT_HOST=github` too if
-your environment sets it: that selector alone makes the server ask for an App
-id and key, and it stops at start. Removing an
+your environment sets it: left alone, that selector no longer stops the
+server, but each start logs that the GitHub App variables are not valid.
+Removing an
 imported connection or account in the app does not bring its variable back.
 
 What stays the same: sessions without an account use the imported account as

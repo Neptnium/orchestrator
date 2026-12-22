@@ -124,7 +124,8 @@ webhook secret sealed in Postgres.
   then on the `ORCH_GITHUB_*` variables are ignored: remove them from your
   environment when you like. If your environment also sets
   `ORCH_GIT_HOST=github`, remove it with them: left alone, that selector
-  makes the server ask for an App id and key, and it stops at start. The
+  no longer stops the server, but each start logs that the GitHub App
+  variables are not valid. The
   server never edits your files. While the variables are still set, each
   start logs that they are ignored.
 - The imported connection can be checked and removed in the settings like

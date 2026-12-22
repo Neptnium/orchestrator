@@ -1536,7 +1536,11 @@ async function main() {
     'the constant the legacy env file changed is reported as deprecated, and no other',
   );
   assert(
-    !startLog.some((line) => line.includes('environment variables not valid')),
+    !startLog.some(
+      (line) =>
+        line.includes('environment variables not valid') ||
+        line.includes('environment variables refused'),
+    ),
     'no value of the legacy env file is refused',
   );
   log('0b. started from the env file of the previous release');

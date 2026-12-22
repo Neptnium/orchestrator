@@ -101,9 +101,12 @@ Messages and the audit event name variables and settings, never values.
 
 The values the import compares come from
 `apps/server/src/config/legacy-environment.ts`. It reads the variables that
-left the environment apart from the hosting configuration: a value that is
-not valid is ignored with a warning (`environment variables not valid`,
-naming the variable and its page) and never stops the server. The same file
+left the environment apart from the hosting configuration. A value that is
+not valid never stops the server and is never applied or imported: until
+the setting's area is imported the start logs an error
+(`environment variables refused`, naming the variable and its page) and the
+safe value applies; afterwards the variable is ignored with a warning
+(`environment variables not valid`). The same file
 holds the limits that became constants (see
 [Upgrading](upgrade.md#environment-cleanup)).
 

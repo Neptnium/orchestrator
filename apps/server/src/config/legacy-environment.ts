@@ -48,6 +48,12 @@ export interface LegacyVariable<Value> {
    * environment; {@link LegacyVariable.value} otherwise.
    */
   readonly builtIn?: (env: NodeJS.ProcessEnv) => Value;
+  /**
+   * The value when the variable holds something that is not valid, for a
+   * setting whose default is the permissive side: the restrictive value,
+   * rather than a guess at what was meant. The default otherwise.
+   */
+  readonly whenRefused?: Value;
 }
 
 function constant<Value>(
@@ -58,8 +64,12 @@ function constant<Value>(
   return { kind: 'constant', schema, value, ...(builtIn === undefined ? {} : { builtIn }) };
 }
 
-function setting<Value>(value: NoInfer<Value>, schema: z.ZodType<Value>): LegacyVariable<Value> {
-  return { kind: 'setting', schema, value };
+function setting<Value>(
+  value: NoInfer<Value>,
+  schema: z.ZodType<Value>,
+  whenRefused?: NoInfer<Value>,
+): LegacyVariable<Value> {
+  return { kind: 'setting', schema, value, ...(whenRefused === undefined ? {} : { whenRefused }) };
 }
 
 const MIB = 1024 ** 2;
@@ -182,7 +192,8 @@ export const LEGACY_VARIABLES = {
   ORCH_AUDIT_RETENTION_DAYS: setting(0, integer(0, 36_500)),
   ORCH_MODEL_USAGE_RETENTION_DAYS: setting(400, integer(1)),
   // Settings › Agents and models.
-  ORCH_MODEL_GATEWAY_ONLY: setting(false, booleanVariable),
+  // Not valid: agents go through the gateway, the restrictive side.
+  ORCH_MODEL_GATEWAY_ONLY: setting(false, booleanVariable, true),
   ORCH_MODEL_GATEWAY_ANTHROPIC_URL: setting('https://api.anthropic.com', upstreamUrl),
   ORCH_MODEL_GATEWAY_OPENAI_URL: setting('https://api.openai.com', upstreamUrl),
 } as const;
@@ -253,8 +264,12 @@ export function legacyVariableDefault<Name extends LegacyVariableName>(
  *
  * @remarks
  * An empty value means "not set", as compose passes `NAME=` for a variable
- * it interpolates from nothing. A value its schema refuses is ignored and
- * listed: a variable the server no longer needs must not stop it.
+ * it interpolates from nothing. A value its schema refuses is never
+ * applied and is listed: a variable the server no longer needs must not
+ * stop it. The value in effect is then the built-in one, the setting's
+ * default, or the restrictive value where the default is the permissive
+ * side (an allowlist stays the built-in list, model access goes through the
+ * gateway).
  * @param env - Environment, usually `process.env`.
  * @returns The values in effect and the variables to report.
  */
@@ -271,6 +286,8 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
     if (raw === undefined || raw === '') continue;
     const parsed = variable.schema.safeParse(raw);
     if (!parsed.success) {
+      // Never the value that was written, and never a guess: the safe side.
+      if (variable.whenRefused !== undefined) values[name] = variable.whenRefused;
       invalid.push(name);
       continue;
     }
@@ -283,57 +300,93 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
   return { values: values as LegacyValues, set, deprecated, invalid };
 }
 
-/** One warning to log at start-up about the legacy variables. */
-export interface LegacyEnvironmentWarning {
+/** One line to log at start-up about the variables that left the environment. */
+export interface EnvironmentNotice {
+  /** `error` for a value that was refused, `warn` for one that no longer matters. */
+  readonly level: 'warn' | 'error';
   /** The message, without any value. */
   readonly message: string;
   /** The variables concerned and, for a setting, the page that holds it. */
   readonly fields: { readonly variables: readonly { variable: string; page?: string }[] };
 }
 
-function settingsPages(): Map<string, string> {
+/** Message of the notice about constants an installation had changed. */
+export const DEPRECATED_MESSAGE =
+  'environment variables deprecated: their values are built in. They still apply in this release and the next one, and are no longer configurable after that';
+
+/** Message of the notice about values refused before their setting was imported. */
+export const REFUSED_MESSAGE =
+  'environment variables refused: their values are not valid. Nothing was applied or imported for them: the safe value applies until the setting is saved in the app';
+
+/** Message of the notice about values that are not valid and no longer matter. */
+export const NOT_VALID_MESSAGE =
+  'environment variables not valid: they are ignored. A built-in value applies, or the setting saved in the app';
+
+function settingsOf(): Map<string, { area: string; page: string }> {
   return new Map(
     INSTALLATION_SETTING_KEYS.map((key) => {
       const definition = installationSettingDefinition(key);
-      return [definition.legacyVariable, `Settings › ${definition.page}`];
+      return [
+        definition.legacyVariable,
+        { area: definition.area, page: `Settings › ${definition.page}` },
+      ];
     }),
   );
 }
 
 /**
- * Says what an operator should know about the legacy variables still set:
- * the constants whose value still applies but will not, and the values that
- * were ignored because they are not valid.
+ * Says what an operator should know about the legacy variables still set,
+ * once per start.
  *
  * @remarks
+ * Three notices at most, each naming its variables and never a value:
+ *
+ * - constants an installation had changed: the value still applies, for
+ *   two releases (warning);
+ * - values that are not valid, for a setting whose area was not imported
+ *   yet: the environment would still have decided, so the refusal is an
+ *   error. Nothing is applied or imported for them, and the notice names
+ *   the page where the setting is saved;
+ * - values that are not valid and no longer matter: a constant (the
+ *   built-in value applies), or a setting whose area was imported before
+ *   this start (the app decides), as a warning.
+ *
  * A setting's variable that holds a valid value is not reported here: the
  * import of its area logs what it took, and later what it ignores
- * (`runEnvironmentImport`). Messages name variables and pages, never values.
+ * (`runEnvironmentImport`).
  * @param env - Environment, usually `process.env`.
- * @returns The warnings to log, none when the environment is clean.
+ * @param imported - Areas whose import was recorded before this start
+ *   (`installation_settings_imports`). Without it every area counts as not
+ *   imported, the strict side.
+ * @returns The notices to log, none when the environment is clean.
  */
-export function legacyEnvironmentWarnings(env: NodeJS.ProcessEnv): LegacyEnvironmentWarning[] {
+export function legacyEnvironmentNotices(
+  env: NodeJS.ProcessEnv,
+  imported: ReadonlySet<string> = new Set(),
+): EnvironmentNotice[] {
   const { deprecated, invalid } = readLegacyEnvironment(env);
-  const warnings: LegacyEnvironmentWarning[] = [];
+  const settings = settingsOf();
+  const notices: EnvironmentNotice[] = [];
   if (deprecated.length > 0) {
-    warnings.push({
-      message:
-        'environment variables deprecated: their values are now built in. They still apply in this release and the next one, then are ignored',
+    notices.push({
+      level: 'warn',
+      message: DEPRECATED_MESSAGE,
       fields: { variables: deprecated.map((variable) => ({ variable })) },
     });
   }
-  if (invalid.length > 0) {
-    const pages = settingsPages();
-    warnings.push({
-      message:
-        'environment variables not valid: they are ignored, and the server no longer needs them',
-      fields: {
-        variables: invalid.map((variable) => {
-          const page = legacyVariableKind(variable) === 'setting' ? pages.get(variable) : undefined;
-          return page === undefined ? { variable } : { variable, page };
-        }),
-      },
-    });
+  const refused: { variable: string; page: string }[] = [];
+  const ignored: { variable: string; page?: string }[] = [];
+  for (const variable of invalid) {
+    const setting = legacyVariableKind(variable) === 'setting' ? settings.get(variable) : undefined;
+    if (setting === undefined) ignored.push({ variable });
+    else if (imported.has(setting.area)) ignored.push({ variable, page: setting.page });
+    else refused.push({ variable, page: setting.page });
   }
-  return warnings;
+  if (refused.length > 0) {
+    notices.push({ level: 'error', message: REFUSED_MESSAGE, fields: { variables: refused } });
+  }
+  if (ignored.length > 0) {
+    notices.push({ level: 'warn', message: NOT_VALID_MESSAGE, fields: { variables: ignored } });
+  }
+  return notices;
 }

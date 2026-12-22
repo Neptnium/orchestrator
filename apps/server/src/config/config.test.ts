@@ -359,18 +359,21 @@ describe('config: git host', () => {
     .toString();
   const app = { ...base, ORCH_GITHUB_APP_ID: '424242', ORCH_GITHUB_APP_PRIVATE_KEY: pem };
 
+  /**
+   * What is wrong with the GitHub App of an environment. The App is then
+   * refused: not used, not imported, and never a reason to stop the server
+   * (the connections live in Settings › Source control).
+   */
   function problem(env: Record<string, string>): string {
-    try {
-      loadConfig(env);
-    } catch (error) {
-      const message = (error as Error).message;
-      // Whatever is wrong, the key never appears in the message.
-      for (const line of pem.split('\n').filter((part) => part.length > 20)) {
-        expect(message).not.toContain(line);
-      }
-      return message;
+    const config = loadConfig(env);
+    expect(config.gitHost).toEqual({ provider: 'none' });
+    expect(config.gitHostProblems.length).toBeGreaterThan(0);
+    const message = config.gitHostProblems.join('; ');
+    // Whatever is wrong, the key never appears in the message.
+    for (const line of pem.split('\n').filter((part) => part.length > 20)) {
+      expect(message).not.toContain(line);
     }
-    throw new Error('expected the configuration to be refused');
+    return message;
   }
 
   it('is not configured by default: the server needs no GitHub setting', () => {
@@ -430,7 +433,7 @@ describe('config: git host', () => {
       'git hub.com',
     ]) {
       expect(problem({ ...app, ORCH_GITHUB_HOST: invalid })).toBe(
-        'Invalid configuration: ORCH_GITHUB_HOST: must be the host of repository URLs, ' +
+        'ORCH_GITHUB_HOST: must be the host of repository URLs, ' +
           'for example github.com (no scheme, no path, no default port)',
       );
     }
@@ -504,9 +507,7 @@ describe('config: git host', () => {
           ORCH_GITHUB_APP_ID: '424242',
           ORCH_GITHUB_APP_PRIVATE_KEY_FILE: join(dir, 'missing.pem'),
         }),
-      ).toBe(
-        'Invalid configuration: ORCH_GITHUB_APP_PRIVATE_KEY_FILE: cannot read the file (ENOENT)',
-      );
+      ).toBe('ORCH_GITHUB_APP_PRIVATE_KEY_FILE: cannot read the file (ENOENT)');
       expect(problem({ ...app, ORCH_GITHUB_APP_PRIVATE_KEY_FILE: file })).toContain(
         'set either this or ORCH_GITHUB_APP_PRIVATE_KEY_FILE, not both',
       );
@@ -517,7 +518,7 @@ describe('config: git host', () => {
 
   it('refuses an incomplete GitHub App configuration', () => {
     expect(problem({ ...base, ORCH_GIT_HOST: 'github' })).toBe(
-      'Invalid configuration: ORCH_GITHUB_APP_ID: required for the GitHub git host; ' +
+      'ORCH_GITHUB_APP_ID: required for the GitHub git host; ' +
         'ORCH_GITHUB_APP_PRIVATE_KEY: required for the GitHub git host (or ORCH_GITHUB_APP_PRIVATE_KEY_FILE)',
     );
     expect(problem({ ...base, ORCH_GITHUB_APP_ID: '424242' })).toContain(
@@ -532,7 +533,7 @@ describe('config: git host', () => {
     const lines = pem.split('\n');
     const damaged = [lines[0], 'AAAA', ...lines.slice(2)].join('\n');
     expect(problem({ ...app, ORCH_GITHUB_APP_PRIVATE_KEY: damaged })).toBe(
-      'Invalid configuration: ORCH_GITHUB_APP_PRIVATE_KEY: not an unencrypted PEM private key',
+      'ORCH_GITHUB_APP_PRIVATE_KEY: not an unencrypted PEM private key',
     );
     const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' })
       .privateKey.export({ type: 'pkcs8', format: 'pem' })
@@ -565,7 +566,13 @@ describe('config: git host', () => {
     const weak = problem({ ...app, ORCH_GITHUB_WEBHOOK_SECRET: 'short-secret' });
     expect(weak).toContain('ORCH_GITHUB_WEBHOOK_SECRET');
     expect(weak).not.toContain('short-secret');
-    expect(problem({ ...app, ORCH_GIT_HOST: 'gitlab' })).toContain('ORCH_GIT_HOST');
+    expect(problem({ ...app, ORCH_GIT_HOST: 'gitlab' })).toBe(
+      'ORCH_GIT_HOST: must be none or github',
+    );
+    // A valid App, or none at all, has nothing to report.
+    expect(loadConfig(app).gitHostProblems).toEqual([]);
+    expect(loadConfig(base).gitHostProblems).toEqual([]);
+    expect(loadConfig({ ...app, ORCH_GIT_HOST: 'none' }).gitHostProblems).toEqual([]);
     expect(problem({ ...app, ORCH_GITHUB_APP_ID: 'a b/c' })).toContain('ORCH_GITHUB_APP_ID');
   });
 });
