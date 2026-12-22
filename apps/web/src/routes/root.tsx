@@ -2,7 +2,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import { createRootRouteWithContext, Link, Outlet } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { errorMessage, needsReloadAfterUpdate } from '../lib/http';
-import { reloadForNewVersion } from '../lib/web-build';
+import { NewVersionNotice } from '../components/NewVersionNotice';
+import { reloadForNewVersion, useNewVersionAvailable, useShellNoticeShown } from '../lib/web-build';
 import { Button } from '../ui/Button';
 import { Wordmark } from '../ui/Wordmark';
 
@@ -83,13 +84,18 @@ function ErrorPage({ error }: { error: unknown }) {
 }
 
 /**
- * Root layout: every page renders inside a V2 page root.
+ * Root layout: every page renders inside a V2 page root. Outside the
+ * signed-in shell (sign-in, invitations, public pages), the new version
+ * notice is drawn here, above the page; the shell draws its own.
  *
  * @returns The layout.
  */
 function RootLayout() {
+  const available = useNewVersionAvailable();
+  const inShell = useShellNoticeShown();
   return (
     <div className={PAGE_CLASSES}>
+      {available && !inShell && <NewVersionNotice compact={false} className="m-3" />}
       <Outlet />
     </div>
   );

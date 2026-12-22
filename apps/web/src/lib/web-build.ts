@@ -1,5 +1,5 @@
 import { isWebBuildId, WEB_BUILD_META } from '@app/protocol';
-import { useSyncExternalStore } from 'react';
+import { useLayoutEffect, useSyncExternalStore } from 'react';
 
 /*
  * Whether the server now serves another build of the web app than the one
@@ -28,7 +28,20 @@ function pageBuild(): string | null {
 /** This tab's id, or null when it has none. */
 let ownBuild: string | null = pageBuild();
 let newVersion = false;
+/** How many shell banners are mounted to show the notice (0 or 1). */
+let shellSlots = 0;
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 /**
  * Notes the build id an API answer carried.
@@ -39,7 +52,7 @@ export function noteServerBuild(serverBuild: string | null): void {
   if (newVersion || ownBuild === null || !isWebBuildId(serverBuild)) return;
   if (serverBuild === ownBuild) return;
   newVersion = true;
-  for (const listener of listeners) listener();
+  notify();
 }
 
 /**
@@ -57,16 +70,33 @@ export function isNewVersionAvailable(): boolean {
  * @returns Whether a newer build is available.
  */
 export function useNewVersionAvailable(): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    isNewVersionAvailable,
-    isNewVersionAvailable,
-  );
+  return useSyncExternalStore(subscribe, isNewVersionAvailable, isNewVersionAvailable);
+}
+
+/**
+ * Marks, while the calling component is mounted, that the signed-in shell
+ * shows the notice: the root layout then does not draw a second one.
+ */
+export function useShellNoticeSlot(): void {
+  useLayoutEffect(() => {
+    shellSlots += 1;
+    notify();
+    return () => {
+      shellSlots -= 1;
+      notify();
+    };
+  }, []);
+}
+
+/**
+ * Tells whether the signed-in shell shows the notice (see
+ * {@link useShellNoticeSlot}).
+ *
+ * @returns True while a shell banner slot is mounted.
+ */
+export function useShellNoticeShown(): boolean {
+  const shown = () => shellSlots > 0;
+  return useSyncExternalStore(subscribe, shown, shown);
 }
 
 /** Reloads the page onto the build the server now serves. */
@@ -83,5 +113,5 @@ export function reloadForNewVersion(): void {
 export function resetWebBuildForTests(build: string | null): void {
   ownBuild = build;
   newVersion = false;
-  for (const listener of listeners) listener();
+  notify();
 }

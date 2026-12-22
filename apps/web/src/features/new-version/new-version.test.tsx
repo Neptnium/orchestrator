@@ -68,3 +68,16 @@ it('shows the parse error as before while the builds are the same', async () => 
   await waitFor(() => hasText(`Unexpected response from GET ${AGENTS_SETTINGS_PATH}`));
   expect(banner()).toBeNull();
 });
+
+it('shows the notice with its Reload on pages outside the signed-in shell, once in the shell', async () => {
+  noteServerBuild('build-b');
+  await renderApp({ route: '/login', authenticated: false });
+  await waitFor(banner);
+  click(button('Reload'));
+  expect(reloadForNewVersion).toHaveBeenCalledOnce();
+  cleanup();
+
+  await renderApp({ route: AGENTS_SETTINGS_PAGE_PATH });
+  await waitFor(() => hasText('Agents and models'));
+  expect(document.querySelectorAll('section[aria-label="New version"]')).toHaveLength(1);
+});

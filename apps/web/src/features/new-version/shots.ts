@@ -28,7 +28,8 @@ function newerServer(): void {
   };
 }
 
-// The banner over a settings page, and a page whose answer no longer parses.
+// The banner over a settings page, on the sign-in page, and a page whose
+// answer no longer parses.
 export default [
   {
     order: 300,
@@ -37,6 +38,14 @@ export default [
         name: 'new-version-banner',
         route: AGENTS_SETTINGS_PAGE_PATH,
         mock: { organizationAccount: organizationAccount('owner', true) },
+        initScript: newerServer,
+        waitFor: 'section[aria-label="New version"]',
+      },
+      {
+        // Outside the signed-in shell: the root layout draws the notice.
+        name: 'new-version-login',
+        route: '/login',
+        authenticated: false,
         initScript: newerServer,
         waitFor: 'section[aria-label="New version"]',
       },
