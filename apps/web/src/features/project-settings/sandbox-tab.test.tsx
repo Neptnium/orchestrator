@@ -170,6 +170,21 @@ describe('Sandbox tab inherited fields', () => {
     expect(patches(app.requests)[1]).toEqual({ settings: { sandboxResources: null } });
   });
 
+  it('saves a value under a maximum another administrator raised since the tab read it', async () => {
+    // The tab read 4 vCPU; the server now allows more and accepts 5.
+    const { app, server } = await openSandbox();
+    const cpu = await waitFor(() => {
+      const field = sizeField(CPU);
+      return field.placeholder === '2' ? field : null;
+    });
+    typeInto(cpu, '5');
+    click(buttonNamed('Save sandbox size'));
+    await waitFor(() => server.project().settings.sandboxResources?.default?.cpus === 5);
+    expect(patches(app.requests)).toEqual([
+      { settings: { sandboxResources: { default: { cpus: 5 } } } },
+    ]);
+  });
+
   it('lets the server decide a value above the cached maximum, and rereads the maximum', async () => {
     // Another administrator may have raised the maximum since the tab read it.
     const { app, server } = await openSandbox();

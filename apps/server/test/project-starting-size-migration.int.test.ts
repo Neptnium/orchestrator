@@ -244,6 +244,17 @@ it('keeps the starting size each project had and drops its other sandbox caps', 
     const copied = await insert('copied', { sandboxResources: { default: { cpus: 3 } } });
     await up(db);
     expect(await read(copied)).toEqual({});
+    // The variable, set: 4 vCPU decides before the import.
+    const variable = process.env.ORCH_SANDBOX_CPUS;
+    process.env.ORCH_SANDBOX_CPUS = '4';
+    try {
+      const fromVariable = await insert('variable', { sandboxResources: { default: { cpus: 3 } } });
+      await up(db);
+      expect(await read(fromVariable)).toEqual({ sandboxResources: { default: { cpus: 3 } } });
+    } finally {
+      if (variable === undefined) delete process.env.ORCH_SANDBOX_CPUS;
+      else process.env.ORCH_SANDBOX_CPUS = variable;
+    }
     await sql`insert into installation_settings_imports (area) values ('sandboxes')`.execute(db);
     const imported = await insert('imported', { sandboxResources: { default: { cpus: 3 } } });
     await up(db);
