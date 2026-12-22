@@ -26,7 +26,6 @@ import type { ColumnType, Generated, Selectable } from 'kysely';
 import type { TaskSyncItemsTable, TaskSyncRulesTable } from '../task-sync/task-sync-tables.js';
 import type {
   AgentAccountAgent,
-  AgentExecutionMode,
   Continuation,
   HandoffRequest,
   AgentAccountKind,
@@ -572,11 +571,6 @@ export interface SessionsTable {
   sandbox_id: string | null;
   name: string;
   driver: string;
-  /**
-   * Legacy: always `in_sandbox` since the agent host mode was removed. Kept
-   * for the organization policy check that still reads it.
-   */
-  agent_execution_mode: Generated<AgentExecutionMode>;
   /** True once Codex uses the gateway, false if a local login may exist, null before credential lookup. */
   codex_gateway_only: Generated<boolean | null>;
   agent_account_id: Generated<string | null>;

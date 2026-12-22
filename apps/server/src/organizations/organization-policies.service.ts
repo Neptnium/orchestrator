@@ -310,7 +310,6 @@ export class OrganizationPoliciesService {
         'sessions.driver',
         'sessions.model',
         'sessions.approval_mode',
-        'sessions.agent_execution_mode',
       ])
       .where('sessions.sandbox_id', '=', sandboxId)
       .orderBy('sessions.created_at')

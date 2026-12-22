@@ -6,12 +6,14 @@ import type { Db } from '../database.js';
  * their sandbox.
  *
  * @remarks
- * - Sessions recorded as `agent_host` are set to `in_sandbox`: their runner
- *   starts their own driver at the next wake.
+ * - The sessions' `agent_execution_mode` column goes: a session recorded as
+ *   `agent_host` runs in its sandbox, where its runner starts its own driver
+ *   at the next wake.
  * - The leased turn mailboxes, and the gateway tokens issued to a host
  *   for one of their turns, are deleted.
  * - The mode is stripped from stored project settings and from the
- *   `session.attach` commands still stored for a runner.
+ *   `session.attach` commands still stored for a runner, and the policy field
+ *   that limited the modes from organization policies.
  *
  * A session that ran Claude Code on a host (an experimental flag) lives in a
  * sandbox built from the base image, which has no Claude Code: the
@@ -31,8 +33,7 @@ export async function up(db: Db): Promise<void> {
     );
   }
   await sql`
-    update sessions set agent_execution_mode = 'in_sandbox'
-    where agent_execution_mode = 'agent_host';
+    alter table sessions drop column agent_execution_mode;
 
     drop table agent_host_turns;
 
@@ -48,16 +49,23 @@ export async function up(db: Db): Promise<void> {
 
     update runner_tokens set scopes = array_remove(scopes, 'agent_host')
     where 'agent_host' = any(scopes);
+
+    update organizations set policy = policy - 'allowedAgentExecutionModes'
+    where policy ? 'allowedAgentExecutionModes';
   `.execute(db);
 }
 
 /**
- * Recreates the empty mailbox table and token columns, so that an earlier
- * server can start. The removed mode and its stored values do not come back.
+ * Recreates the sessions' mode column (every session `in_sandbox`), the
+ * empty mailbox table and the token columns, so that an earlier server can
+ * start. The removed mode and its stored values do not come back.
  * @param db - Database in the migration transaction.
  */
 export async function down(db: Db): Promise<void> {
   await sql`
+    alter table sessions add column agent_execution_mode text not null default 'in_sandbox'
+      check (agent_execution_mode in ('in_sandbox', 'agent_host'));
+
     alter table model_gateway_tokens add column host_turn_id uuid;
     alter table model_gateway_tokens add column host_connection_id uuid;
     alter table model_gateway_tokens add constraint hosted_model_token_complete

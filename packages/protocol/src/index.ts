@@ -19,7 +19,6 @@ export * from './agent-errors.js';
 export * from './agent-recovery.js';
 export * from './agent-account-selection.js';
 export * from './agent-credential.js';
-export * from './agent-host.js';
 export * from './model-gateway.js';
 export * from './model-routing.js';
 export * from './agent.js';

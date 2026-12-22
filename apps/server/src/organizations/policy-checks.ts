@@ -13,7 +13,6 @@ import {
   parseEgressRule,
   sandboxImageRegistry,
   SESSION_ROLES,
-  type AgentExecutionMode,
   type EgressRule,
   type PolicyLayers,
   type PolicyViolation,
@@ -177,14 +176,12 @@ export function mcpPolicyViolations(
  * @param layers - Applicable policies.
  * @param settings - Project settings with legacy defaults filled in.
  * @param config - Deployment capabilities and defaults.
- * @param executionMode - The mode recorded on a session that already exists.
  * @returns The violations that would block a session.
  */
 export function projectPolicyViolations(
   layers: PolicyLayers,
   settings: ProjectSettings | null,
   config: AppConfig,
-  executionMode: AgentExecutionMode = settings?.agentExecutionMode ?? config.agentHost.defaultMode,
 ): PolicyViolation[] {
   const violations = [
     ...imagePolicyViolations(layers, settings?.sandboxImage ?? null),
@@ -200,17 +197,6 @@ export function projectPolicyViolations(
         )),
   ];
   for (const { scope, policy } of layers) {
-    if (
-      policy.allowedAgentExecutionModes !== undefined &&
-      !policy.allowedAgentExecutionModes.includes(executionMode)
-    ) {
-      violations.push({
-        scope,
-        policy: 'allowedAgentExecutionModes',
-        field: 'agentExecutionMode',
-        message: `Agent execution mode ${executionMode} is outside the ${scope} policy allowlist.`,
-      });
-    }
     if (
       policy.requireRestrictedEgress === true &&
       (config.egress.mode !== 'restricted' || config.sandbox.provider !== 'docker')

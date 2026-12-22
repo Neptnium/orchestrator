@@ -535,11 +535,6 @@ export interface AppConfig {
   internalUrl: string | null;
   /** Offer the fake driver for new sessions. */
   fakeAgentEnabled: boolean;
-  /**
-   * Legacy: where sessions run. Always `in_sandbox` since the agent host mode
-   * was removed; kept for the organization policy check that still reads it.
-   */
-  agentHost: { readonly defaultMode: 'in_sandbox' };
   /** Sandbox settings. */
   sandbox: {
     idleStopMinutes: number;
@@ -946,7 +941,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     instanceId: c.ORCH_INSTANCE_ID,
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
     fakeAgentEnabled: c.ORCH_FAKE_AGENT_ENABLED ?? env.NODE_ENV !== 'production',
-    agentHost: { defaultMode: 'in_sandbox' },
     sandbox: {
       idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       suspendOnShutdown:

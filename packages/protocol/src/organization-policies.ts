@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { AgentExecutionModeSchema } from './agent-host.js';
 import { ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AgentDriverIdSchema, IdSchema } from './common.js';
 import { EgressRuleTextSchema } from './egress.js';
@@ -175,7 +174,6 @@ export const ApprovalsToMergeSchema = z.int().min(0).max(MAX_APPROVALS_TO_MERGE)
  * {@link effectiveApprovalsToMerge}.
  */
 export const OrganizationPolicySchema = z.strictObject({
-  allowedAgentExecutionModes: z.array(AgentExecutionModeSchema).max(2).optional(),
   allowedAgents: z.array(AgentDriverIdSchema).max(20).optional(),
   allowedModels: z.partialRecord(AgentDriverIdSchema, z.array(ModelIdSchema).max(100)).optional(),
   maxApprovalMode: ApprovalModeSchema.optional(),

@@ -265,6 +265,10 @@ changes. Otherwise:
    Until then they are ignored, whatever their value, and the server logs
    one warning at startup that names those still set.
 
+The organization policy "Limit agent execution modes"
+(`allowedAgentExecutionModes`) goes with the mode: the migration removes it
+from stored policies, and the policies API refuses it like any unknown field.
+
 Sessions that ran Claude Code on the host (the experimental
 `ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE` flag) live in a sandbox built from the
 base image, which has no Claude Code: the migration logs how many there

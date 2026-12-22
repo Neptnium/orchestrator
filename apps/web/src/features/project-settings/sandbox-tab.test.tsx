@@ -183,10 +183,9 @@ describe('Sandbox tab inherited fields', () => {
   });
 
   it('no longer offers where agents run, even for a project that stored the removed mode', async () => {
-    await openSandbox({
-      ...settingsProjectInOrganization,
-      settings: { ...settingsProjectInOrganization.settings, agentExecutionMode: 'agent_host' },
-    });
+    // As an older server could still send it.
+    const legacy = { ...settingsProjectInOrganization.settings, agentExecutionMode: 'agent_host' };
+    await openSandbox({ ...settingsProjectInOrganization, settings: legacy });
     const dialog = settingsDialog()!;
     expect(hasText('Share the orchestrator sandbox', dialog)).toBe(true);
     expect(dialog.querySelector('select[aria-label="Agent execution"]')).toBeNull();

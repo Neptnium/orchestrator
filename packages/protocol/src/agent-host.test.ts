@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyProjectSettingsPatch,
+  OrganizationPolicySchema,
   parseRunnerMessage,
   parseServerMessage,
   ProjectSettingsPatchSchema,
@@ -14,7 +15,8 @@ const COMMAND = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60';
 
 // The agent host execution mode was removed: what an older peer, a stored
 // command or stored settings still say about it must parse, read as the
-// only mode left (the agent runs in the sandbox).
+// only mode left (the agent runs in the sandbox). Stored organization
+// policies lose the field in the migration that removed the mode.
 describe('the removed agent host mode', () => {
   it('drops the mode from a stored or resent session.attach command', () => {
     const message = parseServerMessage(
@@ -75,6 +77,14 @@ describe('the removed agent host mode', () => {
       false,
     );
     const stored = ProjectSettingsSchema.parse({ agentExecutionMode: 'agent_host' });
+    expect(stored).not.toHaveProperty('agentExecutionMode');
     expect(applyProjectSettingsPatch(stored, patch)).not.toHaveProperty('agentExecutionMode');
+  });
+
+  it('no longer has the organization policy field that limited the modes', () => {
+    expect(OrganizationPolicySchema.safeParse({ allowedAgents: ['fake'] }).success).toBe(true);
+    expect(
+      OrganizationPolicySchema.safeParse({ allowedAgentExecutionModes: ['in_sandbox'] }).success,
+    ).toBe(false);
   });
 });

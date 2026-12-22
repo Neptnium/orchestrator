@@ -22,8 +22,7 @@ describe('config', () => {
       ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: 'not-a-boolean',
       ORCH_AGENT_HOST_URL: 'wss://server.example.com/api/runner/agent-host',
     };
-    const config = loadConfig({ ...base, ...retired });
-    expect(config.agentHost).toEqual({ defaultMode: 'in_sandbox' });
+    expect(() => loadConfig({ ...base, ...retired })).not.toThrow();
     expect(retiredAgentHostVariables({ ...base, ...retired })).toEqual([
       'ORCH_AGENT_EXECUTION_MODE',
       'ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE',

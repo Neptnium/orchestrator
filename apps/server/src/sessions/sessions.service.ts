@@ -862,7 +862,7 @@ export class SessionsService {
   private async checkStartPolicy(tx: Tx, project: ProjectRow | null, agent: RoleAgent) {
     const settings = project === null ? null : projectSettingsOf(project);
     const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
-    const projectViolations = projectPolicyViolations(layers, settings, this.config, 'in_sandbox');
+    const projectViolations = projectPolicyViolations(layers, settings, this.config);
     requirePolicy(
       this.config.fakeAgentEnabled || settings === null
         ? projectViolations

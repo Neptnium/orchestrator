@@ -6,7 +6,7 @@ import { createDatabase, migrateToLatest } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
 import { createTestDatabase } from './harness.js';
 
-const removal = '0999-remove-agent-host';
+const removal = '0942-remove-agent-host';
 
 it('returns hosted sessions to their sandbox and drops what only the agent host mode used', async () => {
   const database = await createTestDatabase();
@@ -25,8 +25,11 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
     const organizationId = randomUUID();
     const projectId = randomUUID();
     const sandboxId = randomUUID();
-    await sql`insert into organizations (id, name, slug, is_default)
-      values (${organizationId}, 'Hosted', 'hosted', true)`.execute(db);
+    await sql`insert into organizations (id, name, slug, is_default, policy)
+      values (${organizationId}, 'Hosted', 'hosted', true, ${JSON.stringify({
+        allowedAgentExecutionModes: ['agent_host'],
+        allowedAgents: ['fake'],
+      })}::jsonb)`.execute(db);
     await sql`insert into users (id, email, password_hash, current_organization_id)
       values (${ownerId}, 'hosted-migration@example.com', 'x', ${organizationId})`.execute(db);
     await sql`insert into projects
@@ -89,12 +92,8 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
 
     expect(await migrateToLatest(db)).toContain(removal);
 
-    const modes = await sql<{ id: string; agent_execution_mode: string }>`
-      select id, agent_execution_mode from sessions order by id`.execute(db);
-    expect(new Set(modes.rows.map((row) => row.agent_execution_mode))).toEqual(
-      new Set(['in_sandbox']),
-    );
-    expect(modes.rows.map(({ id }) => id).sort()).toEqual(
+    const sessions = await sql<{ id: string }>`select id from sessions`.execute(db);
+    expect(sessions.rows.map(({ id }) => id).sort()).toEqual(
       [hostedFake, hostedClaude, inSandbox].sort(),
     );
     // Only the real agent that ran on a host is reported: its sandbox has no CLI.
@@ -102,6 +101,9 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
       sessions: 1,
     });
 
+    const policy = await sql<{ policy: unknown }>`
+      select policy from organizations where id = ${organizationId}`.execute(db);
+    expect(policy.rows[0]?.policy).toEqual({ allowedAgents: ['fake'] });
     const settings = await sql<{ settings: unknown }>`
       select settings from projects where id = ${projectId}`.execute(db);
     expect(settings.rows[0]?.settings).toEqual({ shareOrchestratorSandbox: true });
@@ -121,8 +123,10 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
       where table_schema = current_schema() and table_name = 'agent_host_turns'
       union all
       select table_name, column_name from information_schema.columns
-      where table_schema = current_schema() and table_name = 'model_gateway_tokens'
-        and column_name in ('host_turn_id', 'host_connection_id')`.execute(db);
+      where table_schema = current_schema() and (
+        (table_name = 'model_gateway_tokens'
+          and column_name in ('host_turn_id', 'host_connection_id'))
+        or (table_name = 'sessions' and column_name = 'agent_execution_mode'))`.execute(db);
     expect(leftovers.rows).toEqual([]);
     expect(await migrateToLatest(db)).toEqual([]);
   } finally {

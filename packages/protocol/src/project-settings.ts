@@ -1,6 +1,5 @@
 import { IdSchema } from './common.js';
 import { z } from 'zod';
-import { AgentExecutionModeSchema } from './agent-host.js';
 import { ProjectMcpServersSchema } from './project-mcp.js';
 import {
   SandboxResourceLimitsInputSchema,
@@ -143,11 +142,6 @@ export const ProjectSettingsSchema = z.object({
   sandboxImage: ProjectSandboxImageSchema.nullable().default(null),
   sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().default(null),
   shareOrchestratorSandbox: z.boolean().default(false),
-  /**
-   * Legacy: the removed agent host mode. Nothing writes it any more and the
-   * migration that removed the mode stripped it from stored settings.
-   */
-  agentExecutionMode: AgentExecutionModeSchema.optional(),
   mcpServers: ProjectMcpServersSchema.default([]),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
   merges: ProjectMergeSettingsSchema.prefault({}),
