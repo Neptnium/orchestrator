@@ -227,6 +227,14 @@ describe('merge requests', () => {
     expect(details).toMatchObject({ title: 'Draft: Again', draft: true });
     const error = await failure(gitlab.updatePullRequest(repo, merge.iid, { title: ' ' }));
     expect(error.kind).toBe('validation');
+    // Title, description and draft state in one write: never half-applied.
+    const before = fake.requestsTo('PUT', /\/merge_requests\/\d+$/).length;
+    await gitlab.updatePullRequest(repo, merge.iid, {
+      title: 'All',
+      body: 'At once',
+      draft: false,
+    });
+    expect(fake.requestsTo('PUT', /\/merge_requests\/\d+$/).length - before).toBe(1);
   });
 
   it('answers validation when the branch already has an open merge request', async () => {

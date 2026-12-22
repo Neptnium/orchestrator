@@ -33,6 +33,11 @@ export const RunnerPullRequestEditSchema = z
      * session's own pull request's (a same number in another repository).
      */
     url: z.string().max(2000).optional(),
+    /**
+     * The repository `--repo` / `-R` named (`owner/name`, `host/owner/name`
+     * or a URL): refused unless it is the session's pull request's.
+     */
+    repository: z.string().max(500).optional(),
     /** New title. */
     title: z.string().trim().min(1).max(MAX_PULL_REQUEST_TITLE_LENGTH).optional(),
     /** New description (Markdown); may be empty. */
@@ -59,8 +64,9 @@ export type RunnerPullRequestEdit = z.infer<typeof RunnerPullRequestEditSchema>;
  *   changes, for instance).
  * - `rate_limited`: the session asked the git host too often (the limit it
  *   shares with opening one); the message says when to try again.
- * - `host_error`: the git host refused or failed, or changed only part of
- *   it (the message says which).
+ * - `partial`: the git host made part of it (the title and description)
+ *   and refused the rest (the draft state); the message says which.
+ * - `host_error`: the git host refused or failed; nothing changed.
  */
 export const PullRequestEditErrorCodeSchema = z.enum([
   'no_pull_request',
@@ -69,6 +75,7 @@ export const PullRequestEditErrorCodeSchema = z.enum([
   'closed',
   'unsupported',
   'rate_limited',
+  'partial',
   'host_error',
 ]);
 

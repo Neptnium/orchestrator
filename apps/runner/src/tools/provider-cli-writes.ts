@@ -27,6 +27,8 @@ export type CliCommand =
       number?: number;
       /** The URL the command named it by, checked by the server against the session's own. */
       url?: string;
+      /** The repository `--repo` / `-R` named, checked by the server against the session's own. */
+      repository?: string;
       title?: string;
       body?: { text: string } | { file: string };
       draft?: boolean;
@@ -35,7 +37,7 @@ export type CliCommand =
 /** How one option of a mapped command is read. */
 interface OptionSpec {
   /** Field it sets. */
-  key: 'title' | 'body' | 'bodyFile' | 'draft' | 'ready' | 'undo' | 'ignore';
+  key: 'title' | 'body' | 'bodyFile' | 'draft' | 'ready' | 'undo' | 'repository' | 'ignore';
   /** Whether it takes a value. */
   value: boolean;
 }
@@ -47,6 +49,7 @@ const body: OptionSpec = { key: 'body', value: true };
 const bodyFile: OptionSpec = { key: 'bodyFile', value: true };
 const draft: OptionSpec = { key: 'draft', value: false };
 const ignore: OptionSpec = { key: 'ignore', value: false };
+const repository: OptionSpec = { key: 'repository', value: true };
 
 /** The options each mapped command honours; any other is refused by name. */
 const SPECS = {
@@ -61,6 +64,8 @@ const SPECS = {
     '-d': draft,
   },
   'gh pr edit': {
+    '--repo': repository,
+    '-R': repository,
     '--title': title,
     '-t': title,
     '--body': body,
@@ -68,7 +73,11 @@ const SPECS = {
     '--body-file': bodyFile,
     '-F': bodyFile,
   },
-  'gh pr ready': { '--undo': { key: 'undo', value: false } },
+  'gh pr ready': {
+    '--undo': { key: 'undo', value: false },
+    '--repo': repository,
+    '-R': repository,
+  },
   'glab mr create': {
     '--title': title,
     '-t': title,
@@ -81,6 +90,8 @@ const SPECS = {
     '--no-editor': ignore,
   },
   'glab mr update': {
+    '--repo': repository,
+    '-R': repository,
     '--title': title,
     '-t': title,
     '--description': body,
@@ -302,16 +313,8 @@ export function classifyCliCommand(cli: ProviderCli, args: readonly string[]): C
         ? ('glab mr update' as const)
         : null;
   if (edit !== null) {
-    // The command changes the session's own pull request: no other repository.
-    const leading = args
-      .slice(0, rest)
-      .find((arg) => LEADING_VALUE.has(arg) || arg.startsWith('--repo='));
-    if (leading !== undefined) {
-      return {
-        kind: 'refuse',
-        message: `${edit}: ${leading.split('=')[0] ?? leading} is not available in a session. The app changes the session's own pull request only: leave it out.`,
-      };
-    }
+    // A repository named before the subcommand goes to the server too.
+    const leading = repoSelector(args.slice(0, rest));
     const read = readOptions(edit, own);
     if ('error' in read) return { kind: 'refuse', message: read.error };
     if (read.positionals.length > 1) {
@@ -354,10 +357,12 @@ export function classifyCliCommand(cli: ProviderCli, args: readonly string[]): C
         message: `${edit}: nothing to change. The app changes the title, the description and the draft state of the session's pull request.`,
       };
     }
+    const selected = typeof fields.repository === 'string' ? fields.repository : leading;
     return {
       kind: 'edit',
       ...(number === undefined ? {} : { number }),
       ...(named !== undefined && /^https?:\/\//.test(named) ? { url: named } : {}),
+      ...(selected === undefined ? {} : { repository: selected }),
       ...changes,
     };
   }
@@ -410,4 +415,18 @@ function apiWrites(args: readonly string[]): boolean {
   // With fields and no method, both CLIs send a POST.
   const effective = method ?? (fields ? 'POST' : 'GET');
   return effective !== 'GET' && effective !== 'HEAD';
+}
+
+/**
+ * The value of a `--repo` / `-R` among arguments before the subcommand.
+ * @param args - Those arguments.
+ * @returns The value, or undefined.
+ */
+function repoSelector(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? '';
+    if (arg === '--repo' || arg === '-R') return args[index + 1];
+    if (arg.startsWith('--repo=')) return arg.slice('--repo='.length);
+  }
+  return undefined;
 }

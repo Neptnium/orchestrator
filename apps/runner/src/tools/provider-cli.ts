@@ -425,6 +425,7 @@ async function throughApp(
             sessionId: io.sessionId,
             ...(command.number === undefined ? {} : { number: command.number }),
             ...(command.url === undefined ? {} : { url: command.url }),
+            ...(command.repository === undefined ? {} : { repository: command.repository }),
             ...(command.title === undefined ? {} : { title: command.title }),
             ...(body === undefined ? {} : { body }),
             ...(command.draft === undefined ? {} : { draft: command.draft }),

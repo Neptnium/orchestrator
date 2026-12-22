@@ -192,6 +192,8 @@ export type ToolRequest =
       number?: number;
       /** The URL it was named by, checked by the server against the session's own. */
       url?: string;
+      /** The repository `--repo` named, checked by the server against the session's own. */
+      repository?: string;
       /** New title. */
       title?: string;
       /** New description (Markdown). */

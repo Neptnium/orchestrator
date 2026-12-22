@@ -96,6 +96,15 @@ describe('the runner side of gh pr edit / glab mr update', () => {
       stdout: '',
       stderr: 'The pull request was not changed (not_own): Only the session’s own.\n',
     });
+    expect(
+      editAnswer({
+        outcome: 'refused',
+        code: 'partial',
+        message: 'The title and description were changed, but not the draft state: 502.',
+      }).stderr,
+    ).toBe(
+      'The pull request was changed in part: The title and description were changed, but not the draft state: 502.\n',
+    );
     const failed = await runPullRequestEditTool(
       endpoint,
       SESSION,

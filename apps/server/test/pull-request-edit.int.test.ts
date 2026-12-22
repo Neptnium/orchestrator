@@ -188,6 +188,38 @@ describe('the agent edits its own pull request', () => {
     ).toMatchObject({ outcome: 'edited', title: 'By its URL' });
   });
 
+  it('checks a repository selector against the session pull request', async () => {
+    const { session, pull } = await withPullRequest('edit by repository');
+    expect(
+      (await edit(session, { number: pull.number, repository: 'acme/other', title: 'No' })).outcome,
+    ).toMatchObject({ outcome: 'refused', code: 'not_own' });
+    expect(pull.title).toBe('edit by repository');
+    for (const repository of [
+      'acme/widgets',
+      'github.example/acme/widgets',
+      'https://github.example/acme/widgets.git',
+    ]) {
+      expect(
+        (await edit(session, { number: pull.number, repository, title: repository })).outcome,
+        repository,
+      ).toMatchObject({ outcome: 'edited', title: repository });
+    }
+  });
+
+  it('says what changed when only part of the edit was made', async () => {
+    const { session, pull } = await withPullRequest('edit in part');
+    fake.failNext({ method: 'POST', path: /^\/graphql$/, status: 502, times: 5 });
+    const partial = await edit(session, { title: 'New text', draft: true });
+    expect(partial.outcome).toMatchObject({ outcome: 'refused', code: 'partial' });
+    expect(partial.outcome.outcome === 'refused' && partial.outcome.message).toMatch(
+      /title and description were changed, but not the draft state/,
+    );
+    expect(pull.title).toBe('New text');
+    expect(pull.draft).toBe(false);
+    const [row] = (await audit(session.id)).slice(-1);
+    expect(row).toMatchObject({ outcome: 'failure', metadata: { code: 'partial', partial: true } });
+  });
+
   it('bounds the edits of a session before asking the git host', async () => {
     const { session } = await withPullRequest('edit many times');
     const before = fake.requestsTo('PATCH', /\/pulls\/\d+$/).length;

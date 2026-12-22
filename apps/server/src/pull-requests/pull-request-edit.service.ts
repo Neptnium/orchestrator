@@ -150,7 +150,7 @@ export class PullRequestEditService {
         error instanceof EditRefusal
           ? error
           : partial
-            ? new EditRefusal('host_error', error.message)
+            ? new EditRefusal('partial', error.message)
             : error instanceof GitHostError
               ? new EditRefusal(
                   'host_error',
@@ -161,7 +161,7 @@ export class PullRequestEditService {
                 )
               : null;
       if (refusal === null) throw error;
-      await record(refusal.code === 'host_error' ? 'failure' : 'denied', {
+      await record(refusal.code === 'host_error' || partial ? 'failure' : 'denied', {
         code: refusal.code,
         message: refusal.message,
         ...(partial ? { partial: true } : {}),
@@ -211,6 +211,12 @@ export class PullRequestEditService {
       throw new EditRefusal(
         'not_own',
         `${edit.url} is not this session's pull request (${session.url ?? `#${String(own)}`}): only the session's own can change.`,
+      );
+    }
+    if (edit.repository !== undefined && !sameRepository(edit.repository, session.repo_url)) {
+      throw new EditRefusal(
+        'not_own',
+        `${edit.repository} is not this session's repository (${repositoryName(session.repo_url)}): only the session's own pull request #${String(own)} can change.`,
       );
     }
     if (session.host_state === 'closed' || session.host_state === 'merged') {
@@ -340,4 +346,35 @@ function samePage(named: string, own: string | null): boolean {
   if (a === null || b === null) return false;
   const path = (url: URL) => url.pathname.replace(/\/+$/, '').toLowerCase();
   return a.origin.toLowerCase() === b.origin.toLowerCase() && path(a) === path(b);
+}
+
+/**
+ * The host and path of a repository URL, without `.git`, lowercased.
+ * @param repoUrl - The session's repository URL.
+ * @returns `host/owner/name`, or null.
+ */
+function repositoryName(repoUrl: string | null): string | null {
+  const url = repoUrl === null ? null : URL.parse(repoUrl);
+  if (url === null) return null;
+  const path = url.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  return `${url.host}/${path}`.toLowerCase();
+}
+
+/**
+ * Whether a `--repo` value names the session's repository: `owner/name`,
+ * `host/owner/name` or a URL, with or without `.git`.
+ * @param named - What the command named.
+ * @param repoUrl - The session's repository URL.
+ * @returns True for the same repository.
+ */
+function sameRepository(named: string, repoUrl: string | null): boolean {
+  const own = repositoryName(repoUrl);
+  if (own === null) return false;
+  const text = named
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .toLowerCase();
+  return text === own || text === own.slice(own.indexOf('/') + 1);
 }

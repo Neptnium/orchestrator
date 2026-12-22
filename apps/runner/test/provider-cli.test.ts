@@ -393,6 +393,27 @@ describe('writes go through the app, never with a write token', () => {
       ['mr', 'update', 'https://gitlab.com/acme/one/-/merge_requests/12', '--ready'],
       { number: 12, url: 'https://gitlab.com/acme/one/-/merge_requests/12', draft: false },
     ],
+    // A repository selector goes along too: the server checks it names the session's own.
+    [
+      'gh',
+      ['--repo', 'acme/one', 'pr', 'edit', '7', '-t', 'T'],
+      { number: 7, repository: 'acme/one', title: 'T' },
+    ],
+    [
+      'glab',
+      ['-R', 'gitlab.com/acme/one', 'mr', 'update', '7', '--ready'],
+      { number: 7, repository: 'gitlab.com/acme/one', draft: false },
+    ],
+    [
+      'gh',
+      ['--repo=other/elsewhere', 'pr', 'ready', '7'],
+      { number: 7, repository: 'other/elsewhere', draft: false },
+    ],
+    [
+      'gh',
+      ['pr', 'ready', '-R', 'other/elsewhere'],
+      { repository: 'other/elsewhere', draft: false },
+    ],
     ['gh', ['pr', 'ready'], { draft: false }],
     ['gh', ['pr', 'ready', '12', '--undo'], { number: 12, draft: true }],
     ['glab', ['mr', 'update', '12', '--ready', '-d', 'D'], { number: 12, body: 'D', draft: false }],
@@ -412,9 +433,6 @@ describe('writes go through the app, never with a write token', () => {
     ['glab', ['mr', 'create', '-t', 'T', '--target-branch', 'dev'], '--target-branch'],
     ['glab', ['mr', 'create', '-t', 'T', '--reviewer', 'ana'], '--reviewer'],
     ['gh', ['pr', 'edit', '--add-label', 'bug'], '--add-label'],
-    ['gh', ['--repo', 'other/elsewhere', 'pr', 'edit', '7', '-t', 'T'], '--repo'],
-    ['glab', ['-R', 'other/elsewhere', 'mr', 'update', '7', '--ready'], '-R'],
-    ['gh', ['pr', 'ready', '-R', 'other/elsewhere'], '-R'],
     ['gh', ['pr', 'edit', '--base', 'dev'], '--base'],
     ['glab', ['mr', 'update', '--assignee', 'ana'], '--assignee'],
     ['gh', ['pr', 'edit'], 'nothing to change'],

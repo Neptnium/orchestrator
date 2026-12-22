@@ -87,6 +87,13 @@ export async function runPullRequestEditTool(
  * @returns Exit code and text.
  */
 export function editAnswer(outcome: RunnerPullRequestEditOutcome): ToolResponse {
+  if (outcome.outcome === 'refused' && outcome.code === 'partial') {
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: `The pull request was changed in part: ${outcome.message}\n`,
+    };
+  }
   if (outcome.outcome === 'refused') {
     return {
       exitCode: 1,
