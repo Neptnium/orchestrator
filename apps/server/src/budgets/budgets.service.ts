@@ -51,8 +51,6 @@ const unlimited: BudgetLimits = {
   dailyTokens: null,
   dailyUsd: null,
   softPercent: DEFAULT_BUDGET_SOFT_PERCENT,
-  concurrentSessions: null,
-  concurrentSandboxes: null,
 };
 
 /** Reads organization usage and manages its limits. */
@@ -229,17 +227,6 @@ export class BudgetsService {
       await lockOrganization(tx, organizationId);
       requireAction(await organizationActor(tx, organizationId, user), 'budgets.manage');
       await lockBudgetTarget(tx, organizationId, scope, id);
-      if (scope === 'project' && input.concurrentSessions !== null) {
-        throw new BadRequestException(
-          'Session quotas are available for the organization and its members',
-        );
-      }
-      if (
-        scope === 'agent_account' &&
-        (input.concurrentSessions !== null || input.concurrentSandboxes !== null)
-      ) {
-        throw new BadRequestException('Agent accounts take token and USD limits only');
-      }
       if (scope !== 'organization' && input.rates !== undefined) {
         throw new BadRequestException('USD rates are set for the organization');
       }
@@ -272,10 +259,14 @@ export class BudgetsService {
       }
       const timeZone =
         scope === 'organization' ? (input.timeZone ?? org?.settings.timeZone) : undefined;
+      // The concurrency fields a client of the previous version still sends
+      // (empty: the schema refuses a value) are not stored: those limits moved
+      // to Settings › Sandboxes › Running at once.
+      const { concurrentSessions: _sessions, concurrentSandboxes: _sandboxes, ...limits } = input;
       const settings =
         scope === 'organization'
-          ? { ...input, rates, ...(timeZone === undefined ? {} : { timeZone }) }
-          : input;
+          ? { ...limits, rates, ...(timeZone === undefined ? {} : { timeZone }) }
+          : limits;
       await sql`
         insert into budget_limits
           (organization_id, scope, scope_id, project_id, member_id, account_id, settings)
@@ -308,8 +299,6 @@ export class BudgetsService {
           dailyUnits: input.dailyTokens,
           dailyUsd: input.dailyUsd,
           softPercent: input.softPercent,
-          concurrentSessions: input.concurrentSessions,
-          concurrentSandboxes: input.concurrentSandboxes,
           ...(scope === 'organization'
             ? {
                 inputUsd: rates?.inputUsd ?? null,
@@ -451,8 +440,6 @@ function limitsOf(settings: StoredBudget['settings'] | undefined): BudgetLimits 
     dailyTokens: settings.dailyTokens ?? null,
     dailyUsd: settings.dailyUsd ?? null,
     softPercent: settings.softPercent,
-    concurrentSessions: settings.concurrentSessions ?? null,
-    concurrentSandboxes: settings.concurrentSandboxes ?? null,
   };
 }
 

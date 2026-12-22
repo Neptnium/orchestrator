@@ -100,7 +100,9 @@ it('accepts 4 vCPU as the automatic maximum under a 4 vCPU server limit, and exp
 
 it('saves the instance’s limits and says where each value comes from', async () => {
   const app = await renderApp({ route: page, mock: instanceAdmin });
-  const running = await waitFor(() => field<HTMLInputElement>('Sandboxes running at once'));
+  const running = await waitFor(() =>
+    field<HTMLInputElement>('Server limit: sandboxes running at once on this server'),
+  );
   expect(hasText('Imported from ORCH_MAX_SANDBOXES when the server was upgraded.')).toBe(true);
   expect(hasText('Imported from ORCH_SANDBOX_RESOURCE_MAX when the server was upgraded.')).toBe(
     true,
@@ -130,7 +132,9 @@ it('shows the server limits read only to an organization administrator', async (
       sandboxSettings: sandboxSettingsReadOnly,
     },
   });
-  const running = await waitFor(() => field<HTMLInputElement>('Sandboxes running at once'));
+  const running = await waitFor(() =>
+    field<HTMLInputElement>('Server limit: sandboxes running at once on this server'),
+  );
   expect(running.readOnly).toBe(true);
   expect(document.querySelector('button[type=submit]')?.textContent).toBe('Save size');
   expect(hasText('Only the server administrator changes this.')).toBe(true);
@@ -235,4 +239,41 @@ it('shows the saved settings in the fields it did not edit', async () => {
   expect(field<HTMLTextAreaElement>('Registries projects may pull their image from')!.value).toBe(
     'ghcr.io',
   );
+});
+
+it('shows the limits moved from the budgets, sessions under Advanced, and saves an empty one as no limit', async () => {
+  const app = await renderApp({ route: page, mock: instanceAdmin });
+  const perPerson = await waitFor(() => field<HTMLInputElement>('Sandboxes per person'));
+  expect(perPerson.value).toBe('2');
+  expect(
+    hasText('Set from the budgets and the policy when the server was upgraded: check it.'),
+  ).toBe(true);
+  // No session limit is set: Advanced stays closed.
+  const advanced = Array.from(document.querySelectorAll('details')).find((details) =>
+    details.querySelector('summary')?.textContent.startsWith('Advanced · sessions'),
+  )!;
+  expect(advanced.open).toBe(false);
+  expect(field<HTMLInputElement>('Sandboxes in total')!.placeholder).toBe('No limit');
+
+  typeInto(perPerson, '');
+  typeInto(field<HTMLInputElement>('Sessions per person')!, '3');
+  click(button('Save running at once'));
+  await waitFor(() => named('[role=status]', 'Running at once saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ 'sandboxes.runningPerPerson': null, 'sandboxes.sessionsPerPerson': 3 });
+});
+
+it('opens Advanced when a session limit is set', async () => {
+  const sessions = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    values: { ...sandboxSettings.values, 'sandboxes.sessionsTotal': 20 },
+  });
+  await renderApp({ route: page, mock: { ...instanceAdmin, sandboxSettings: sessions } });
+  await waitFor(() => field<HTMLInputElement>('Sessions in total'));
+  const advanced = Array.from(document.querySelectorAll('details')).find((details) =>
+    details.querySelector('summary')?.textContent.startsWith('Advanced · sessions'),
+  )!;
+  expect(advanced.open).toBe(true);
 });

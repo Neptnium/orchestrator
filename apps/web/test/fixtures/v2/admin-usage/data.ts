@@ -32,8 +32,6 @@ const none: BudgetLimits = {
   dailyTokens: null,
   dailyUsd: null,
   softPercent: 80,
-  concurrentSessions: null,
-  concurrentSandboxes: null,
 };
 
 const windows = (dayTokens: number, monthTokens: number, average = monthTokens / 10) => ({
@@ -65,7 +63,7 @@ export const usageTargets: readonly BudgetTarget[] = [
     scope: 'organization',
     id: team.id,
     label: team.name,
-    limits: { ...none, monthlyUsd: 500, concurrentSessions: 40 },
+    limits: { ...none, monthlyUsd: 500 },
     activeSessions: 6,
     activeSandboxes: 4,
     windows: windows(612_000, 6_480_000),

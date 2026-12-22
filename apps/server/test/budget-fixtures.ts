@@ -29,8 +29,6 @@ export async function exhaustProjectBudget(
         monthlyTokens,
         monthlyUsd: null,
         softPercent: DEFAULT_BUDGET_SOFT_PERCENT,
-        concurrentSessions: null,
-        concurrentSandboxes: null,
       },
       [204],
     );

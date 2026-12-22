@@ -2143,11 +2143,17 @@ can therefore show less than the rollups.
 
 `scope` is `organization`, `project` or `member`. For `organization`, both IDs
 must name the same organization. Limits are replaced for one scope at a time.
-A null limit is unlimited. A zero concurrency quota closes that scope to new
-allocations. A project may set monthly budgets. The organization and each
-member may also set independent concurrent session and sandbox quotas.
-Provisioning and stopping resources occupy their slots until terminal, and
-a dormant orchestrator conversation occupies neither slot.
+A null limit is unlimited. A project may set monthly budgets. The limits of
+sessions and sandboxes running at once are no longer budgets: they moved to
+Settings › Sandboxes › Running at once (`sandboxes.runningTotal`,
+`sandboxes.runningPerPerson`, `sandboxes.runningPerProject`,
+`sandboxes.sessionsTotal`, `sandboxes.sessionsPerPerson`, migration
+`running-at-once`). For one release a request may still send
+`concurrentSessions` and `concurrentSandboxes` as `null` (a client of the
+previous version); a value is refused (400). The live counts
+`activeSessions` and `activeSandboxes` stay: provisioning and stopping
+resources count until terminal, and a dormant orchestrator conversation
+counts in neither.
 
 Monthly budgets use UTC and can cap recorded tokens, estimated USD or both.
 The gateway and runner do not report billed USD. An organization can supply
@@ -2371,7 +2377,7 @@ cap, the higher number of approvals). What remains of it for one release:
 | `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                                                                                                                                                                                                                               |
 | `allowedExtraHosts`        | Whether projects can add their own egress rules: left out, they can; `[]`, they cannot (their additions are refused, and a project holding some is blocked until they are removed). A request accepts only `[]`; a stored pattern list, from before or from a server of the previous version, reads as left out. Installation and git-host allowances still apply. |
 | `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. A project only lowers them.                                                                                                                                                                                                    |
-| `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). An omitted field adds no cap.                                                                                                                                                                                                                                                          |
+| `sandboxConcurrency`       | Moved to Settings › Sandboxes › Running at once: dropped when a stored policy is read; a request may send it empty, a limit in it is refused (400 `sandbox_concurrency_moved`).                                                                                                                                                                                    |
 | `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                                                                                                                                                                                                                   |
 | `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                                                                                                                                                                                                                    |
 | `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                                                                                                                                                                                                                          |
@@ -8565,7 +8571,8 @@ last attempt, the sandbox fails with the reason. Refusals: 409 `busy` while
 the sandbox is in another state, a session is stopping, or a handoff,
 transfer or continuation is open; 409 `not_running` without
 a live session; 429 `quota` when a suspended sandbox would exceed a
-concurrency quota by starting again (the wake checks). Audited as
+limit of Settings › Sandboxes › Running at once by starting again (the wake
+checks). Audited as
 `sandbox.reset`. The conversation history stays in Postgres; uncommitted and
 unpushed work in the sandbox is lost. A running turn ends with its container.
 
@@ -8629,6 +8636,13 @@ size tiers of the organization's policy. Schemas:
   Until the import has marked the `sandboxes` area, a setting that has no
   row saved in the app or imported keeps the environment's value (origin
   `environment`), never the default.
+  The limits of Running at once (`sandboxes.runningTotal`,
+  `sandboxes.runningPerPerson`, `sandboxes.runningPerProject`,
+  `sandboxes.sessionsTotal`, `sandboxes.sessionsPerPerson`; null: no limit)
+  never had a variable (`variables` gives null): they moved from the budgets
+  and the policy, as `imported` rows, and count across the installation. A
+  refusal is 429 `quota_exhausted` with `scope` (`organization` for a total,
+  `member`, `project`), `resource` and `limit`, and a message naming the page.
 - `PUT /api/organizations/:id/policies/sandbox-size`
   (`organization.policies.manage`, resolver `organization`), body
   `SandboxSizeUpdate` (`default`, `autoApproveMax`, `approvalMax`; a tier

@@ -736,8 +736,6 @@ describe('settings permissions', () => {
       dailyTokens: null,
       dailyUsd: null,
       softPercent: 80,
-      concurrentSessions: 4,
-      concurrentSandboxes: 4,
     };
     const insights = usageInsights({ preset: '30d' });
     const app = await renderApp({

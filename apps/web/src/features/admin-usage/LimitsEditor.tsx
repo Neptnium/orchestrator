@@ -2,9 +2,11 @@ import {
   type BudgetRates,
   type BudgetTarget,
   budgetUsagePath,
+  SANDBOX_SETTINGS_PAGE_PATH,
   UpdateBudgetSchema,
 } from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useMemo } from 'react';
 import { apiVoid, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
@@ -17,8 +19,6 @@ const fields = [
   { name: 'monthlyTokens', label: 'Tokens a month', min: 1, step: 1 },
   { name: 'monthlyUsd', label: 'Estimated USD a month', min: 0, step: 'any' },
   { name: 'softPercent', label: 'Warn at (%)', min: 1, max: 99, step: 1 },
-  { name: 'concurrentSessions', label: 'Concurrent sessions', min: 0, step: 1 },
-  { name: 'concurrentSandboxes', label: 'Concurrent sandboxes', min: 0, step: 1 },
 ] as const;
 
 /**
@@ -107,11 +107,6 @@ export function LimitsEditor({
       onSaved?.();
     },
   });
-  const shown = fields.filter(
-    ({ name }) =>
-      !(target.scope === 'agent_account' && name.startsWith('concurrent')) &&
-      !(target.scope === 'project' && name === 'concurrentSessions'),
-  );
   const windows = target.windows;
   return (
     <form
@@ -135,11 +130,16 @@ export function LimitsEditor({
           {formatCount(target.activeSessions)} active{' '}
           {target.activeSessions === 1 ? 'session' : 'sessions'} ·{' '}
           {formatCount(target.activeSandboxes)} active{' '}
-          {target.activeSandboxes === 1 ? 'sandbox' : 'sandboxes'}
+          {target.activeSandboxes === 1 ? 'sandbox' : 'sandboxes'}. Limits of what runs at once are
+          on{' '}
+          <Link to={SANDBOX_SETTINGS_PAGE_PATH} className="text-accent underline">
+            Sandbox settings
+          </Link>
+          .
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
-        {shown.map(({ name, label, ...input }) => (
+        {fields.map(({ name, label, ...input }) => (
           <TextField
             key={name}
             label={label}

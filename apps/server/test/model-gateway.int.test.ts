@@ -358,8 +358,6 @@ describe('relaying', () => {
       monthlyTokens: 592,
       monthlyUsd: null,
       softPercent: 80,
-      concurrentSessions: null,
-      concurrentSandboxes: null,
     });
     expect(configured.status).toBe(204);
     const { runner, session, token } = await gatewaySession(
@@ -412,8 +410,6 @@ describe('relaying', () => {
       monthlyTokens: 1,
       monthlyUsd: null,
       softPercent: 80,
-      concurrentSessions: null,
-      concurrentSandboxes: null,
     });
     expect(configured.status).toBe(204);
     // The member is over that budget in the organization's projects.
@@ -457,8 +453,6 @@ describe('relaying', () => {
         monthlyTokens: null,
         monthlyUsd: null,
         softPercent: 80,
-        concurrentSessions: null,
-        concurrentSandboxes: null,
       });
       await sql`delete from budget_usage_daily where user_id = ${me.id} and project_id is null
         and input_tokens = 10 and turns = 1`.execute(test.db);
@@ -1387,8 +1381,6 @@ describe('regional model routing', () => {
         dailyTokens: 1,
         dailyUsd: null,
         softPercent: 80,
-        concurrentSessions: null,
-        concurrentSandboxes: null,
       },
     );
     expect(limited.status).toBe(204);
@@ -1484,8 +1476,6 @@ describe('regional model routing', () => {
         dailyTokens: null,
         dailyUsd: null,
         softPercent: 80,
-        concurrentSessions: null,
-        concurrentSandboxes: null,
       });
     restore.push(() => {
       void memberLimit(null);
@@ -1547,8 +1537,6 @@ describe('regional model routing', () => {
         dailyTokens: null,
         dailyUsd: null,
         softPercent: 80,
-        concurrentSessions: null,
-        concurrentSandboxes: null,
       });
     restore.push(() => {
       void memberLimit(null);
