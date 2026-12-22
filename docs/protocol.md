@@ -3190,16 +3190,83 @@ after queuing a refresh. Both accept `organizationId` for account sharing
 and check the caller's access. The status contains `state` (`idle`,
 `refreshing` or `failed`), `fetchedAt` and a user-facing `error` when applicable.
 Concurrent requests join the active refresh. Another attempt within one minute
-returns HTTP 429. A running session blocks a new probe for its account.
+returns HTTP 429.
+
+A refresh is refused while something holds the account: HTTP 409 with
+`code: account_busy`, a sentence that says what, and `holder`
+(`AgentAccountHolder`: `kind`, and `sessionId` and `name` when the caller can
+read the session). The rule behind it: a refresh of a CLI sign-in starts the
+CLI in a container of its own on the account's credential volume, and two CLIs
+must never run on one volume, since a refresh token one of them rotates signs
+the other out.
+
+| Holder                                                                      | `kind`             | Refresh |
+| --------------------------------------------------------------------------- | ------------------ | ------- |
+| A session of the account is starting, runs a turn or waits for a permission | `running_session`  | Refused |
+| An idle session whose sandbox is started, starting, or being suspended      | `open_session`     | Refused |
+| A suspended session that is waking                                          | `open_session`     | Refused |
+| A sandbox whose stop or removal is not finished                             | `sandbox_stopping` | Refused |
+| A sign-in to the account in progress                                        | `sign_in`          | Refused |
+| The container of an earlier refresh not removed yet                         | `model_refresh`    | Refused |
+| A session that ended (stopped, crashed, failed and cleaned up)              | none               | Allowed |
+| A session whose sandbox is suspended                                        | none               | Allowed |
+
+The sandbox rows apply to a CLI sign-in only: an API key or a pasted token has
+no volume. A suspended sandbox has no container (it was stopped and removed,
+its volume kept), so no process holds a token in memory; when it wakes, the
+CLI reads the credential file again. A session that wakes or starts while a
+probe runs waits for it, and does not stop it. A sign-in past its lifetime, or
+one that ended and whose container is still there, is ended and removed when a
+refresh is asked for, instead of holding the account until the next periodic
+pass. The sentence says "has a running session" only for `running_session`.
+The periodic refresh leaves a held account for a later scan and logs
+`model catalog refresh skipped` with the account and the holder's `kind`,
+never a session's name.
 
 The scheduled job scans every ten minutes. `ORCH_MODEL_CATALOG_REFRESH_HOURS`
 sets the age at which a catalog becomes stale (default 24 hours, from 1 to 8760).
 An unsuccessful attempt waits that interval before the next automatic try.
 The organization kill switch blocks admission. CLI probes use the normal
 sandbox concurrency limits. A model lookup sends no inference prompt and uses
-no token budget. Claude subscription probes read the primary model options
-through ACP and call Claude Code's native `list_models` control request for
-the secondary rows. Only the CLI receives the subscription credential.
+no token budget. Only the CLI receives the subscription credential.
+
+A Claude sign-in or subscription probe builds the account's list from three
+answers of Claude Code, in this order, one process at a time:
+
+- The adapter's `model` option of an empty ACP session gives the picker's rows.
+  The `id` is the alias (`opus`). The `label` is the adapter's name, which
+  carries the version (`Opus 5.5`). The `default` row is named after the model
+  it runs (`Default (Opus 5.5)`) when the adapter says which; a session's
+  `agent.models` report names it the same way.
+- Claude Code's native `list_models` control request adds each row's effort
+  levels, and any row the adapter left out. It never renames a row the adapter
+  reported: its own names are the bare aliases (`Opus`). For a row only it
+  reports, the version is read in the row's `resolvedModel`.
+- Last, the adapter's sessionless `_providers/models` request gives the versions
+  outside Claude Code's picker (`featured: false`, **More models**). The runner
+  sends candidate ids built from the concrete ids Claude Code reported itself
+  (`claude-opus-5-5` gives the family `opus`): every version of the reported
+  major and of the one before, 100 ids at most. Claude Code names the ones in
+  the catalog built into its version, and the others are left out. The adapter
+  passes all candidates to one start of Claude Code, whatever their number. No
+  list of Claude versions is kept in code.
+
+The last request is optional and has 12 seconds. When it is refused, times out
+or answers another shape, the runner logs
+`Claude Code did not list its other models` and reports the rows above with
+`modelsIncomplete: true`: the server replaces the picker's rows and keeps the
+`featured: false` models the account already had, and the result still counts
+as a refresh. An answer that names no candidate is an answer: `modelsIncomplete`
+is absent and the stored `featured: false` models are removed.
+
+An interactive sign-in never makes the last request: its success is reported
+only once its list is read, and the server ends a sign-in that was not reported
+in time. Its list is always `modelsIncomplete`. The server keeps the
+`featured: false` models the account had and leaves the account due for a
+refresh: a signed-in account whose catalog no probe has dated is probed at the
+next periodic pass, whatever the catalog's age.
+
+The public Models API is never called with a subscription credential.
 Anthropic API keys use the paginated Models API. An account owner or an
 organization admin can refresh a CLI sign-in. Shared members can use its list
 and see why the refresh control is disabled.
@@ -5863,7 +5930,7 @@ stay inside the sandbox during sign-in, sessions and model refreshes.
    lookup errors.
 
    ```
-   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded", "email"?: "user@example.com", "models"?: AgentModel[] } | { "outcome": "failed", "failure": "…" }   → 204
+   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded", "email"?: "user@example.com", "models"?: AgentModel[], "modelsIncomplete"?: true } | { "outcome": "failed", "failure": "…" }   → 204
    ```
 
    Exit 0 is success: the account is signed in (`signed_in`,
@@ -5871,7 +5938,10 @@ stay inside the sandbox during sign-in, sessions and model refreshes.
    connected CLI account. A successful sign-in with no email, including one
    from an older runner, clears any prior identity on that account. The
    email is omitted from session account choices and from API key accounts.
-   The server replaces the account catalog and records its fetch time. A
+   The server replaces the account catalog and records its fetch time. With
+   `modelsIncomplete`, the runner could not ask for the models outside the
+   CLI's picker: the server keeps the `featured: false` models the account
+   already had. A
    successful reconnect without models clears the old catalog so it cannot
    describe a previous login.
    The same runner endpoints carry a catalog-only probe when

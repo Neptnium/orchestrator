@@ -1,8 +1,12 @@
-import { AgentCatalogRefreshSchema, agentCatalogRefreshPath } from '@app/protocol';
+import {
+  AgentCatalogBusyErrorSchema,
+  AgentCatalogRefreshSchema,
+  agentCatalogRefreshPath,
+} from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { formatRelativeTime } from '../../lib/format';
-import { apiJson, errorMessage } from '../../lib/http';
+import { ApiRequestError, apiJson, errorMessage } from '../../lib/http';
 import { useNow } from '../../lib/use-now';
 import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';
@@ -20,7 +24,26 @@ interface ModelRefreshProps {
 }
 
 /**
+ * Reads the session that holds the account from a refused refresh, when the
+ * server named one: it only does for a session the caller can open.
+ *
+ * @param error - What the refresh request failed with.
+ * @returns The session's id, or null when nothing can be opened.
+ */
+function heldBySession(error: unknown): string | null {
+  if (!(error instanceof ApiRequestError)) return null;
+  const busy = AgentCatalogBusyErrorSchema.safeParse(error.body);
+  return busy.success ? busy.data.holder.sessionId : null;
+}
+
+/**
  * Starts a catalog update and tracks it to completion, sharing progress with other views.
+ *
+ * @remarks
+ * A refusal says what holds the account (a session at work, an idle session
+ * whose sandbox is still started, a sign-in in progress) in the server's own
+ * sentence, with a link to the session when the caller can open it.
+ *
  * @param props - Account scope, label and button presentation.
  * @returns The refresh action, optional timestamp and inline status.
  */
@@ -69,6 +92,7 @@ export function ModelRefreshButton({
     : status.isError
       ? 'The refresh status could not be loaded.'
       : status.data?.error;
+  const holderSessionId = start.isError ? heldBySession(start.error) : null;
   const accessibleName = `Refresh models for ${label}`;
   return (
     <div className={iconOnly ? 'contents' : 'flex min-w-0 flex-col items-start'}>
@@ -110,6 +134,14 @@ export function ModelRefreshButton({
           }
         >
           {problem}
+          {holderSessionId !== null && (
+            <>
+              {' '}
+              <a href={`/sessions/${holderSessionId}`} className="text-ink-2 underline">
+                Open the session
+              </a>
+            </>
+          )}
         </span>
       )}
     </div>

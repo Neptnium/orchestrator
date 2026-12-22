@@ -1,7 +1,14 @@
-import { type AgentModel, MAX_AGENT_MODELS } from '@app/protocol';
+import {
+  type AgentAccountHolder,
+  type AgentModel,
+  MAX_AGENT_MODELS,
+  TERMINAL_SESSION_STATUSES,
+} from '@app/protocol';
 import { ConflictException } from '@nestjs/common';
-import { sql } from 'kysely';
+import { type RawBuilder, sql } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
+import type { AgentAccountRow } from '../db/schema.js';
+import { sessionVisibility } from '../organizations/resource-membership.js';
 
 /** Session states in which an account is already starting or carrying out agent work. */
 export const BUSY_CATALOG_SESSION_STATUSES = [
@@ -11,36 +18,157 @@ export const BUSY_CATALOG_SESSION_STATUSES = [
 ] as const;
 
 /**
- * Checks if a session is already using an account for agent work.
- * @param db - Connection or transaction.
- * @param accountId - Selected account.
- * @returns Whether to skip a standalone catalog probe.
+ * Sandbox states in which a container that mounts an account's credential
+ * volume runs, or is not known to be gone yet; with `orAboutToStart`, also
+ * those in which one is about to be created.
+ *
+ * @remarks
+ * What the sandbox lifecycle writes (`SandboxesService`):
+ *
+ * - `starting`, `running`, `idle_stopping`: a container is alive.
+ * - `stopping`: its stop or removal failed and is tried again.
+ * - `sleeping` with a `provider_ref`: suspended by a server that was
+ *   shutting down, which still owns the stop of the container. A sandbox
+ *   suspended in the ordinary way has its container stopped and removed, and
+ *   no `provider_ref`.
+ * - `provisioning` with a `provider_ref`: a container of an earlier life of
+ *   the sandbox that the provisioning job has not removed yet.
+ * - `failed` and `wake_failed` with `cleanup_pending`: the container is not
+ *   removed yet.
+ *
+ * About to start: `provisioning` and `waking`. Such a sandbox has no
+ * container; its provisioning job creates one, after it checked that no
+ * model probe holds the account (`accountHomeReservedForProbe`), and waits
+ * otherwise. So it keeps a new probe from being reserved, and does not stop
+ * a probe that is already running: it is the one that waits.
+ *
+ * Everything else holds nothing: `stopped` (stopped and removed before the
+ * row says so), `crashed` (the container exited or disappeared), a failure
+ * that was cleaned up, and a suspended sandbox. These rows may keep their
+ * `provider_ref`, which is why it is not the test.
+ *
+ * @param sandbox - Alias of the `sandboxes` table in the query.
+ * @param orAboutToStart - Also count the states in which a container is about to be created.
+ * @returns The SQL predicate.
  */
-export async function accountHasRunningSession(db: DbOrTx, accountId: string): Promise<boolean> {
-  const running = await db
-    .selectFrom('sessions')
-    .select('id')
-    .where('agent_account_id', '=', accountId)
-    .where('status', 'in', BUSY_CATALOG_SESSION_STATUSES)
-    .executeTakeFirst();
-  return running !== undefined;
+export function mountsAccountHome(
+  sandbox = 'sandboxes',
+  orAboutToStart = false,
+): RawBuilder<boolean> {
+  const column = (name: string) => sql.ref(`${sandbox}.${name}`);
+  const alive = sql<boolean>`
+    ${column('status')} in ('starting', 'running', 'idle_stopping', 'stopping')
+    or (${column('status')} in ('sleeping', 'provisioning') and ${column('provider_ref')} is not null)
+    or (${column('status')} in ('failed', 'wake_failed') and ${column('cleanup_pending')})`;
+  return orAboutToStart
+    ? sql<boolean>`(${alive} or ${column('status')} in ('provisioning', 'waking'))`
+    : sql<boolean>`(${alive})`;
 }
 
 /**
- * Checks whether a sandbox still has the account home mounted.
+ * Checks whether a container may still have the account home mounted
+ * ({@link mountsAccountHome}): what a model probe checks before it starts
+ * its CLI on the volume.
  * @param db - Connection or transaction.
  * @param accountId - CLI sign-in account.
- * @returns Whether provisioning a writable probe would overlap a session.
+ * @returns Whether a CLI of a session may run on the volume now.
  */
 export async function accountHasMountedHome(db: DbOrTx, accountId: string): Promise<boolean> {
   const sandbox = await db
     .selectFrom('sandboxes')
     .select('id')
     .where('agent_home_account_id', '=', accountId)
-    .where('provider_ref', 'is not', null)
+    .where(mountsAccountHome())
     .executeTakeFirst();
   return sandbox !== undefined;
 }
+
+/**
+ * Finds what holds an account, so that its models cannot be refreshed now
+ * (`AGENT_ACCOUNT_HOLDER_KINDS`).
+ *
+ * @remarks
+ * In this order: a session of the account at work; for a CLI sign-in, a
+ * container that may still mount its credential volume, or is about to
+ * ({@link mountsAccountHome}); a sign-in or an earlier refresh whose
+ * container is not removed yet. The session is named only to a viewer who
+ * can read it.
+ *
+ * @param db - Connection or transaction.
+ * @param account - The account.
+ * @param viewerId - The user the answer is for; null names no session.
+ * @returns The holder, or null when nothing holds the account.
+ */
+export async function accountHolder(
+  db: DbOrTx,
+  account: Pick<AgentAccountRow, 'id' | 'kind'>,
+  viewerId: string | null,
+): Promise<AgentAccountHolder | null> {
+  const named = async (
+    kind: 'running_session' | 'open_session',
+    sessionId: string,
+  ): Promise<AgentAccountHolder> => {
+    const readable =
+      viewerId === null
+        ? undefined
+        : await db
+            .selectFrom('sessions')
+            .select(['sessions.id', 'sessions.name'])
+            .where('sessions.id', '=', sessionId)
+            .where(sessionVisibility(viewerId))
+            .executeTakeFirst();
+    return { kind, sessionId: readable?.id ?? null, name: readable?.name ?? null };
+  };
+  const running = await db
+    .selectFrom('sessions')
+    .select('id')
+    .where('agent_account_id', '=', account.id)
+    .where('status', 'in', BUSY_CATALOG_SESSION_STATUSES)
+    .orderBy('created_at')
+    .executeTakeFirst();
+  if (running !== undefined) return named('running_session', running.id);
+  if (account.kind === 'cli_login') {
+    const sandbox = await db
+      .selectFrom('sandboxes')
+      .select(['id', 'status'])
+      .where('agent_home_account_id', '=', account.id)
+      .where(mountsAccountHome('sandboxes', true))
+      .orderBy('created_at')
+      .executeTakeFirst();
+    if (sandbox !== undefined) {
+      const open = (OPEN_SANDBOX_STATUSES as readonly string[]).includes(sandbox.status)
+        ? await db
+            .selectFrom('sessions')
+            .select('id')
+            .where('sandbox_id', '=', sandbox.id)
+            .where('status', 'not in', TERMINAL_SESSION_STATUSES)
+            .orderBy('created_at')
+            .executeTakeFirst()
+        : undefined;
+      return open === undefined
+        ? { kind: 'sandbox_stopping', sessionId: null, name: null }
+        : named('open_session', open.id);
+    }
+  }
+  const login = await db
+    .selectFrom('agent_logins')
+    .select('model_probe')
+    .where('account_id', '=', account.id)
+    .where('cleaned_at', 'is', null)
+    .orderBy('model_probe')
+    .executeTakeFirst();
+  if (login === undefined) return null;
+  return { kind: login.model_probe ? 'model_refresh' : 'sign_in', sessionId: null, name: null };
+}
+
+/** Sandbox states of {@link mountsAccountHome} in which a session may still be open on it. */
+const OPEN_SANDBOX_STATUSES = [
+  'provisioning',
+  'starting',
+  'running',
+  'idle_stopping',
+  'waking',
+] as const;
 
 /**
  * Checks the persisted reservation for a CLI probe's account volume.
@@ -78,18 +206,26 @@ const NEW_MODEL_AGE_MS = 3 * 24 * 60 * 60 * 1000;
  * @param db - Connection or transaction.
  * @param accountId - Account whose agent reported the models.
  * @param models - Validated models from the CLI or provider.
- * @param complete - True for account probes and sign-ins. Session reports retain
- * secondary rows from the account catalog that their local picker omits.
+ * @param complete - True for the whole list of an account probe or sign-in. False
+ * retains the secondary rows (`featured: false`) of the stored catalog that the
+ * new list omits: a session report, whose local picker has none, and a probe or
+ * sign-in that could not ask for them.
+ * @param refresh - What the list says of the account's last refresh. `dated`: a
+ * probe or a sign-in produced it now. `kept`: nothing (a session report). `due`:
+ * the list of a sign-in that did not ask for the secondary rows, so the next
+ * periodic pass probes the account. By default `dated` for a complete list,
+ * else `kept`.
  */
 export async function storeAccountCatalog(
   db: DbOrTx,
   accountId: string,
   models: readonly AgentModel[],
   complete = true,
+  refresh: 'dated' | 'kept' | 'due' = complete ? 'dated' : 'kept',
 ): Promise<void> {
   await sql`
     insert into agent_account_model_catalogs as catalog (account_id, models, fetched_at, probed_at)
-    select id, ${JSON.stringify(models)}::jsonb, now(), case when ${complete} then now() end
+    select id, ${JSON.stringify(models)}::jsonb, now(), case when ${refresh === 'dated'} then now() end
     from agent_accounts where id = ${accountId} and not removing
     on conflict (account_id) do update set
       models = excluded.models || case when ${complete} then '[]'::jsonb else coalesce((
@@ -107,7 +243,8 @@ export async function storeAccountCatalog(
         ) other
       ), '[]'::jsonb) end,
       fetched_at = excluded.fetched_at,
-      probed_at = coalesce(excluded.probed_at, catalog.probed_at),
+      probed_at = case when ${refresh === 'due'} then null
+        else coalesce(excluded.probed_at, catalog.probed_at) end,
       added_models = coalesce((
         select jsonb_object_agg(model->>'id', coalesce(
           catalog.added_models->(model->>'id'), to_jsonb(excluded.fetched_at)

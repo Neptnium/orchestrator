@@ -45,9 +45,11 @@ CLI account uses a short-lived runner without a project or user conversation.
 The runner mounts the persisted account home exclusively so token rotation
 survives the probe.
 Codex uses App Server `model/list` with `includeHidden`. Claude Code uses
-ACP for primary models and the CLI's own `list_models` control request for
-secondary models. Anthropic API-key accounts get the paginated Anthropic API
-catalog. Subscription credentials stay with Claude Code. An account owner
+ACP for the models of its picker, named with their version (`Opus 5.5`, and
+`Default (Opus 5.5)` for the default). For **More models**, the runner asks
+Claude Code itself which older versions it knows; the CLI's own `list_models`
+control request adds the effort levels. Anthropic API-key accounts get the
+paginated Anthropic API catalog. Subscription credentials stay with Claude Code. An account owner
 or organization admin can refresh a CLI sign-in. Failed probes retain the
 last successful list, and the refresh action indicates when an account needs
 to sign in again.

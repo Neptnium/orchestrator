@@ -580,7 +580,14 @@ export class AgentLoginsService {
           row.account_id !== null &&
           result.models !== undefined
         ) {
-          await storeAccountCatalog(tx, row.account_id, result.models);
+          // An incomplete list keeps the account's older versions; it still dates the refresh.
+          await storeAccountCatalog(
+            tx,
+            row.account_id,
+            result.models,
+            result.modelsIncomplete !== true,
+            'dated',
+          );
           await this.finish(tx, { loginId: row.id }, 'succeeded');
         } else {
           await this.finish(
@@ -619,7 +626,15 @@ export class AgentLoginsService {
               .where('account_id', '=', account.id)
               .execute();
           } else {
-            await storeAccountCatalog(tx, account.id, result.models);
+            // A sign-in does not ask for the versions outside the picker: it keeps
+            // the ones the account had, and the next periodic refresh asks.
+            await storeAccountCatalog(
+              tx,
+              account.id,
+              result.models,
+              result.modelsIncomplete !== true,
+              result.modelsIncomplete === true ? 'due' : 'dated',
+            );
           }
         }
       }
@@ -653,6 +668,48 @@ export class AgentLoginsService {
       this.running = null;
     });
     return this.running;
+  }
+
+  /**
+   * Ends what no longer holds an account, without waiting for the next
+   * periodic pass: its sign-ins (and model probes) that are past their
+   * lifetime expire, and the container of every one that ended is removed.
+   *
+   * @remarks
+   * Until a container is removed its CLI may still write the account's
+   * credential volume, so an ended sign-in keeps holding the account
+   * (`accountHolder`). A removal that fails is logged and left to the next
+   * pass: the account stays held meanwhile.
+   *
+   * @param accountId - The account.
+   */
+  async release(accountId: string): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      const expired = await tx
+        .selectFrom('agent_logins')
+        .select('id')
+        .where('account_id', '=', accountId)
+        .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
+        .where('expires_at', '<=', sql<Date>`now()`)
+        .forUpdate()
+        .skipLocked()
+        .execute();
+      for (const { id } of expired) await this.finish(tx, { loginId: id }, 'expired');
+    });
+    const ended = await this.db
+      .selectFrom('agent_logins')
+      .select('id')
+      .where('account_id', '=', accountId)
+      .where('status', 'not in', ACTIVE_AGENT_LOGIN_STATUSES)
+      .where('cleaned_at', 'is', null)
+      .execute();
+    for (const { id } of ended) {
+      try {
+        await this.db.transaction().execute((tx) => this.cleanupSandbox(tx, id, true));
+      } catch (error) {
+        this.logger.warn('agent sign-in cleanup failed', { loginId: id, error: String(error) });
+      }
+    }
   }
 
   private async reconcile(): Promise<void> {

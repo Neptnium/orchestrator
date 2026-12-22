@@ -31,7 +31,12 @@ import {
 } from '@app/protocol';
 import { readRunnerCa } from '../connection/runner-tls.js';
 import { agentEnvironment } from '../drivers/agent-process.js';
-import { readLoginMetadata, readProbeModels, ProbeSignedOut } from './login-metadata.js';
+import {
+  CLAUDE_MORE_MODELS_TIMEOUT_MS,
+  readLoginMetadata,
+  readProbeModels,
+  ProbeSignedOut,
+} from './login-metadata.js';
 import type { Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 
@@ -464,6 +469,7 @@ async function runProbe(
   server: LoginServer,
   recipe: LoginRecipe,
   env: NodeJS.ProcessEnv,
+  log: Logger,
   signal?: AbortSignal,
 ): Promise<RunnerAgentLoginResult | 'closed'> {
   let temporaryHome: string | undefined;
@@ -480,17 +486,20 @@ async function runProbe(
     const runtime = { ...config, agentHome: temporaryHome ?? config.agentHome };
     await prepareHome(runtime);
     const deadline = AbortSignal.any([
-      AbortSignal.timeout(25_000),
+      AbortSignal.timeout(25_000 + CLAUDE_MORE_MODELS_TIMEOUT_MS),
       ...(signal === undefined ? [] : [signal]),
     ]);
-    const models = await readProbeModels(
+    const probed = await readProbeModels(
       runtime,
       recipe.homeVariable,
       env,
       deadline,
       admission.token,
+      (message) => {
+        log.warn(message, { loginId: config.loginId });
+      },
     );
-    result = { outcome: 'succeeded', models };
+    result = { outcome: 'succeeded', ...probed };
   } catch (error) {
     if (error instanceof LoginClosed || signal?.aborted === true) return 'closed';
     const signedOut =
@@ -528,7 +537,7 @@ export async function runAgentLogin(
   secrets.add(config.runnerToken);
   const server = new LoginServer(config);
   const recipe = RECIPES[config.agent];
-  if (config.probe !== undefined) return runProbe(config, server, recipe, env, signal);
+  if (config.probe !== undefined) return runProbe(config, server, recipe, env, log, signal);
   await prepareHome(config);
   const cli = startCli(config, recipe, env);
   const deadline = AbortSignal.any([

@@ -230,6 +230,23 @@ describe('sign-in schemas', () => {
     ).toBe(false);
   });
 
+  it('accepts a list marked incomplete, and nothing else under that name', () => {
+    const models = [{ id: 'opus', label: 'Opus 5.5', isDefault: true, supportedEfforts: [] }];
+    const incomplete = { outcome: 'succeeded', models, modelsIncomplete: true };
+    expect(RunnerAgentLoginResultSchema.parse(incomplete)).toEqual(incomplete);
+    // Absent means the whole list; `false` is not a second way to say it.
+    expect(
+      RunnerAgentLoginResultSchema.safeParse({ ...incomplete, modelsIncomplete: false }).success,
+    ).toBe(false);
+    expect(
+      RunnerAgentLoginResultSchema.safeParse({
+        outcome: 'failed',
+        failure: 'cli_failed',
+        modelsIncomplete: true,
+      }).success,
+    ).toBe(false);
+  });
+
   it('accepts an optional nonempty catalog on success and projects only model fields', () => {
     const model = { id: 'sonnet', label: 'Sonnet', isDefault: true, supportedEfforts: [] };
     const catalog = [{ ...model, credential: 'fixture' }];
