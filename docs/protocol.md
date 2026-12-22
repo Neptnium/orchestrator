@@ -1445,6 +1445,24 @@ requests. With organizations, a route that acts on a project or one of its
 resources also needs a role in the project's organization (see "Organizations
 and access").
 
+Every answer under `/api`, errors included, carries `x-orch-build`
+(`WEB_BUILD_HEADER`): the build id of the web app the server serves, read at
+startup from the `build-id` file (`WEB_BUILD_ID_FILE`) the web build writes
+next to its `index.html`. The id is the start of the SHA-256 of the built
+files (`WEB_BUILD_ID_PATTERN`): the same sources give the same id on every
+server of a release, and any change to the built app changes it. A server
+without a built web app, or with a missing or unreadable `build-id`, sends no
+header and starts as usual. The build also writes the id into its
+`index.html`, as `<meta name="orch-build">` (`WEB_BUILD_META`): the page is
+revalidated on every load, while chunks keep the bytes their year-long cached
+names were made from. The web app compares the header with the id of the page
+it loaded: once an answer differs, it shows "The app was updated. Reload this
+tab." with a Reload button, on every page, signed in or not, and a response
+it cannot parse is reported as "This page needs a reload." The ids have no
+order, so the notice never says which build is newer. It never reloads by
+itself, and an answer with its own id afterwards (another server during a
+rolling update) does not hide it.
+
 | Method and path                                  | Body                                | Response                                                                          |
 | ------------------------------------------------ | ----------------------------------- | --------------------------------------------------------------------------------- |
 | `GET /api/health`                                |                                     | `{ "status": "ok" }`, as `/api/health/ready`                                      |

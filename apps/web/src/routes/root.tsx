@@ -1,7 +1,10 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { createRootRouteWithContext, Link, Outlet } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { errorMessage } from '../lib/http';
+import { errorMessage, needsReloadAfterUpdate } from '../lib/http';
+import { NewVersionNotice } from '../components/NewVersionNotice';
+import { reloadForNewVersion, useNewVersionAvailable, useShellNoticeShown } from '../lib/web-build';
+import { Button } from '../ui/Button';
 import { Wordmark } from '../ui/Wordmark';
 
 /** Context available to every route's `beforeLoad` and loaders. */
@@ -62,6 +65,16 @@ function NotFoundPage() {
  * @returns The page.
  */
 function ErrorPage({ error }: { error: unknown }) {
+  if (needsReloadAfterUpdate(error)) {
+    return (
+      <MessagePage title="The app was updated." role="alert">
+        <p className="m-0 text-ink-3">{errorMessage(error)}</p>
+        <Button variant="secondary" icon="refresh" touchTarget onClick={reloadForNewVersion}>
+          Reload
+        </Button>
+      </MessagePage>
+    );
+  }
   return (
     <MessagePage title="Something went wrong" role="alert">
       <p className="m-0 text-ink-3">{errorMessage(error)}</p>
@@ -71,13 +84,18 @@ function ErrorPage({ error }: { error: unknown }) {
 }
 
 /**
- * Root layout: every page renders inside a V2 page root.
+ * Root layout: every page renders inside a V2 page root. Outside the
+ * signed-in shell (sign-in, invitations, public pages), the new version
+ * notice is drawn here, above the page; the shell draws its own.
  *
  * @returns The layout.
  */
 function RootLayout() {
+  const available = useNewVersionAvailable();
+  const inShell = useShellNoticeShown();
   return (
     <div className={PAGE_CLASSES}>
+      {available && !inShell && <NewVersionNotice compact={false} className="m-3" />}
       <Outlet />
     </div>
   );

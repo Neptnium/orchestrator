@@ -63,6 +63,12 @@ replacing the next one. Once a new migration commits, a previously serving old
 replica can keep running, but a fresh process of that version will refuse to
 start. Plan enough capacity to finish the rollout on the new version.
 
+Browser tabs left open on the previous version notice the new server build
+(the `x-orch-build` header, docs/protocol.md "REST API") and show "The app was
+updated. Reload this tab." with a Reload button; they never reload by
+themselves. During an update with several servers, the notice can show until
+every server runs the same version.
+
 ## Settings copied from the environment
 
 Sandbox sizes, limits, retention periods and similar behaviour moved from
