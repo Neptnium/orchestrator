@@ -8,7 +8,7 @@ Sessions choose a driver when they are created (`driver` in
 | `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                                                                                                                           |
 | `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.119.2 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.15.0) | the user's agent account (an Anthropic API key, through the model gateway; their own `claude setup-token` token; or Claude Code's own sign-in), else the server's `ANTHROPIC_API_KEY` (through the gateway) or `CLAUDE_CODE_OAUTH_TOKEN`; fetched by the runner at agent start |
 | `codex`          | OpenAI Codex CLI 0.179.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | the user's agent account (an OpenAI API key, through the model gateway; or Codex's own device-code sign-in), else the server's `OPENAI_API_KEY` (through the gateway), else a device-code login inside each sandbox                                                            |
-| `gemini-cli`     | Gemini CLI 0.74.1                                               | ACP v1 over stdio                                     | Google AI Studio API key from Agent accounts                                                                                                                                                                                                                                   |
+| `gemini-cli`     | Gemini CLI 0.73.0                                               | ACP v1 over stdio                                     | Google AI Studio API key from Agent accounts                                                                                                                                                                                                                                   |
 | `opencode`       | OpenCode 1.19.6                                                 | ACP v1 over stdio                                     | Anthropic or OpenAI API key through the model gateway                                                                                                                                                                                                                          |
 | `aider`          | Aider 0.86.2                                                    | Non-interactive CLI                                   | Anthropic or OpenAI API key through the model gateway                                                                                                                                                                                                                          |
 
@@ -443,7 +443,7 @@ tests and shell suggestions are disabled. Cancel stops the turn's process group.
 ### Version references and image size
 
 These integrations were checked against the pinned
-[Gemini CLI ACP documentation](https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/cli/acp-mode.md),
+[Gemini CLI ACP documentation](https://github.com/google-gemini/gemini-cli/blob/v0.73.0/docs/cli/acp-mode.md),
 [OpenCode ACP documentation](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/web/src/content/docs/acp.mdx),
 and [Aider scripting documentation](https://github.com/Aider-AI/aider/blob/v0.86.2/aider/website/docs/scripting.md).
 Tests exercise scripted subprocesses and fake model APIs.
@@ -592,13 +592,15 @@ The first real run found that the adapter starts sessions in `auto` mode
   as the pinned adapter's source (0.119.2) and Codex 0.179.0's app-server
   protocol describe them, with the scripted ACP agent and the fake
   app-server, never against the real CLIs. The same holds for what the
-  sign-in and refresh probe reads of each model before any session exists:
+  refresh probe reads of each model before any session exists (a sign-in
+  never does it, so its success is never delayed; the account stays due for
+  a refresh and the picker offers the driver's table meanwhile):
   it selects each row of Claude Code's picker in its own short session
   (`session/set_config_option`), which the adapter turns into a `setModel`
   control request to Claude Code. Whether that request leaves a trace in
   the account's home, or how long it takes for an account with many rows,
   was never measured; the probe selects the starting row again at the end
-  and stops after `CLAUDE_MODEL_OPTIONS_TIMEOUT_MS`. Fast mode is the adapter's `fast` option; whether
+  and stops when the time of that session is up (10 s with its start), keeping the rows it read. Fast mode is the adapter's `fast` option; whether
   Claude Code serves it behind the model gateway (`ANTHROPIC_BASE_URL`) or
   with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is unknown: when it
   refuses, the adapter turns the option off and the runner tells the user
