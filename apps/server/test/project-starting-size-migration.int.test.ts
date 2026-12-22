@@ -10,11 +10,11 @@ import { Migrator } from 'kysely/migration';
 import { expect, it } from 'vitest';
 import { createDatabase, migrateToLatest } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
-import { up } from '../src/db/migrations/0999-project-starting-size.js';
+import { up } from '../src/db/migrations/0945-project-starting-size.js';
 import { resolveSandboxTiers, sandboxResourcesFor } from '../src/organizations/policy-checks.js';
 import { createTestDatabase, testConfig } from './harness.js';
 
-const migration = '0999-project-starting-size';
+const migration = '0945-project-starting-size';
 const GIB = 1024 ** 3;
 
 /** The installation's sandbox settings of the test: 2 vCPU, 2 GiB, 512 processes. */
