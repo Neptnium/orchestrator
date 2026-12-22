@@ -12,9 +12,9 @@ import { ISSUE_STATE_LOOK, issueStateOf } from '../../../ui/document-state';
 import { Icon } from '../../../ui/Icon';
 import { TONE_TEXT_CLASS } from '../../../ui/tone';
 import { PanelMessage } from '../panels/files/PanelMessage';
-import { AgentText } from '../timeline/AgentText';
 import { issueRefOf } from './document-ref';
 import { IssueGlyph } from './DocumentTabs';
+import { ProviderMarkdown } from './ProviderMarkdown';
 import { sessionIssueQuery } from './queries';
 
 /** Display names of the trackers, for the provider link. */
@@ -51,6 +51,9 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
     sessionIssueQuery(sessionId, valid && !own && !linked.isPending, issueRef),
   );
   const issue = own ? linked.data : query.data;
+  const reread = (): void => {
+    void (own ? linked : query).refetch();
+  };
 
   if (issue == null || issueRefOf(issue.key) !== issueRef) {
     let message;
@@ -163,7 +166,14 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
           {issue.body.trim() === '' ? (
             <p className="m-0 text-secondary text-ink-4">No description provided.</p>
           ) : (
-            <AgentText text={issue.body} />
+            <ProviderMarkdown
+              sessionId={sessionId}
+              url={issue.url}
+              text={issue.body}
+              rendered={issue.rendered}
+              readAt={issue.readAt}
+              onStale={reread}
+            />
           )}
         </section>
         <section aria-label="Comments" className="flex min-w-0 flex-col gap-3">
@@ -187,7 +197,15 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
                     {comment.body.trim() === '' ? (
                       <p className="m-0 text-secondary text-ink-4">(empty)</p>
                     ) : (
-                      <AgentText text={comment.body} />
+                      <ProviderMarkdown
+                        sessionId={sessionId}
+                        url={issue.url}
+                        text={comment.body}
+                        rendered={comment.rendered}
+                        layout="chat"
+                        readAt={issue.readAt}
+                        onStale={reread}
+                      />
                     )}
                   </div>
                 </li>

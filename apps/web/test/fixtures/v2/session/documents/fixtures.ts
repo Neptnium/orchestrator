@@ -14,6 +14,7 @@ import {
   ISSUE_SESSION_SLUG,
   issueSessionId,
   longIssue,
+  markdownIssue,
   sampleIssue,
   samplePullRequestDocument,
 } from './data.ts';
@@ -48,7 +49,7 @@ declare module '../../contracts.ts' {
      * session (christmas-bauble); the sample issue when absent. Every other
      * session has no linked issue.
      */
-    documentIssue?: 'long' | 'error' | 'gone';
+    documentIssue?: 'long' | 'markdown' | 'error' | 'gone';
     /**
      * What `GET /api/sessions/:id/pull-request/document` answers; the sample
      * description and files when absent.
@@ -72,12 +73,17 @@ declare module '../../contracts.ts' {
  * @param scenario - Mock option.
  * @returns The response.
  */
-function issueResponse(sessionId: string, scenario: 'long' | 'error' | 'gone' | undefined) {
+function issueResponse(
+  sessionId: string,
+  scenario: 'long' | 'markdown' | 'error' | 'gone' | undefined,
+) {
   if (sessionId !== issueSessionId())
     return error(404, 'Not Found', 'This session has no linked issue');
   switch (scenario) {
     case 'long':
       return json(200, longIssue);
+    case 'markdown':
+      return json(200, markdownIssue);
     case 'error':
       return error(502, 'Bad Gateway', 'Could not read the issue tracker. Try again.');
     case 'gone':
@@ -175,6 +181,7 @@ export default {
   samples: [
     { name: 'session issue', schema: SessionIssueDocumentSchema, value: sampleIssue },
     { name: 'long session issue', schema: SessionIssueDocumentSchema, value: longIssue },
+    { name: 'markdown session issue', schema: SessionIssueDocumentSchema, value: markdownIssue },
     {
       name: 'pull request document',
       schema: PullRequestDocumentSchema,
@@ -222,6 +229,16 @@ export default {
             key: `#${ref}`,
             url: `${statesRepository()}/issues/${ref}`,
             ...state,
+          });
+        }
+        if (options.documentIssue === 'markdown' && ref === '1') {
+          // The issue the GitHub-flavoured body refers to as `#1`.
+          return json(200, {
+            ...repositoryIssue,
+            id: '1:901101',
+            key: '#1',
+            title: 'Rendu Markdown : première issue',
+            url: 'https://git.example.com/you/cctf-2/issues/1',
           });
         }
         return request.searchParams.get('ref') === '2'

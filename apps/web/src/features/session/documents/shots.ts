@@ -152,6 +152,15 @@ export default [
         waitForAfter: 'section[aria-label="Comments"] li',
       },
       {
+        // Every element of GitHub-flavoured Markdown (the top of the document).
+        name: 'document-issue-markdown',
+        route: `${bauble}/issues/41`,
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        mock: { documentIssue: 'markdown' },
+        waitForAfter: 'section[aria-label="Description"] h2',
+      },
+      {
         name: 'document-issue-long',
         route: `${bauble}/issues/41`,
         viewports: ['desktop'],

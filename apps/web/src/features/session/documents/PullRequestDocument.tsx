@@ -21,10 +21,10 @@ import { PanelMessage } from '../panels/files/PanelMessage';
 import { FILES_TAB_ID } from '../panels/files/use-open-in-files';
 import { RetryButton } from '../panels/info/PullRequestSection';
 import { usePullRequest } from '../panels/info/use-pull-request';
-import { AgentText } from '../timeline/AgentText';
 import { issueRefOf, type DocumentRef } from './document-ref';
 import { IssueGlyph } from './DocumentTabs';
 import { MergeControl } from '../merge/MergeControl';
+import { ProviderMarkdown } from './ProviderMarkdown';
 import { PullRequestHeader } from './PullRequestHeader';
 import { pullRequestDocumentQuery, sessionIssueQuery } from './queries';
 
@@ -460,7 +460,14 @@ export function PullRequestDocumentView({
                   data.body.trim() === '' ? (
                     <p className={QUIET}>No description provided.</p>
                   ) : (
-                    <AgentText text={data.body} />
+                    <ProviderMarkdown
+                      sessionId={sessionId}
+                      url={data.url}
+                      text={data.body}
+                      rendered={data.rendered}
+                      readAt={data.readAt}
+                      onStale={() => void document.refetch()}
+                    />
                   ),
                 )}
               {section === 'commits' &&

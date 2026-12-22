@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { IdSchema, TimestampSchema } from './common.js';
+import { RenderedMarkdownSchema } from './rendered-markdown.js';
 
 /** A repository issue number or a linked tracker's issue key. */
 export const IssueDocumentRefSchema = z
@@ -142,6 +143,11 @@ export const TrackerIssueCommentSchema = z.object({
   author: z.string().max(200).nullable(),
   /** Plain text or Markdown. */
   body: z.string().max(MAX_ISSUE_DOCUMENT_TEXT),
+  /**
+   * What the tracker's own rendering resolved in `body` (GitHub only).
+   * Absent for the other trackers and from older servers.
+   */
+  rendered: RenderedMarkdownSchema.optional(),
   /** When it was written. */
   createdAt: TimestampSchema,
 });
@@ -162,6 +168,11 @@ export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
   provider: z.enum([...IssueTrackerProviderSchema.options, 'gitlab']),
   /** Plain text or Markdown description, cut at {@link MAX_ISSUE_DOCUMENT_TEXT}. */
   body: z.string().max(MAX_ISSUE_DOCUMENT_TEXT),
+  /**
+   * What the tracker's own rendering resolved in `body` (GitHub only).
+   * Absent for the other trackers and from older servers.
+   */
+  rendered: RenderedMarkdownSchema.optional(),
   /** Label names. */
   labels: z.array(z.string().max(100)).max(50),
   /** Display names or logins of the assignees. */

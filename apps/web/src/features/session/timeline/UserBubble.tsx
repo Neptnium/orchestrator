@@ -1,59 +1,7 @@
 import { PersonAvatar } from './PromptPerson';
-import { useEffect, useState } from 'react';
 import { cx } from '../../../ui/cx';
-import { IconButton } from '../../../ui/IconButton';
+import { CopyButton } from '../../../ui/CopyButton';
 import { AgentText } from './AgentText';
-
-/** How long the copy button shows its result, in milliseconds. */
-const COPY_FEEDBACK_MS = 1500;
-
-/**
- * Copies a text to the clipboard, with a check mark (or a failure label)
- * for a moment and a polite announcement.
- *
- * @param props - The text.
- * @returns The button and its live region.
- */
-function CopyButton({ text }: { text: string }) {
-  const [result, setResult] = useState<'copied' | 'failed' | null>(null);
-  useEffect(() => {
-    if (result === null) return;
-    const timer = setTimeout(() => {
-      setResult(null);
-    }, COPY_FEEDBACK_MS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [result]);
-  const copy = (): void => {
-    // `navigator.clipboard` is missing on insecure origins: that throws inside the promise.
-    Promise.resolve()
-      .then(() => navigator.clipboard.writeText(text))
-      .then(
-        () => {
-          setResult('copied');
-        },
-        () => {
-          setResult('failed');
-        },
-      );
-  };
-  return (
-    <>
-      <IconButton
-        icon={result === 'copied' ? 'check' : 'copy'}
-        label={result === 'failed' ? 'Copy failed' : 'Copy message'}
-        size={28}
-        iconSize={14}
-        muted
-        onClick={copy}
-      />
-      <span role="status" className="sr-only">
-        {result === 'copied' ? 'Copied' : result === 'failed' ? 'Could not copy the message' : ''}
-      </span>
-    </>
-  );
-}
 
 /** Display identity of the account that sent a prompt. */
 export interface PromptSender {
@@ -102,7 +50,7 @@ export function UserBubble({
         <AgentText text={text} />
       </div>
       <div className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none mobile:hidden">
-        <CopyButton text={text} />
+        <CopyButton text={text} label="Copy message" failure="Could not copy the message" />
       </div>
     </article>
   );

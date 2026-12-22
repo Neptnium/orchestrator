@@ -14,6 +14,7 @@ import {
 } from './board.js';
 import { HttpsUrlSchema, TimestampSchema } from './common.js';
 import { GitCommitSummarySchema, GitRefTextSchema, GitShaSchema } from './git.js';
+import { RenderedMarkdownSchema } from './rendered-markdown.js';
 import {
   SOURCE_CONTROL_PROVIDER_PROFILES,
   SOURCE_CONTROL_PROVIDERS,
@@ -895,6 +896,11 @@ export const PullRequestDocumentSchema = z.object({
   url: PullRequestUrlSchema,
   /** Markdown description, cut at {@link MAX_PULL_REQUEST_DOCUMENT_BODY}; empty when none. */
   body: z.string().max(MAX_PULL_REQUEST_DOCUMENT_BODY),
+  /**
+   * What the git host's own rendering resolved in `body` (GitHub only).
+   * Absent for the other hosts and from older servers.
+   */
+  rendered: RenderedMarkdownSchema.optional(),
   /** Changed files in the host's order; null when the connection cannot list them. */
   files: z.array(PullRequestFileSchema).max(MAX_PULL_REQUEST_DOCUMENT_FILES).nullable(),
   /** True when the pull request changes more files than {@link MAX_PULL_REQUEST_DOCUMENT_FILES}. */

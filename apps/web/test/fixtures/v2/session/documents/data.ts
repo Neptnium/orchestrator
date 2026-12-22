@@ -7,6 +7,7 @@ import {
 } from '@app/protocol';
 import { FIXTURE_NOW, fixtureTime } from '../../shared/ids.ts';
 import { sessionDetail, workerBySlug } from '../../shared/sessions.ts';
+import githubFlavoured from './github-flavoured.md?raw';
 
 /** The session started from an issue: the christmas-bauble worker. */
 export const ISSUE_SESSION_SLUG = 'christmas-bauble';
@@ -58,6 +59,70 @@ export const sampleIssue: SessionIssueDocument = SessionIssueDocumentSchema.pars
   ],
   commentCount: 2,
   readAt: FIXTURE_NOW,
+});
+
+/** Repository of the sample issue, as its web address. */
+const SAMPLE_REPOSITORY = 'https://git.example.com/you/cctf-2';
+
+/**
+ * The address GitHub's image proxy serves a third-party image from: its
+ * host, a signature (not a real one here) and the image's address in hex.
+ *
+ * @param source - Address written in the body.
+ * @returns The proxied address.
+ */
+function proxied(source: string): string {
+  const hex = Array.from(new TextEncoder().encode(source), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  return `https://camo.githubusercontent.com/fixture/${hex}`;
+}
+
+/** Third-party images of the GitHub-flavoured body, as written. */
+const MARKDOWN_IMAGES = [
+  'https://placehold.co/600x200/png',
+  'https://img.shields.io/badge/status-test-brightgreen',
+  'https://placehold.co/200x100/png',
+  'https://placehold.co/400x100/222/fff/png?text=Dark',
+  'https://placehold.co/400x100/eee/000/png?text=Light',
+  'https://example.com/introuvable.png',
+];
+
+/**
+ * The same issue with a body that uses every element of GitHub-flavoured
+ * Markdown (`github-flavoured.md`: the body of a real test issue, the
+ * acceptance fixture of the renderer), and what GitHub's own rendering
+ * resolves in it: each image behind its image proxy, `#1` as an issue of the
+ * repository and `octocat/Hello-World#1` as a pull request.
+ */
+export const markdownIssue: SessionIssueDocument = SessionIssueDocumentSchema.parse({
+  ...sampleIssue,
+  title: 'Rendu Markdown : tous les éléments',
+  body: githubFlavoured,
+  rendered: {
+    images: MARKDOWN_IMAGES.map((source) => ({ source, url: proxied(source) })),
+    links: [
+      { text: '#1', url: `${SAMPLE_REPOSITORY}/issues/1` },
+      { text: 'octocat/Hello-World#1', url: 'https://git.example.com/octocat/Hello-World/pull/1' },
+    ],
+  },
+  comments: [
+    {
+      id: '9101',
+      author: 'lutin-en-chef',
+      body: [
+        'Suite de #1 :tada: avec une note[^1], la couleur `#0969DA` et $a^2 + b^2 = c^2$.',
+        '',
+        '> [!TIP]',
+        '> Un commentaire se dessine comme la description.',
+        '',
+        '[^1]: Dans un commentaire.',
+      ].join('\n'),
+      rendered: { images: [], links: [{ text: '#1', url: `${SAMPLE_REPOSITORY}/issues/1` }] },
+      createdAt: fixtureTime(-600),
+    },
+  ],
+  commentCount: 1,
 });
 
 /** The same issue with a long body and more comments than the view lists. */
