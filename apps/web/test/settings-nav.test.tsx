@@ -83,6 +83,8 @@ const ORGANIZATION = [
   'Members',
   'Teams',
   'Invitations',
+  'Sign-in',
+  'Agents and models',
   'Policies',
   'Network',
   'Usage and budgets',
@@ -95,6 +97,8 @@ const ORGANIZATION = [
   'Data',
 ];
 const INSTANCE = ['Source control', 'Single sign-on', 'Provisioning', 'Model routing'];
+/** Organization entries that change the instance: an instance admin's only. */
+const INSTANCE_ADMIN_ONLY = new Set(['Sign-in', 'Agents and models']);
 
 describe('the main sidebar', () => {
   it.each<[string, OrganizationRole, boolean]>([
@@ -158,7 +162,9 @@ describe('the settings navigation', () => {
       route: '/settings',
       mock: { organizationAccount: organizationAccount('owner') },
     });
-    expect(entries('Organization')).toEqual(ORGANIZATION);
+    expect(entries('Organization')).toEqual(
+      ORGANIZATION.filter((label) => !INSTANCE_ADMIN_ONLY.has(label)),
+    );
     expect(entries('Instance')).toEqual(['Provisioning']);
   });
 

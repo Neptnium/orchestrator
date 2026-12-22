@@ -15,6 +15,7 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { AgentAccountRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { assertAgentsAllowed } from '../kill-switch/kill-switch-admission.js';
+import { readModelAccess } from '../model-gateway/model-routing-settings.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
   accountScope,
@@ -417,7 +418,7 @@ export class ModelCatalogRefreshService {
           ? await fetchGeminiModels(key, signal)
           : await fetchVendorModels(
               provider,
-              this.config.modelGateway.upstreams[provider],
+              (await readModelAccess(this.db)).baseUrls[provider],
               key,
               providerModels,
               signal,

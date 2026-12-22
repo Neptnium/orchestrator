@@ -29,6 +29,8 @@ import { EnvAgentCredentialProvider } from './agent-credentials/env-agent-creden
 import { ModelGatewayTokensService } from './model-gateway/model-gateway-tokens.service.js';
 import { ModelProviderTransport } from './model-gateway/model-provider-transport.js';
 import { ModelRoutingController } from './model-gateway/model-routing.controller.js';
+import { AgentsSettingsController } from './model-gateway/agents-settings.controller.js';
+import { SignInSettingsController } from './auth/sign-in-settings.controller.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
 import { ArtifactCommentsController } from './artifacts/artifact-comments.controller.js';
@@ -341,6 +343,8 @@ export class AppModule {
         OrganizationAgentAccountsController,
         RunnerAgentLoginController,
         ModelRoutingController,
+        AgentsSettingsController,
+        SignInSettingsController,
         CuesController,
         SourceControlController,
         AuditController,

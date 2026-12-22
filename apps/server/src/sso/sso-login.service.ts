@@ -518,7 +518,6 @@ export class SsoLoginService {
       displayName,
       authoritative,
       allowedDomains: current.allowed_domains,
-      ttl: this.config.sessionTtlHours,
       provision: (db, user) =>
         this.provisioning.userCreated(db, user, { id: provider.id, slug: provider.slug }),
     });

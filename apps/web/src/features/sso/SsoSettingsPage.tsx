@@ -38,15 +38,29 @@ import { SsoProviderForm } from './SsoProviderForm';
  * @returns The page.
  */
 export function SsoSettingsPage() {
-  const [protocol, setProtocol] = useState<'oidc' | 'saml'>('oidc');
-  const { data: me } = useQuery(meQuery());
-  const canManage = isAllowed(organizationActor(me, null), 'instance.sso.manage');
   return (
     <InstanceSettingsLayout
       title="Single sign-on"
       groupTitle="Sign-on providers"
       description="Let people sign in through an OpenID Connect or SAML 2.0 identity provider."
     >
+      <SsoProviders />
+    </InstanceSettingsLayout>
+  );
+}
+
+/**
+ * The identity providers with the protocol switch (OpenID Connect or
+ * SAML 2.0), shown by the Single sign-on page and by Settings, Sign-in.
+ *
+ * @returns The content of the providers card.
+ */
+export function SsoProviders() {
+  const [protocol, setProtocol] = useState<'oidc' | 'saml'>('oidc');
+  const { data: me } = useQuery(meQuery());
+  const canManage = isAllowed(organizationActor(me, null), 'instance.sso.manage');
+  return (
+    <>
       {canManage && (
         <div role="group" aria-label="Sign-on protocol" className="flex flex-wrap gap-2">
           <Button
@@ -68,7 +82,7 @@ export function SsoSettingsPage() {
         </div>
       )}
       {protocol === 'saml' && canManage ? <SamlSettings /> : <SsoContent />}
-    </InstanceSettingsLayout>
+    </>
   );
 }
 

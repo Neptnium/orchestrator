@@ -120,7 +120,7 @@ export async function driverAvailabilityFor(
         ? config.agentCredentials.anthropicApiKey
         : config.agentCredentials.openaiApiKey;
     if (driver.id === 'gemini-cli') {
-      const blocked = config.modelGateway.only || routing.select('openai').allowlists.length > 0;
+      const blocked = routing.gatewayOnly || routing.select('openai').allowlists.length > 0;
       const available = !blocked && accountReady;
       return {
         ...driver,
@@ -140,7 +140,7 @@ export async function driverAvailabilityFor(
         if (!residencyAllows(selection)) return false;
         const row = accountFor(vendor);
         const { upstream } = selection;
-        return usesAgentApiKey(config, vendor, upstream)
+        return usesAgentApiKey(selection)
           ? row === undefined
             ? environmentKeyFor(vendor) !== null
             : ready(row)
@@ -172,7 +172,7 @@ export async function driverAvailabilityFor(
     }
     const { upstream } = selection;
     if (upstream !== null) {
-      const available = usesAgentApiKey(config, api, upstream)
+      const available = usesAgentApiKey(selection)
         ? account === undefined
           ? environmentKey !== null
           : accountReady && account.kind === 'api_key'
@@ -183,7 +183,7 @@ export async function driverAvailabilityFor(
         reason: available ? null : 'The selected model provider has no API credential',
       };
     }
-    if (config.modelGateway.only) {
+    if (routing.gatewayOnly) {
       const available =
         account === undefined
           ? environmentKey !== null

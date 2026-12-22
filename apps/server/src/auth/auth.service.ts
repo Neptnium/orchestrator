@@ -17,6 +17,7 @@ import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../confi
 import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
+import { readInstallationSettings } from '../settings/installation-settings-store.js';
 import { createFirstAccount, lockUsers, readMe } from '../organizations/organization-store.js';
 import { pruneExpiredAuthAttemptsWhenDue } from './login-attempts.js';
 import { hashPassword, verifyPassword } from './password.js';
@@ -91,7 +92,8 @@ export interface OpenedLoginSession {
  * @param db - Connection or transaction (the caller's checks and this insert
  *   then commit together).
  * @param userId - The account.
- * @param ttlHours - Lifetime (`ORCH_SESSION_TTL_HOURS`).
+ * @param ttlHours - Lifetime in hours. {@link openLoginSession} passes the
+ *   one set in Settings, Sign-in.
  * @returns The token and its expiry.
  */
 export async function insertLoginSession(
@@ -106,6 +108,23 @@ export async function insertLoginSession(
     .values({ token_hash: hashToken(token), user_id: userId, expires_at: expiresAt })
     .execute();
   return { token, expiresAt };
+}
+
+/**
+ * Opens a login session that lasts as long as Settings, Sign-in, "Stay
+ * signed in for" says (`signIn.sessionHours` in the installation settings).
+ *
+ * @remarks
+ * The lifetime is read at each login, in the caller's transaction: a change
+ * applies to the next login, and sessions already open keep their expiry.
+ * @param db - Connection or transaction (the caller's checks and this insert
+ *   then commit together).
+ * @param userId - The account.
+ * @returns The token and its expiry.
+ */
+export async function openLoginSession(db: DbOrTx, userId: string): Promise<OpenedLoginSession> {
+  const { values } = await readInstallationSettings(db);
+  return insertLoginSession(db, userId, values['signIn.sessionHours']);
 }
 
 /**
@@ -344,7 +363,7 @@ export class AuthService {
    * @throws Error if the admitted account disappeared.
    */
   async openSession(tx: Tx, userId: string): Promise<LoginResult> {
-    const session = await insertLoginSession(tx, userId, this.config.sessionTtlHours);
+    const session = await openLoginSession(tx, userId);
     const user = await readMe(tx, { userId });
     if (user === null) throw new Error('Login account disappeared');
     return { user, ...session };

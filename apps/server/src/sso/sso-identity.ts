@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { emailDomain, type SsoLoginErrorCode } from '@app/protocol';
 import { sql } from 'kysely';
-import { insertLoginSession } from '../auth/auth.service.js';
+import { openLoginSession } from '../auth/auth.service.js';
 import type { Tx } from '../db/database.js';
 
 /** Sign-in refusal with a safe error code for the login page. */
@@ -24,7 +24,6 @@ export interface VerifiedSsoIdentity {
   displayName?: string;
   authoritative: boolean;
   allowedDomains: string[];
-  ttl: number;
   organizationId?: string;
   provision: (tx: Tx, user: { id: string; email: string }) => Promise<void>;
 }
@@ -131,5 +130,5 @@ export async function signInIdentity(tx: Tx, identity: VerifiedSsoIdentity) {
       .values({ provider_id: providerId, subject, user_id: user.id, email })
       .execute();
   }
-  return { user, how, session: await insertLoginSession(tx, user.id, identity.ttl) };
+  return { user, how, session: await openLoginSession(tx, user.id) };
 }

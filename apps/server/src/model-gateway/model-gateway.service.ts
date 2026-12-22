@@ -367,7 +367,7 @@ export class ModelGatewayService implements OnModuleDestroy {
     access: ModelGatewayAccess,
   ): Promise<AgentApiKey | null> {
     const { upstream } = selection;
-    if (usesAgentApiKey(this.config, access.api, upstream)) {
+    if (usesAgentApiKey(selection)) {
       return this.credentials.apiKeyFor({
         sessionId: access.sessionId,
         driver: access.driver,
@@ -474,7 +474,7 @@ export class ModelGatewayService implements OnModuleDestroy {
         ('baseUrl' in upstream && Object.keys(upstream.modelMap).length === 0)
       ) {
         const target = new URL(
-          `${upstream?.baseUrl ?? this.config.modelGateway.upstreams[route.api]}${route.path}${search}`,
+          `${upstream?.baseUrl ?? selection.directBaseUrl}${route.path}${search}`,
         );
         const outgoing = this.transport.http(target, {
           method: route.method,

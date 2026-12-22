@@ -929,7 +929,7 @@ export class SessionsService {
     const api = MODEL_GATEWAY_API_OF_DRIVER[driverId] ?? slot ?? account?.provider ?? null;
     if (api !== null) {
       const selection = (await readModelRouting(tx, routingOrganizationId)).select(api);
-      if (!usesAgentApiKey(this.config, api, selection.upstream)) {
+      if (!usesAgentApiKey(selection)) {
         if (accountId != null)
           throw new ConflictException('The configured model route does not use agent accounts');
         return undefined;
@@ -1668,7 +1668,7 @@ export class SessionsService {
       if (account?.kind !== 'api_key' || gateway === undefined)
         throw new ConflictException('Switching requires a gateway session and an API key account');
       const selection = (await readModelRouting(tx, routingOrganizationId)).select(gateway.api);
-      if (!usesAgentApiKey(this.config, gateway.api, selection.upstream))
+      if (!usesAgentApiKey(selection))
         throw new ConflictException('The configured model route does not use agent accounts');
       await tx
         .updateTable('sessions')

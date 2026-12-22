@@ -101,8 +101,9 @@ Accounts created by a sign-in have no password anyway; the switch matters for
 accounts that had one before.
 
 Sessions work as with a password: the same HTTP-only cookie, the same
-lifetime (`ORCH_SESSION_TTL_HOURS`), and logout ends the app's session only
-(not the provider's).
+lifetime (**Settings → Sign-in → Stay signed in for**, which replaced
+`ORCH_SESSION_TTL_HOURS`), and logout ends the app's session only (not the
+provider's).
 
 ## Provider setup
 

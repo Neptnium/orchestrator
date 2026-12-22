@@ -2759,6 +2759,10 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `PUT /api/settings/data`                                   | `instance`            | `instance.policies.manage`         |
 | `GET /api/settings/model-routing`                          | `instance`            | `instance.model_routing.read`      |
 | `PUT /api/settings/model-routing`                          | `instance`            | `instance.model_routing.manage`    |
+| `GET /api/settings/agents`                                 | `instance`            | `instance.model_routing.read`      |
+| `PATCH /api/settings/agents`                               | `instance`            | `instance.model_routing.manage`    |
+| `GET /api/settings/sign-in`                                | `instance`            | `instance.sso.read`                |
+| `PATCH /api/settings/sign-in`                              | `instance`            | `instance.sso.manage`              |
 | `GET /api/sessions`                                        | `project_filter`      | `session.read`                     |
 | `POST /api/sessions`                                       | `body_project`        | `session.create`                   |
 | `GET /api/sessions/:id`                                    | `session`             | `session.read`                     |
@@ -5477,7 +5481,7 @@ learn.chatgpt.com/docs/enterprise/gateway-compatibility.md). Claude Code's
 connection-warming `HEAD /api/hello` and its opt-in model discovery
 (`GET /v1/models`) get `not_found`, which it tolerates. The query string
 (`?beta=true`) is relayed to the direct providers, including the default
-`ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`.
+addresses of Settings, Agents and models, Providers.
 
 **Admin settings.** `GET /api/settings/model-routing` reads and
 `PUT /api/settings/model-routing` replaces a `ModelRoutingSettings`
@@ -5497,6 +5501,23 @@ all processing locations for the selected provider before the gateway
 relays a request. Unclassified defaults, global routes and Bedrock
 cross-region model selections are denied. A denied route does not fall
 back to another provider or subscription. See [regional routing setup](real-agents.md#regional-model-routing-and-data-residency).
+
+**Model access and sign-in settings.** `GET /api/settings/agents` returns
+`AgentsSettings` (`packages/protocol/src/agents-settings.ts`): `gatewayOnly`,
+`anthropicBaseUrl` and `openaiBaseUrl`, each as `{ value, defaultValue,
+source }`, where `source` is `default` (nothing stored), `environment`,
+`imported` or `user` (see [Installation settings](settings-store.md)).
+`PATCH /api/settings/agents` takes `AgentsSettingsUpdate`: the settings to
+change, at least one, `null` putting one back to its default. An address is
+trimmed, at most 2048 characters, an http(s) URL without credentials, query
+or fragment, stored without its trailing slashes. `GET` and
+`PATCH /api/settings/sign-in` do the same for `sessionHours`
+(`packages/protocol/src/sign-in-settings.ts`, 1 to 8760 hours from the app):
+a change applies to the next login. Both require an admin; each change
+records one `settings.update` audit event naming the settings, never their
+values. Readers take the values from Postgres at each use: the gateway-only
+switch and the direct addresses come with `readModelRouting`, the login
+lifetime with each login.
 
 **What is relayed.** Direct providers receive the body unchanged unless a
 model is mapped, and the headers as an open list

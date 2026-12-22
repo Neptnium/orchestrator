@@ -8,7 +8,7 @@ import {
   type ModelUpstream,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type SubmitEvent } from 'react';
+import { type ReactNode, useState, type SubmitEvent } from 'react';
 import { apiJson, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { Spinner } from '../../ui/Spinner';
@@ -54,6 +54,24 @@ interface UpstreamDraft {
  * @returns The settings page.
  */
 export function ModelRoutingPage() {
+  return (
+    <InstanceSettingsLayout
+      title="Model routing"
+      description="Choose where Claude Code and Codex send model requests through the gateway."
+    >
+      <ModelRoutingSettings />
+    </InstanceSettingsLayout>
+  );
+}
+
+/**
+ * The model routing form with its states (loading, not an admin, error),
+ * shown by the Model routing page and by Settings, Agents and models.
+ *
+ * @param props - What to show above the form once the admin's settings load.
+ * @returns The content.
+ */
+export function ModelRoutingSettings({ before }: { before?: ReactNode }) {
   const me = useQuery(meQuery());
   const canManage = isAllowed(organizationActor(me.data, null), 'instance.model_routing.manage');
   const settings = useQuery({
@@ -64,10 +82,7 @@ export function ModelRoutingPage() {
   });
 
   return (
-    <InstanceSettingsLayout
-      title="Model routing"
-      description="Choose where Claude Code and Codex send model requests through the gateway."
-    >
+    <>
       {me.isPending || (canManage && settings.isPending) ? (
         <Spinner label="Loading model routing settings" />
       ) : me.isError ? (
@@ -90,9 +105,12 @@ export function ModelRoutingPage() {
           </Button>
         </div>
       ) : (
-        <RoutingForm initial={settings.data} />
+        <>
+          {before}
+          <RoutingForm initial={settings.data} />
+        </>
       )}
-    </InstanceSettingsLayout>
+    </>
   );
 }
 
@@ -174,7 +192,7 @@ function RoutingForm({ initial }: { initial: ModelRoutingSettings }) {
         <UpstreamFields api="openai" draft={openai} onChange={setOpenAi} />
         <div className="flex items-center gap-3">
           <Button type="submit" variant="primary" touchTarget>
-            {save.isPending ? 'Saving…' : 'Save settings'}
+            {save.isPending ? 'Saving…' : 'Save routes'}
           </Button>
           {feedback !== null && (
             <span

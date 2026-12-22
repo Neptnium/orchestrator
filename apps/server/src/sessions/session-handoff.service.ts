@@ -261,7 +261,6 @@ export class SessionHandoffService {
           driver: source.driver,
           usesServerCredentials: await handoffUsesServerCredentials(
             tx,
-            this.config,
             source.organization_id,
             source,
           ),
@@ -299,7 +298,6 @@ export class SessionHandoffService {
     if (isTerminalSessionStatus(source.status)) return null;
     const usesServerCredentials = await handoffUsesServerCredentials(
       this.db,
-      this.config,
       source.organization_id,
       source,
     );

@@ -325,8 +325,9 @@ accounts**. The runner opens the sealed credential at agent start and sets
 `GEMINI_API_KEY` in the Gemini process. The CLI authenticates with the ACP
 `gemini-api-key` method and calls the Google Gemini Developer API directly.
 A restricted sandbox needs `generativelanguage.googleapis.com` in its egress
-allowlist. Gemini CLI is unavailable when `ORCH_MODEL_GATEWAY_ONLY=true` or
-when a model data-residency allowlist applies. This integration uses API keys.
+allowlist. Gemini CLI is unavailable when **Agents use the model gateway
+only** is on (**Settings → Agents and models**) or when a model
+data-residency allowlist applies. This integration uses API keys.
 
 The picker shows Gemini 2.5 Flash and Pro until the CLI reports its model list. The driver receives text, reasoning, tool
 calls, tool output and turn token counts over ACP. It keeps Gemini in the
@@ -434,10 +435,14 @@ of use"), so a session without an API key keeps today's delivery.
 
 ### Regional model routing and data residency
 
-Open **Instance settings → Model routing** as an admin. Choose an upstream
-for each CLI. Existing installations start with **Server default**. The
-`ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`
-environment variables still control those fallback URLs.
+Open **Settings → Agents and models** as an admin. **Model access** says
+whether agents must go through the gateway (it replaced
+`ORCH_MODEL_GATEWAY_ONLY`). **Providers** holds the address of each direct
+provider, the **Server default** route (it replaced
+`ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`; an
+installation that set them has their values imported at its first start, see
+[Installation settings](settings-store.md)). Below them, choose an upstream
+for each CLI. Existing installations start with **Server default**.
 
 | Provider         | Settings                                                                  | Server credentials                                                           |
 | ---------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |

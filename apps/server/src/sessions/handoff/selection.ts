@@ -24,14 +24,12 @@ import { driverAvailabilityFor, requireAvailableDriver } from '../drivers.js';
 /**
  * Identifies when the current model uses an operator credential.
  * @param db - Connection or transaction.
- * @param config - Application gateway configuration.
  * @param organizationId - Tenant whose model route applies.
  * @param session - Current driver and selected model API.
  * @returns Whether keeping the current model uses server credentials.
  */
 export async function handoffUsesServerCredentials(
   db: DbOrTx,
-  config: AppConfig,
   organizationId: string | null,
   session: Pick<SessionRow, 'driver' | 'model_gateway_api'>,
 ): Promise<boolean> {
@@ -39,8 +37,7 @@ export async function handoffUsesServerCredentials(
     session.model_gateway_api ??
     MODEL_GATEWAY_API_OF_DRIVER[AgentDriverIdSchema.parse(session.driver)];
   if (api === null) return false;
-  const { upstream } = (await readModelRouting(db, organizationId)).select(api);
-  return !usesAgentApiKey(config, api, upstream);
+  return !usesAgentApiKey((await readModelRouting(db, organizationId)).select(api));
 }
 
 /**
@@ -77,11 +74,7 @@ export async function handoffSelection(
     routingApi === null
       ? null
       : (await readModelRouting(tx, scope.organizationId)).select(routingApi);
-  if (
-    routingApi !== null &&
-    routing?.upstream != null &&
-    !usesAgentApiKey(config, routingApi, routing.upstream)
-  ) {
+  if (routingApi !== null && routing?.upstream != null && !usesAgentApiKey(routing)) {
     if (input.agentAccountId !== undefined) {
       throw new ConflictException(
         'This model route uses a server credential. Clear the account selection.',

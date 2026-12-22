@@ -9,6 +9,8 @@ import {
   BUDGETS_SETTINGS_PAGE_PATH,
   MODEL_ROUTING_SETTINGS_PAGE_PATH,
   NETWORK_SETTINGS_PAGE_PATH,
+  AGENTS_SETTINGS_PAGE_PATH,
+  SIGN_IN_SETTINGS_PAGE_PATH,
   ORGANIZATION_DATA_SETTINGS_PATH,
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
@@ -140,6 +142,24 @@ export function useSettingsSections() {
     label: 'Invitations',
     icon: 'mail',
     rows: ['Invite by email'],
+  });
+  add(instanceCan('instance.sso.read'), {
+    path: SIGN_IN_SETTINGS_PAGE_PATH,
+    label: 'Sign-in',
+    icon: 'lock',
+    rows: ['Stay signed in for', 'Single sign-on', 'Identity providers'],
+  });
+  add(instanceCan('instance.model_routing.read'), {
+    path: AGENTS_SETTINGS_PAGE_PATH,
+    label: 'Agents and models',
+    icon: 'sparkle',
+    rows: [
+      'Model access',
+      'Agents use the model gateway only',
+      'Providers',
+      'Anthropic address',
+      'OpenAI address',
+    ],
   });
   add(manager, {
     path: '/settings/organization/policies',

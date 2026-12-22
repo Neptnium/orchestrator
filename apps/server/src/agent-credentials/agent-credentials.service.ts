@@ -189,7 +189,7 @@ export class AgentCredentialsService {
           );
         }
         const { upstream } = selection;
-        const available = usesAgentApiKey(this.config, api, upstream)
+        const available = usesAgentApiKey(selection)
           ? (await this.provider.apiKeyFor({ ...subject, api }))?.vendor === api
           : upstream !== null && hasModelCredentials(this.config, upstream);
         if (upstream !== null && !available) {
@@ -230,7 +230,7 @@ export class AgentCredentialsService {
         }
         if (
           driver.data !== 'fake' &&
-          (this.config.modelGateway.only ||
+          (routing.gatewayOnly ||
             (driver.data === 'gemini-cli' && routing.select('openai').allowlists.length > 0))
         ) {
           throw new AgentCredentialNotConfigured(
