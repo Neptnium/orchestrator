@@ -97,8 +97,10 @@ export function AdminSandboxesPage() {
       title="Sandboxes"
       description={
         <>
-          {list.data?.provider.description ??
-            'Every live sandbox of your organization, with live CPU and memory.'}{' '}
+          {sentence(
+            list.data?.provider.description ??
+              'Every live sandbox of your organization, with live CPU and memory.',
+          )}{' '}
           <Link to={SANDBOX_SETTINGS_PAGE_PATH} className="text-accent underline">
             Sandbox settings
           </Link>{' '}
@@ -124,6 +126,15 @@ export function AdminSandboxesPage() {
       )}
     </InstanceSettingsLayout>
   );
+}
+
+/**
+ * Ends a text with a full stop, for another sentence to follow it.
+ * @param text - The text.
+ * @returns The text, with a final full stop.
+ */
+function sentence(text: string): string {
+  return text.endsWith('.') ? text : `${text}.`;
 }
 
 interface ContentProps {

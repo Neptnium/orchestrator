@@ -20,6 +20,7 @@ export default [
       {
         name: 'sandbox-settings',
         route: page,
+        fullPage: true,
         mock: { ...instanceAdmin, sandboxTiers: 'set' },
         waitFor: size,
       },
@@ -38,6 +39,7 @@ export default [
       {
         name: 'sandbox-settings-org-admin',
         route: page,
+        fullPage: true,
         viewports: ['desktop'],
         mock: {
           organizationAccount: organizationAccount('admin', false),
