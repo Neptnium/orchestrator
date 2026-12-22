@@ -1078,18 +1078,33 @@ async function agentCredentialFlow(client) {
 // switched to restricted mode, and a sandbox reaches a local web server under
 // an allowed name through the egress proxy, is refused another name (403, and
 // a network.denied event in its session) and has no direct route. Local test
-// servers only: the allowlist replaces the default one.
+// servers only: the allowed hosts replace the built-in list, set the way an
+// administrator does (Settings › Network): the stack's first start imported
+// ORCH_EGRESS_ALLOWLIST for good, and a value set afterwards is ignored with
+// a warning.
 async function restrictedEgressFlow(client) {
   const web = `${PROJECT}-egress-web`;
   const hostListener = `${PROJECT}-egress-host`;
   const egressNetwork = `${PROJECT}_egress`;
   const restrictedNetwork = `${PROJECT}-sandboxes-restricted`;
+  const allowed = 'allowed.e2e.test:8080';
   const restricted = {
-    ORCH_EGRESS_ALLOWLIST: 'allowed.e2e.test:8080',
+    // Set after the first start: ignored (Settings › Network decides).
+    ORCH_EGRESS_ALLOWLIST: allowed,
     // The test server's address is private, like every Docker network's.
     ORCH_EGRESS_PRIVATE_NETWORKS: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16',
   };
   const up = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never'];
+  // What the first start imported: open mode passes no ORCH_EGRESS_ALLOWLIST,
+  // so a fresh installation has the built-in list alone.
+  const first = await client.json('GET', '/api/settings/network');
+  assert(
+    first.source === 'default' &&
+      first.allowedHosts.builtIn === true &&
+      first.allowedHosts.rules.length === 0 &&
+      first.egressMode === 'open',
+    `allowed hosts after the first start: ${JSON.stringify(first.allowedHosts)} (${first.source})`,
+  );
   // The default stack (open mode) creates nothing of restricted egress.
   assert(!dockerOk('network', 'inspect', restrictedNetwork), 'no restricted network in open mode');
   assert(
@@ -1122,6 +1137,29 @@ async function restrictedEgressFlow(client) {
   );
   try {
     await waitHealthy();
+    // The variable changed after the import: ignored, and the operator is told
+    // where the setting went.
+    const ignored = compose('logs', '--no-color', 'server')
+      .split('\n')
+      .find((line) => line.includes('environment variables ignored'));
+    assert(
+      ignored?.includes('ORCH_EGRESS_ALLOWLIST') && ignored.includes('Settings › Network'),
+      'a changed ORCH_EGRESS_ALLOWLIST is reported as ignored, naming its page',
+    );
+    const kept = await client.json('GET', '/api/settings/network');
+    assert(
+      kept.egressMode === 'restricted' &&
+        JSON.stringify(kept.allowedHosts) === JSON.stringify(first.allowedHosts),
+      `allowed hosts kept after the restart: ${JSON.stringify(kept.allowedHosts)}`,
+    );
+    const saved = await client.json('PUT', '/api/settings/network', {
+      allowedHosts: { builtIn: false, rules: [allowed] },
+    });
+    assert(
+      saved.source === 'user' &&
+        JSON.stringify(saved.allowedHosts.rules) === JSON.stringify([allowed]),
+      `allowed hosts saved: ${JSON.stringify(saved.allowedHosts)}`,
+    );
     const created = await client.json('POST', '/api/sessions', { name: 'e2e restricted egress' });
     const container = `orch-sbx-${created.sandboxId}`;
     await waitFor(
@@ -1262,6 +1300,9 @@ async function restrictedEgressFlow(client) {
     );
   } finally {
     dockerOk('rm', '-f', web, hostListener);
+    await client
+      .json('PUT', '/api/settings/network', { allowedHosts: first.allowedHosts })
+      .catch(() => undefined);
     composeRestricted(restricted, 'rm', '-s', '-f', 'egress-proxy');
     compose(...up, 'server');
     await waitHealthy();

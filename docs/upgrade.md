@@ -84,6 +84,25 @@ If the copy fails, the server logs
 next start tries again. With several servers, give each the same environment,
 as before.
 
+### Allowed hosts: `ORCH_EGRESS_ALLOWLIST`
+
+The hosts restricted sandboxes may reach are the first area read from the
+table: Settings › Network › Allowed hosts. The first start of this version
+imports `ORCH_EGRESS_ALLOWLIST` once and logs
+`settings imported from the environment` with the variable and its page.
+The word `default` becomes the built-in list switched on, and the other
+rules are kept, so sandboxes reach exactly what they reached before.
+Until that import succeeds, the variable keeps deciding.
+
+After the import, change the allowed hosts in the app. A value written
+into the compose file or `.env` afterwards is ignored: each start logs
+`environment variables ignored: their settings are changed in the app and
+hold another value`, naming `ORCH_EGRESS_ALLOWLIST` and
+`Settings › Network › Allowed hosts`. The variable is only read by
+`restricted.yml`. A server first started in open mode imports the built-in
+list, so turning on restricted egress later with an allowlist in the
+environment needs that list set in the app too.
+
 ## One policy layer
 
 The instance policy defaults (**Settings → Policy defaults**) are folded into
