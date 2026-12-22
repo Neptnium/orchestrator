@@ -265,6 +265,34 @@ approvals that project needs, and a team's number is no longer shown on the
 Policies page or in the inheritance card. Set the number on the project, or
 on the organization for all of them.
 
+## "Require an approved review" removed
+
+A project had two things that asked for a review before a merge: the number
+"Approvals to merge", for every merge from the app, and the switch "Require
+an approved review", for the agent's automatic merges only. The switch is
+gone: the agent's automatic merges need the approvals to merge like every
+other merge, and 0 means no review.
+
+So that the projects that relied on the switch keep their review, the
+migration `remove-approved-review-checkbox` sets "Approvals to merge" to at
+least 1 in every project whose "Agent merges" is **Auto** and whose switch
+was on (its default). Check these projects after the upgrade:
+
+- their merge button now needs that approval too (one number for everyone);
+  the merge control says "1 of 1 approvals · set by the project";
+- to let the agent merge on its own again, set the project's "Approvals to
+  merge" to None, if the organization asks for none either.
+
+Projects whose agent merges are **Ask** or **Off**, and projects in Auto with
+the switch off, keep their number. A project switched to Auto later starts
+with the number it has: with None, the agent merges without a review, and
+the project's settings say so.
+
+The policy checkbox "Require review before merging worker pull requests" is
+now labelled "Require the git host to enforce review on the base branch". It
+does what it did: the git host itself must require a review on the base
+branch, which also covers merges made outside the app.
+
 ## Upgrading to one organization per deployment
 
 Schedule a maintenance window, stop all old server replicas, and take a

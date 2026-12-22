@@ -8807,8 +8807,8 @@ read from the git host and the built-in review runs at merge time:
 - GitLab approvals name no commit, so they never count (the refusal says so).
 
 Fewer approvals than needed answer `approvals_missing`, naming the number,
-the layer that set it, and the count. The agent's `requireApprovedReview`
-asks for at least one such approval.
+the layer that set it, and the count. The number is the same for the merge
+button, a merge request and the agent's own merge; 0 asks for no review.
 
 **Merge requests.** A member who reads the session through its project
 (action `session.merge.request`, viewers included) asks the people who can
@@ -8846,8 +8846,8 @@ session they cannot see.
 
 **Agent merges.** The project setting `settings.merges`
 (`ProjectMergeSettingsSchema`): `agentMerges` `off` (default), `ask` or
-`auto`, `requireApprovedReview` (default true) and `defaultMethod` (default
-`squash`). A worker of a project whose setting is not `off` gets
+`auto`, `defaultMethod` (default `squash`) and `approvalsToMerge` (default
+0, the project's own number: "Approvals to merge"). A worker of a project whose setting is not `off` gets
 `agentMerges` in `session.attach`, and its instructions mention `orch-merge`.
 
 The agent runs `orch-merge [--method <m>] [--sha <head>]`. The runner sends
@@ -8858,17 +8858,26 @@ answers a `RunnerMergeOutcome` (`merged`, `pending` with the request id, or
 refuses; `ask` records a merge request (origin `agent`), or answers the one
 already pending for the head; each `id` keeps the request it got
 (`pull_request_merge_request_keys`), so a retry answers the same one;
-`auto` merges like a person, with two more conditions. With
-`requireApprovedReview`, the deciding review of each reviewer must include an
-approval of the very head being merged: a host approval of an older commit
-does not count. The built-in verdicts are read from their review runs at
-merge time, never from the pull request copy, which the sync refreshes
-later. A host reviewer whose current state requests changes counts even
-without a submission time. GitLab names no commit for its approvals, so they
-cannot satisfy the requirement: the refusal says that a built-in review of
-the latest head is needed. And the organization and instance review policy
-(`requirePullRequestReview`) must hold on the pull request's base, as for
-opening it (`workerReviewRefusal`); otherwise `review_required`.
+`auto` merges like a person, under the same approvals to merge, with one
+more condition. When approvals are asked for, the deciding review of each
+reviewer must include an approval of the very head being merged: a host
+approval of an older commit does not count. The built-in verdicts are read
+from their review runs at merge time, never from the pull request copy,
+which the sync refreshes later. A host reviewer whose current state requests
+changes blocks the merge (`review_required`), even without a submission
+time. GitLab names no commit for its approvals, so they cannot count: the
+refusal says that a built-in review of the latest head is needed. With 0
+approvals to merge, the agent merges without a review. The one more
+condition: the organization's review policy (`requirePullRequestReview`, the
+git host must enforce review on the base branch) must hold on the pull
+request's base, as for opening it (`workerReviewRefusal`); otherwise
+`review_required`.
+
+There used to be a project option `requireApprovedReview` (on by default)
+that asked for one approval of the head before the agent merged under
+`auto`. The migration `remove-approved-review-checkbox` gave at least 1
+approval to merge to the projects in `auto` that had it on, then removed it;
+a project settings request that still carries it is refused (400).
 
 Under `auto`, the key is recorded before the host is asked and marked merged
 after: a replay with the same `id` answers that merge, or
