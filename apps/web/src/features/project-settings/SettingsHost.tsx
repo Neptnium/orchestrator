@@ -6,6 +6,7 @@ import { clearSettingsRequest, useSettingsRequest } from './open-request';
 import { SettingsModal } from './SettingsModal';
 import {
   readSettingsSearch,
+  SETTINGS_TAB_PARAM,
   settingsHref,
   shownTab,
   type SettingsLocation,
@@ -80,8 +81,13 @@ export function SettingsHost() {
 
   useEffect(() => {
     const current = readSettingsSearch(location.search);
-    if (mobile || current === null || current.tab !== null) return;
-    const href = settingsHref(location, { ...current, tab: 'general' });
+    if (current === null) return;
+    // An old tab id (a link from before the tabs were merged) is rewritten
+    // to the tab that now holds its settings.
+    const written = (location.search as Readonly<Record<string, unknown>>)[SETTINGS_TAB_PARAM];
+    const renamed = current.tab !== null && written !== current.tab;
+    if (!renamed && (mobile || current.tab !== null)) return;
+    const href = settingsHref(location, { ...current, tab: current.tab ?? 'general' });
     void router.navigate({ href, replace: true });
   }, [location, mobile, router]);
 

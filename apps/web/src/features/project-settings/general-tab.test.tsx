@@ -23,6 +23,7 @@ import {
 } from '../../../test/fixtures/v2/project-settings/server.ts';
 import { error, json } from '../../../test/fixtures/v2/responses.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
+import { SETTINGS_TAB_LABELS } from './settings-url';
 
 afterEach(() => {
   cleanup();
@@ -31,19 +32,35 @@ afterEach(() => {
 });
 
 /**
- * Opens the General tab over a project page (its row shows in the sidebar).
+ * Opens a settings tab over a project page (its row shows in the sidebar).
+ * The rows that were on General before ST9 are on General, Repositories
+ * (branch and merge rules) and Sandbox.
+ *
+ * @param tab - The tab.
+ * @param server - The project server; a fresh one by default.
+ * @returns The recorded requests and the server.
+ */
+async function openTab(
+  tab: 'general' | 'repositories' | 'sandbox',
+  server: SettingsServer = settingsServer(),
+) {
+  const app = await renderApp({
+    route: settingsUrl(tab, `/projects/${project.id}/board`),
+    respond: server.respond,
+    mock: { sampleProject: server.project() },
+  });
+  await waitFor(() => settingsTitle() === SETTINGS_TAB_LABELS[tab]);
+  return { requests: app.requests, server };
+}
+
+/**
+ * Opens the General tab over a project page.
  *
  * @param server - The project server; a fresh one by default.
  * @returns The recorded requests and the server.
  */
 async function openGeneral(server: SettingsServer = settingsServer()) {
-  const app = await renderApp({
-    route: settingsUrl('general', `/projects/${project.id}/board`),
-    respond: server.respond,
-    mock: { sampleProject: server.project() },
-  });
-  await waitFor(() => settingsTitle() === 'General');
-  return { requests: app.requests, server };
+  return openTab('general', server);
 }
 
 /**
@@ -192,7 +209,7 @@ describe('General tab', () => {
   });
 
   it('saves and clears an explicit project agent execution mode', async () => {
-    const { requests } = await openGeneral();
+    const { requests } = await openTab('sandbox');
     const select = settingsDialog()!.querySelector<HTMLSelectElement>(
       'select[aria-label="Agent execution"]',
     )!;
@@ -217,20 +234,24 @@ describe('General tab', () => {
   it('shows the rows the protocol maps, and leaves out the unmodelled ones', async () => {
     await openGeneral();
     const dialog = settingsDialog()!;
-    for (const label of [
-      'Project name',
-      'Repository',
-      'Default branch',
-      'Session prefix',
-      'Auto review PRs',
-    ]) {
+    for (const label of ['Project name', 'Repository', 'Session prefix']) {
       expect(hasText(label, dialog)).toBe(true);
     }
     expect(hasText('Project folder', dialog)).toBe(false);
     expect(hasText('Workers request a built-in review', dialog)).toBe(false);
+    expect(hasText('Default branch', dialog)).toBe(false);
     expect(hasText(project.repoUrl, dialog)).toBe(true);
-    expect(hasText('auto(main)', dialog)).toBe(true);
     expect(hasText('Branches are named ao/<session>/root.', dialog)).toBe(true);
+  });
+
+  it('shows the branch and pull request rows on Repositories', async () => {
+    await openTab('repositories');
+    const dialog = settingsDialog()!;
+    await waitFor(() => hasText('Default branch', dialog));
+    for (const label of ['Default branch', 'Auto review PRs', 'Default merge method']) {
+      expect(hasText(label, dialog)).toBe(true);
+    }
+    expect(hasText('auto(main)', dialog)).toBe(true);
   });
 
   it('renames at once, before the server answers, everywhere the name shows', async () => {
@@ -280,17 +301,18 @@ describe('General tab', () => {
     await waitFor(() => patches(requests).length === 1 && sidebarName() === 'cctf-3');
 
     const second = server.hold();
-    const toggle = settingSwitch('Auto review PRs');
+    const toggle = settingSwitch("Use the repository owner's avatar");
+    const before = toggle.getAttribute('aria-checked');
     click(toggle);
     await settle();
     first.release();
     await waitFor(() => hasText('A project named cctf-3 exists') && patches(requests).length === 2);
-    server.refuseNext(error(400, 'Bad Request', 'Updating settings is not supported yet'));
+    server.refuseNext(error(400, 'Bad Request', 'Avatar updates are not supported yet'));
     second.release();
 
-    await waitFor(() => hasText('Updating settings is not supported yet'));
+    await waitFor(() => hasText('Avatar updates are not supported yet'));
     expect(sidebarName()).toBe('cctf-2');
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.getAttribute('aria-checked')).toBe(before);
   });
 
   it('goes back when the server refuses, and reopens the edit with the reason', async () => {
@@ -315,8 +337,12 @@ describe('General tab', () => {
     submitEditor('AO');
     expect(hasText('Lowercase letters, digits and inner "-" only')).toBe(true);
     click(buttonNamed('Cancel'));
+    expect(patches(requests)).toEqual([]);
+  });
 
-    click(buttonNamed('Edit default branch'));
+  it("checks the default branch with the protocol's schema before sending", async () => {
+    const { requests } = await openTab('repositories');
+    click(await waitFor(() => buttonNamed('Edit default branch')));
     click(settingsDialog()!.querySelector<HTMLButtonElement>('form [role="switch"]')!);
     submitEditor('my branch');
     expect(hasText('Branch names use letters, digits, ".", "_", "-" and "/"')).toBe(true);
@@ -325,8 +351,8 @@ describe('General tab', () => {
 
   it('switches the default branch between a name and auto', async () => {
     const server = settingsServer();
-    const { requests } = await openGeneral(server);
-    click(buttonNamed('Edit default branch'));
+    const { requests } = await openTab('repositories', server);
+    click(await waitFor(() => buttonNamed('Edit default branch')));
     click(settingsDialog()!.querySelector<HTMLButtonElement>('form [role="switch"]')!);
     submitEditor('develop');
     await waitFor(() => server.project().defaultBranch === 'develop');
@@ -342,7 +368,7 @@ describe('General tab', () => {
 
   it('saves "Auto review PRs" for new workers', async () => {
     const server = settingsServer();
-    const { requests } = await openGeneral(server);
+    const { requests } = await openTab('repositories', server);
     const toggle = settingSwitch('Auto review PRs');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     const held = server.hold();
@@ -357,7 +383,7 @@ describe('General tab', () => {
 
   it('saves "Agent merges", and the approved review it waits for under auto', async () => {
     const server = settingsServer();
-    const { requests } = await openGeneral(server);
+    const { requests } = await openTab('repositories', server);
     const dialog = settingsDialog()!;
     expect(hasText('Workers cannot merge their pull requests.', dialog)).toBe(true);
     expect(() => settingSwitch('Require an approved review')).toThrow();
@@ -384,7 +410,7 @@ describe('General tab', () => {
 
   it("saves the project's approvals to merge", async () => {
     const server = settingsServer();
-    const { requests } = await openGeneral(server);
+    const { requests } = await openTab('repositories', server);
     const trigger = await waitFor(() =>
       settingsDialog()!.querySelector<HTMLButtonElement>(
         'button[aria-label="Approvals to merge: None"]',
@@ -403,7 +429,7 @@ describe('General tab', () => {
 
   it('saves the project setting for shared worker sandboxes', async () => {
     const server = settingsServer();
-    const { requests } = await openGeneral(server);
+    const { requests } = await openTab('sandbox', server);
     const toggle = settingSwitch('Share the orchestrator sandbox');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     click(toggle);
@@ -414,7 +440,7 @@ describe('General tab', () => {
 
   it('reports a refused settings write and rolls back the optimistic change', async () => {
     const server = settingsServer();
-    await openGeneral(server);
+    await openTab('repositories', server);
     const message = 'Updating settings or defaultBranchAuto is not supported yet';
     server.refuseNext(error(400, 'Bad Request', message));
     const toggle = settingSwitch('Auto review PRs');
@@ -425,7 +451,7 @@ describe('General tab', () => {
 
   it('reports a server that answers without saving the setting, and shows what it holds', async () => {
     const server = settingsServer();
-    await openGeneral(server);
+    await openTab('repositories', server);
     server.refuseNext(json(200, settingsProject));
     const toggle = settingSwitch('Auto review PRs');
     click(toggle);

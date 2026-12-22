@@ -2,14 +2,21 @@
 
 The project settings modal (docs/design/v2/SPEC.md "Modal (project
 settings)", mockups `preview/V2Settings-*.html`; docs/protocol.md "Project
-settings"): General, Agents, Scripts, Environment and Cues.
+settings"): eight tabs (ST9 regrouped twelve): General, Repositories,
+Access, Agents (with MCP servers and Cues), Sandbox (with the setup and
+cleanup scripts), Environment, Memory and Integrations (issue tracker, chat
+notifications, webhooks).
 
 ## Opening it
 
 - The URL holds it: `?settings=<projectId>&settingsTab=<tab>` on whatever
   page is behind (`settings-url.ts`), so a tab can be linked and survives a
   reload. Without `settingsTab`, desktop shows General and phones show the
-  navigation screen.
+  navigation screen. An old tab id (`LEGACY_SETTINGS_TABS`: scripts, mcp,
+  cues, notifications, issue-tracker, webhooks) opens the tab that now
+  holds it, and the host rewrites the URL to it.
+- A merged tab renders the old tab components inside one `TabScroll`; a
+  nested `TabScroll` is a plain block (`useInsideTabScroll`).
 - `SettingsHost` (a dialog host, `register.ts`) reads the URL. Opening
   pushes a history entry, switching tabs replaces it, and closing goes back
   to the entry before (or drops the parameters when the page was loaded with
@@ -52,6 +59,13 @@ settings"): General, Agents, Scripts, Environment and Cues.
   plain-text version for request errors is in `encryption-key.ts`).
 - Cues: list, create, edit and delete; the row's play button sends the cue
   to a live session of the project.
+- Inherited fields (`ui/InheritedField`, sources in `inherited.ts`): the
+  sandbox size falls back to the organization's policy (read with
+  `organizationPolicyQuery`, linked to Settings › Organization › Policies);
+  the idle stop, the image and where agents run fall back to the server's
+  configuration, which the app cannot read, so they name it. A set value
+  shows "Reset to inherited". The Environment tab links the organization's
+  variables to Settings › Organization › Secrets.
 - Routes a server does not have yet (404) show "This server does not … yet"
   instead of an error.
 

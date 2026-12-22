@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from 'react';
-import type { SettingsLocation, SettingsTab } from './settings-url';
+import {
+  resolveSettingsTab,
+  type LegacySettingsTab,
+  type SettingsLocation,
+  type SettingsTab,
+} from './settings-url';
 
 /*
  * Requests to open the project settings, from places that do not hold the
@@ -43,10 +48,14 @@ function subscribe(listener: () => void): () => void {
  *
  * @param projectId - The project.
  * @param tab - Tab to open; null shows General on desktop and the
- *   navigation on phones.
+ *   navigation on phones. An old tab id opens the tab that now holds its
+ *   settings (`LEGACY_SETTINGS_TABS`).
  */
-export function openProjectSettings(projectId: string, tab: SettingsTab | null = null): void {
-  setRequest({ projectId, tab });
+export function openProjectSettings(
+  projectId: string,
+  tab: SettingsTab | LegacySettingsTab | null = null,
+): void {
+  setRequest({ projectId, tab: resolveSettingsTab(tab) });
 }
 
 /** Forgets the pending request (the host navigated, or left the shell). */

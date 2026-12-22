@@ -41,8 +41,8 @@ afterEach(() => {
  * @returns The recorded requests.
  */
 async function openCues(options: Partial<RenderAppOptions> = {}) {
-  const app = await renderApp({ route: settingsUrl('cues', '/'), ...options });
-  await waitFor(() => settingsTitle() === 'Cues');
+  const app = await renderApp({ route: settingsUrl('agents', '/'), ...options });
+  await waitFor(() => settingsTitle() === 'Agents');
   await waitFor(() => /\d cues?|does not support/.test(settingsDialog()?.textContent ?? ''));
   return app.requests;
 }
@@ -236,7 +236,7 @@ describe('Cues tab', () => {
   });
 
   it('offers a newly streamed session while the cue picker is open on the board', async () => {
-    const app = await renderApp({ route: settingsUrl('cues', `/projects/${project.id}/board`) });
+    const app = await renderApp({ route: settingsUrl('agents', `/projects/${project.id}/board`) });
     const trigger = await waitFor(() => buttonNamed('Run the Run checks cue'));
     const stream = await waitFor(() =>
       app.projectStreams.find(
@@ -274,7 +274,7 @@ describe('Cues tab', () => {
     };
     let queried = false;
     const app = await renderApp({
-      route: `/projects/${project.id}/board?settings=${otherProject.id}&settingsTab=cues`,
+      route: `/projects/${project.id}/board?settings=${otherProject.id}&settingsTab=agents`,
       respond: ({ pathname, searchParams }) => {
         if (pathname === `/api/projects/${otherProject.id}`) return json(200, otherProject);
         if (pathname === `/api/projects/${otherProject.id}/cues`) {
@@ -300,7 +300,7 @@ describe('Cues tab', () => {
 
   it('polls cue targets over an active orchestrator chat without opening a project stream', async () => {
     const app = await renderApp({
-      route: settingsUrl('cues', `/projects/${project.id}/orchestrator`),
+      route: settingsUrl('agents', `/projects/${project.id}/orchestrator`),
       mock: { orchestrator: 'active' },
     });
     await waitFor(() => app.streams.some(({ url }) => url.startsWith('/api/sessions/')));

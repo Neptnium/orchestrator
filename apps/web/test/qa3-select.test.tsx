@@ -20,8 +20,8 @@ function isTrigger(select: HTMLSelectElement): boolean {
 }
 
 describe('selects use the select trigger', () => {
-  it('in project settings, General (Agent execution, Image source)', async () => {
-    await renderApp({ route: `/?settings=${project.id}&settingsTab=general` });
+  it('in project settings, Sandbox (Agent execution, Image source)', async () => {
+    await renderApp({ route: `/?settings=${project.id}&settingsTab=sandbox` });
     const execution = await waitFor(() =>
       document.querySelector<HTMLSelectElement>('select[aria-label="Agent execution"]'),
     );

@@ -425,8 +425,12 @@ Popover anchored under the bell, `width: 440px`, max-height with scroll. Header 
 
 - Access labels organization-wide visibility “Everyone in the organization” and limited visibility “Private”.
 - Project settings fill the content pane on desktop and the screen on phones, with tab navigation on the left on desktop and as a separate screen on phones.
-- The active tab scrolls below its title, with a sticky Save changes footer in Scripts.
+- Eight tabs, in this order: General (name, avatar, session prefix, danger zone), Repositories (repositories, default branch, merge rules, auto review), Access, Agents (roles, then MCP servers and Cues sections), Sandbox (image, size, idle stop, extra hosts, shared orchestrator sandbox, agent execution, setup and cleanup scripts), Environment, Memory, Integrations (issue tracker, chat notifications, webhooks). An old `settingsTab` id (scripts, mcp, cues, notifications, issue-tracker, webhooks) opens the tab that now holds it, and the URL is rewritten to it.
+- The active tab scrolls below its title as one scroll area; a merged part keeps its own section heading. The scripts' Save changes bar closes the scripts section of Sandbox.
 - General ends with a Danger zone row and a red Archive project button that opens a confirmation with a secondary Cancel.
+
+### Inherited field
+A setting a scope may leave empty (`ui/InheritedField.tsx`). Under the field, one 13px ink-3 line: while it inherits, the level and the value, the value 500 ink-2 ("Organization default: 2 vCPU."), then "Set in <page>" as an underlined ink-2 link to the page that sets it, or who sets it when no page does ("Server default. Set by the server administrator."); an empty text field shows the inherited value as its placeholder. Once set, "Overrides the organization default of 2 vCPU." and a secondary xs "Reset to inherited" button (no button for viewers who cannot edit). The link and the button are 40px tall on phones.
 
 ### Command palette and keyboard shortcuts dialog
 Opened with Cmd+K (macOS) or Ctrl+K, and "?" for the shortcuts dialog (not while focus is in a text field). Same surface for both, adapted from agent-orchestrator (Apache-2.0): the veil of the modal (`rgba(8,9,11,.45)` + class `veil`), then a frosted panel (`.frost`, radius 16, `--shadow-modal`, hairline `--color-line-raised`) `width: min(640px, 100% - 32px)`, centred, top at 12vh, `max-height: min(560px, 76dvh)`, no title row and no open animation (a keyboard tool opened many times a day). On phones (≤ 640px) it is a full-width sheet flush with the top edge (`max-height: 85dvh`, no top radius) and the footer is hidden.

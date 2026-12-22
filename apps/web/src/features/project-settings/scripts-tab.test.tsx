@@ -32,8 +32,8 @@ afterEach(() => {
  * @returns The recorded requests and the server.
  */
 async function openScripts(server: SettingsServer = settingsServer()) {
-  const app = await renderApp({ route: settingsUrl('scripts', '/'), respond: server.respond });
-  await waitFor(() => settingsTitle() === 'Scripts' && field('Step 1 command') !== null);
+  const app = await renderApp({ route: settingsUrl('sandbox', '/'), respond: server.respond });
+  await waitFor(() => settingsTitle() === 'Sandbox' && field('Step 1 command') !== null);
   return { requests: app.requests, server };
 }
 

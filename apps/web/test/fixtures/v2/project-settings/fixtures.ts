@@ -10,6 +10,7 @@ import {
   EnvVarNameSchema,
   ImportEnvironmentRequestSchema,
   ProjectSchema,
+  PolicySettingsSchema,
   ProjectSettingsSchema,
   PutEnvironmentVariableRequestSchema,
   UpdateCueRequestSchema,
@@ -31,7 +32,13 @@ import {
   longCues,
   sampleCues,
   sampleVariables,
+  settingsChatNotifications,
+  settingsIssueTracker,
+  settingsOrganizationPolicy,
   settingsProject,
+  settingsProjectInOrganization,
+  settingsRepositories,
+  settingsWebhooks,
   twelveVariables,
 } from './data.ts';
 
@@ -110,6 +117,16 @@ const UUID = '[0-9a-f-]{36}';
 export default {
   samples: [
     { name: 'cctf-2 settings', schema: ProjectSettingsSchema, value: settingsProject.settings },
+    {
+      name: 'cctf-2 in an organization',
+      schema: ProjectSchema,
+      value: settingsProjectInOrganization,
+    },
+    {
+      name: "cctf-2's organization policy",
+      schema: PolicySettingsSchema,
+      value: settingsOrganizationPolicy,
+    },
     { name: 'project with default settings', schema: ProjectSchema, value: defaultsProject },
     {
       name: 'environment variables',
@@ -139,6 +156,27 @@ export default {
     { name: 'cue script running refusal', schema: CueApiErrorSchema, value: cueScriptRunning },
   ],
   routes: [
+    // The parts of the merged tabs (ST9) in their empty states.
+    {
+      method: 'GET',
+      path: `/api/projects/${project.id}/repositories`,
+      respond: () => json(200, settingsRepositories),
+    },
+    {
+      method: 'GET',
+      path: `/api/projects/${project.id}/issue-tracker`,
+      respond: () => json(200, settingsIssueTracker),
+    },
+    {
+      method: 'GET',
+      path: `/api/projects/${project.id}/notifications/chat`,
+      respond: () => json(200, settingsChatNotifications),
+    },
+    {
+      method: 'GET',
+      path: `/api/projects/${project.id}/webhooks`,
+      respond: () => json(200, settingsWebhooks),
+    },
     {
       method: 'GET',
       path: environmentPath,

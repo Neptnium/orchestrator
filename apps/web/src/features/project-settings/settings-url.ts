@@ -14,14 +14,10 @@ export const SETTINGS_TABS = [
   'repositories',
   'access',
   'agents',
-  'scripts',
+  'sandbox',
   'environment',
-  'mcp',
-  'cues',
   'memory',
-  'notifications',
-  'issue-tracker',
-  'webhooks',
+  'integrations',
 ] as const;
 
 /** A tab of the modal. */
@@ -33,15 +29,28 @@ export const SETTINGS_TAB_LABELS: Readonly<Record<SettingsTab, string>> = {
   repositories: 'Repositories',
   access: 'Access',
   agents: 'Agents',
-  scripts: 'Scripts',
+  sandbox: 'Sandbox',
   environment: 'Environment',
-  mcp: 'MCP servers',
-  cues: 'Cues',
   memory: 'Memory',
-  notifications: 'Notifications',
-  'issue-tracker': 'Issue tracker',
-  webhooks: 'Webhooks',
+  integrations: 'Integrations',
 };
+
+/**
+ * Tabs of the twelve-tab modal that were merged into another (ST9), and the
+ * tab that now holds their settings. A link or bookmark with an old
+ * `settingsTab` value opens that tab.
+ */
+export const LEGACY_SETTINGS_TABS = {
+  scripts: 'sandbox',
+  mcp: 'agents',
+  cues: 'agents',
+  notifications: 'integrations',
+  'issue-tracker': 'integrations',
+  webhooks: 'integrations',
+} as const satisfies Readonly<Record<string, SettingsTab>>;
+
+/** An old tab id, see {@link LEGACY_SETTINGS_TABS}. */
+export type LegacySettingsTab = keyof typeof LEGACY_SETTINGS_TABS;
 
 /** Search parameter holding the id of the project whose settings are open. */
 export const SETTINGS_PARAM = 'settings';
@@ -68,18 +77,34 @@ export function isSettingsTab(value: unknown): value is SettingsTab {
 }
 
 /**
+ * The tab that holds a tab id's settings: the id itself, or the tab an old
+ * id was merged into.
+ *
+ * @param value - Any value (a `settingsTab` parameter).
+ * @returns The tab, or null for anything else.
+ */
+export function resolveSettingsTab(value: unknown): SettingsTab | null {
+  if (isSettingsTab(value)) return value;
+  if (typeof value === 'string' && Object.hasOwn(LEGACY_SETTINGS_TABS, value)) {
+    return LEGACY_SETTINGS_TABS[value as LegacySettingsTab];
+  }
+  return null;
+}
+
+/**
  * Reads the open settings from a page's parsed search parameters.
  *
  * @param search - The router's parsed search object (any route's).
  * @returns The project and tab, or null when the modal is closed (no
- *   parameter, or an id that is not a UUID). An unknown tab reads as null.
+ *   parameter, or an id that is not a UUID). An old tab id reads as the tab
+ *   that now holds its settings; an unknown tab reads as null.
  */
 export function readSettingsSearch(search: object): SettingsLocation | null {
   const params = search as Readonly<Record<string, unknown>>;
   const projectId = params[SETTINGS_PARAM];
   if (!IdSchema.safeParse(projectId).success) return null;
   const tab = params[SETTINGS_TAB_PARAM];
-  return { projectId: projectId as string, tab: isSettingsTab(tab) ? tab : null };
+  return { projectId: projectId as string, tab: resolveSettingsTab(tab) };
 }
 
 /** The parts of a router location {@link settingsHref} needs. */
