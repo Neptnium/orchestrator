@@ -102,10 +102,11 @@ function checkTierOrder(
 }
 
 /**
- * Stored sandbox resource limits of an instance policy, an organization policy
- * or a project. CPU and memory have three tiers; disk and processes cannot be
- * resized live, so they have one cap. Absent fields inherit their enclosing
- * limits, and a scope can only lower what it inherits. Within one scope, the
+ * Stored sandbox resource limits of the organization's policy or of a
+ * project. CPU and memory have three tiers; disk and processes cannot be
+ * resized live, so they have one cap. The organization sets each tier up to
+ * the installation ceiling; an absent tier has the installation's value. A
+ * project can only lower what the organization gives. Within one scope, the
  * values it sets must be ordered: default ≤ autoApproveMax ≤ approvalMax.
  * Every previously valid value parses: the approval maximum minimum is a
  * write-time check ({@link sandboxApprovalMaxRefusals}), so a cap migrated
@@ -141,9 +142,10 @@ export const ResolvedSandboxTiersSchema = z.object({
 export type ResolvedSandboxTiers = z.infer<typeof ResolvedSandboxTiersSchema>;
 
 /**
- * Bounds shown next to the tier fields of a policy: the installation's
- * physical ceiling (`ORCH_SANDBOX_RESOURCE_MAX`, read-only) and the tiers the
- * edited scope inherits.
+ * Bounds shown next to the tier fields of the organization's policy: the
+ * installation's physical ceiling (`ORCH_SANDBOX_RESOURCE_MAX`, read-only),
+ * which no tier may exceed, and in `inherited` the tiers a policy that sets
+ * none gets from the installation.
  */
 export const SandboxResourceBoundsSchema = z.object({
   ceiling: SandboxComputeLimitsSchema,
@@ -155,6 +157,14 @@ export type SandboxResourceBounds = z.infer<typeof SandboxResourceBoundsSchema>;
 
 /** Most approvals a policy layer can require before a pull request merges. */
 export const MAX_APPROVALS_TO_MERGE = 10;
+
+/**
+ * Most rules in `allowedExtraHosts`. Far above what an administrator
+ * writes: folding the former instance defaults into an organization's
+ * policy keeps what a rule of one list and a rule of the other both allow,
+ * which can be as many rules as the product of two lists of 100.
+ */
+export const MAX_POLICY_EXTRA_HOST_RULES = 10_000;
 
 /** Most teams an organization policy can name in `teamApprovalsToMerge`. */
 export const MAX_TEAM_APPROVAL_POLICIES = 200;
@@ -168,9 +178,9 @@ export const ApprovalsToMergeSchema = z.int().min(0).max(MAX_APPROVALS_TO_MERGE)
  * @remarks
  * `approvalsToMerge` is the number of distinct approvals of a pull request's
  * current head that every merge from the product needs. `teamApprovalsToMerge`
- * (organization scope only) holds the team layer: a team's number applies
- * to the projects the team is granted on. Every layer tightens, never
- * loosens: see {@link effectiveApprovalsToMerge}.
+ * holds the team layer: a team's number applies to the projects the team is
+ * granted on. A team and a project tighten, never loosen: see
+ * {@link effectiveApprovalsToMerge}.
  */
 export const OrganizationPolicySchema = z.strictObject({
   allowedAgentExecutionModes: z.array(AgentExecutionModeSchema).max(2).optional(),
@@ -179,7 +189,7 @@ export const OrganizationPolicySchema = z.strictObject({
   maxApprovalMode: ApprovalModeSchema.optional(),
   requireRestrictedEgress: z.boolean().optional(),
   requireHardenedSandbox: z.boolean().optional(),
-  allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
+  allowedExtraHosts: z.array(EgressRuleTextSchema).max(MAX_POLICY_EXTRA_HOST_RULES).optional(),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
   sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
@@ -197,10 +207,14 @@ export const OrganizationPolicySchema = z.strictObject({
     .optional(),
 });
 
-/** Policy stored at instance or organization scope. */
+/** The organization's policy, the one policy layer of an installation. */
 export type OrganizationPolicy = z.infer<typeof OrganizationPolicySchema>;
 
-/** A project setting that prevents new sessions under the current policy. */
+/**
+ * A project setting that prevents new sessions under the current policy.
+ * `scope` is always `organization` now; `instance` stays readable for the
+ * answers of an older server.
+ */
 export const PolicyViolationSchema = z.object({
   scope: z.enum(['instance', 'organization']),
   policy: z.string(),
@@ -214,6 +228,10 @@ export type PolicyViolation = z.infer<typeof PolicyViolationSchema>;
 /** Policy settings and the projects whose current settings violate them. */
 export const PolicySettingsSchema = z.object({
   policy: OrganizationPolicySchema,
+  /**
+   * Always empty: the instance defaults were folded into the organization's
+   * policy. Still sent for one release, for clients that read it.
+   */
   instanceDefaults: OrganizationPolicySchema,
   /** Always sent by current servers; optional so older responses still parse. */
   sandboxResourceBounds: SandboxResourceBoundsSchema.optional(),
@@ -226,10 +244,13 @@ export const PolicySettingsSchema = z.object({
   ),
 });
 
-/** Response from the instance defaults and organization policy settings endpoints. */
+/** Response from the organization policy settings endpoints. */
 export type PolicySettings = z.infer<typeof PolicySettingsSchema>;
 
-/** The policy constraints that apply to a project, ordered from instance to organization. */
+/**
+ * The policy constraints that apply to a project: one layer, the
+ * organization's policy. Kept as a list because the checks take one.
+ */
 export const PolicyLayersSchema = z.array(
   z.object({ scope: PolicyViolationSchema.shape.scope, policy: OrganizationPolicySchema }),
 );
@@ -289,11 +310,11 @@ export const ApprovalsSourceSchema = z.object({
 export type ApprovalsSource = z.infer<typeof ApprovalsSourceSchema>;
 
 /**
- * The approvals a merge needs under every layer: instance, organization,
- * the teams granted on the project, and the project. The largest number
- * wins, so a lower layer tightens and never loosens.
+ * The approvals a merge needs under every layer: the organization, the
+ * teams granted on the project, and the project. The largest number wins,
+ * so a lower layer tightens and never loosens.
  *
- * @param layers - Instance and organization policies.
+ * @param layers - The organization's policy.
  * @param teams - The teams granted on the project, with their names.
  * @param project - The project's own number, or null.
  * @returns The number, and the layers that set one (0 included), in order.

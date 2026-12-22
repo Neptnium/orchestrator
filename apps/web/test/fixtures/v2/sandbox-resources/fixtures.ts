@@ -1,28 +1,31 @@
 import { PolicySettingsSchema, ResourceRequestSchema, SessionDetailSchema } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
-import { json } from '../responses.ts';
 import {
   deniedResourceRequest,
-  instanceEmptyPolicy,
-  instanceTierPolicy,
+  emptyTierPolicy,
   legacyResourceRequest,
   pendingResourceRequest,
   RESOURCE_SESSION_ID,
   resourceSession,
   resourceSessionEvents,
+  tierPolicy,
 } from './data.ts';
 
 declare module '../contracts.ts' {
   interface MockApiOptions {
-    /** Serve the instance policy with no sandbox resource tiers set. */
-    emptySandboxTiers?: boolean;
+    /**
+     * Serve the organization's policy with every sandbox resource tier set,
+     * or with none. The route itself is mocked with the other policy
+     * fixtures (`features/artifacts/fixtures.ts`).
+     */
+    sandboxTiers?: 'set' | 'empty';
   }
 }
 
 export default {
   samples: [
-    { name: 'instance tier policy', schema: PolicySettingsSchema, value: instanceTierPolicy },
-    { name: 'instance empty policy', schema: PolicySettingsSchema, value: instanceEmptyPolicy },
+    { name: 'tier policy', schema: PolicySettingsSchema, value: tierPolicy },
+    { name: 'empty tier policy', schema: PolicySettingsSchema, value: emptyTierPolicy },
     {
       name: 'resource requests',
       schema: ResourceRequestSchema.array(),
@@ -33,17 +36,4 @@ export default {
   sessionStreams: () => ({
     [RESOURCE_SESSION_ID]: { status: resourceSession, events: resourceSessionEvents },
   }),
-  routes: [
-    {
-      method: 'GET',
-      path: '/api/settings/policy-defaults',
-      respond: (_request, { emptySandboxTiers }) =>
-        json(200, emptySandboxTiers === true ? instanceEmptyPolicy : instanceTierPolicy),
-    },
-    {
-      method: 'PUT',
-      path: '/api/settings/policy-defaults',
-      respond: ({ body }) => json(200, { ...instanceTierPolicy, policy: body }),
-    },
-  ],
 } satisfies FixtureContribution;

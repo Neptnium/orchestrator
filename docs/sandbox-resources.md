@@ -19,8 +19,8 @@ reports matching limits already granted within the current policy bounds.
 
 ## Ceilings and approval
 
-CPU and memory have three tiers, edited in the instance and organization
-policy pages and, lowered only, in the project settings:
+CPU and memory have three tiers, edited in the organization's policy
+(**Settings → Policies**) and, lowered only, in the project settings:
 
 - `default`: what a new sandbox starts with;
 - `autoApproveMax`: a request up to this is granted with no human;
@@ -28,15 +28,22 @@ policy pages and, lowered only, in the project settings:
   request is refused with a message naming the tier, its value and the scope
   that set it.
 
-The instance policy sets each tier up to the installation ceiling. Unset
-instance values use `ORCH_SANDBOX_CPUS` and `ORCH_SANDBOX_MEMORY_MB` for the
-default, the default for the automatic maximum, and the ceiling for the
-approval maximum. Organization and project values only lower a tier, and each
-tier is capped by the one above it. The server refuses instance values above
-the ceiling and organization values above the instance tiers. An approval maximum
-below 0.1 vCPU or 64 MiB is refused, since a resized sandbox could not wake. Changes apply
-to new requests at once; granted limits are kept. Disk and processes have one
-cap each, since no provider resizes them on a running sandbox.
+The organization's policy sets each tier up to the installation ceiling. An
+unset default is the installation's starting value (`ORCH_SANDBOX_CPUS`,
+`ORCH_SANDBOX_MEMORY_MB`). An unset automatic maximum is the larger of that
+starting value and the default. An unset approval maximum is the ceiling.
+Project values only lower a tier, and each tier is capped by the one above it.
+The server refuses a policy value above the ceiling: with a ceiling of 4 vCPU,
+an automatic maximum of 4 vCPU is accepted whatever the starting value is. An
+approval maximum below 0.1 vCPU or 64 MiB is refused, since a resized sandbox
+could not wake. Changes apply to new requests at once; granted limits are kept.
+Disk and processes have one cap each, since no provider resizes them on a
+running sandbox.
+
+The tiers used to be set in an instance policy that an organization could only
+lower, so a value above the instance's was refused even under the ceiling.
+That layer was folded into the organization's policy; see "Organization
+policies" in [the protocol](protocol.md).
 
 An agent can give back extra CPU or memory down to the normal starting
 allocation under the current policy, with absolute minimums of 0.1 CPU cores

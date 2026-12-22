@@ -93,13 +93,7 @@ const ORGANIZATION = [
   'Audit log',
   'Data',
 ];
-const INSTANCE = [
-  'Policy defaults',
-  'Source control',
-  'Single sign-on',
-  'Provisioning',
-  'Model routing',
-];
+const INSTANCE = ['Source control', 'Single sign-on', 'Provisioning', 'Model routing'];
 
 describe('the main sidebar', () => {
   it.each<[string, OrganizationRole, boolean]>([
@@ -217,6 +211,13 @@ describe('the settings navigation', () => {
     press(document.body, 'Escape');
     await waitFor(() => app.router.state.location.pathname === '/');
     expect(document.querySelector(NAV)).toBeNull();
+  });
+
+  it('opens Policies from the address of the former Policy defaults page', async () => {
+    const app = await renderApp({ route: '/settings/policy-defaults', mock: ADMIN });
+    await arrive(app, '/settings/organization/policies');
+    expect(named(`${NAV} a`, 'Policies')?.getAttribute('aria-current')).toBe('page');
+    expect(named(`${NAV} a`, 'Policy defaults')).toBeNull();
   });
 
   it('returns on Escape to the page before Settings, across groups', async () => {

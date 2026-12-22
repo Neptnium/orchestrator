@@ -56,7 +56,8 @@ export class OrganizationPoliciesController {
   }
 
   /**
-   * Lists instance defaults and affected projects across organizations.
+   * Former instance defaults route, kept as an alias for one release: it
+   * answers with the organization's policy, the one layer left.
    * @returns Policy settings and violations.
    */
   @Get('settings/policy-defaults')
@@ -65,7 +66,9 @@ export class OrganizationPoliciesController {
   }
 
   /**
-   * Replaces the instance defaults.
+   * Former instance defaults route, kept as an alias for one release: an
+   * instance administrator replaces the organization's policy. The audit
+   * event keeps the action of this route, so its use stays visible.
    * @param user - Authenticated editor.
    * @param body - Full replacement.
    * @param request - HTTP request for audit origin.
@@ -85,7 +88,7 @@ export class OrganizationPoliciesController {
         target: { kind: 'instance', id: null },
         organizationId: null,
         origin: this.audit.origin(request),
-        metadata: { policyFields: Object.keys(policy) },
+        metadata: { policyFields: Object.keys(policy), appliedTo: 'organization' },
       },
       () => this.policies.replace(user, null, policy),
     );

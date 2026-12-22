@@ -122,8 +122,8 @@ header. Build requests contain the context without runtime credentials. See
 
 Set `ORCH_SANDBOX_PROFILE=standard` or `hardened` for newly created sandboxes.
 The installer accepts `--sandbox-profile hardened` and Helm uses
-`sandbox.profile=hardened`. The instance policy or an organization's policy
-can require hardened sandboxes for its scope. A stricter policy takes
+`sandbox.profile=hardened`. The organization's policy can require hardened
+sandboxes. A stricter policy takes
 effect when compute is created, including when a sleeping sandbox wakes on
 its existing volume. Recreate running sandboxes to apply a profile change.
 

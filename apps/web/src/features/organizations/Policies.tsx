@@ -4,7 +4,6 @@ import {
   AgentExecutionModeSchema,
   APPROVAL_MODES,
   APPROVAL_MODE_INFO,
-  isAllowed,
   MAX_APPROVALS_TO_MERGE,
   OrganizationPolicySchema,
   PolicySettingsSchema,
@@ -21,10 +20,8 @@ import { TextField } from '../../ui/TextField';
 import { Textarea } from '../../ui/Textarea';
 import { adminMemberKeys, adminMembersApi } from '../admin-members/api';
 import { meQuery } from '../auth/queries';
-import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { FieldMessage, SectionTitle } from '../project-settings/layout';
 import { sessionKeys } from '../session/queries';
-import { organizationActor } from './access';
 import { PolicyResourceFields, readResourceFields } from './PolicyResourceFields';
 
 function readList(data: FormData, key: string): string[] {
@@ -95,11 +92,9 @@ function readApprovals(data: FormData, name: string): number | undefined {
  */
 function ApprovalsFields({
   settings,
-  scope,
   teams,
 }: {
   settings: OrganizationPolicy;
-  scope: 'instance' | 'organization';
   teams: readonly TeamIdentity[] | undefined;
 }) {
   const bounds = { min: 0, max: MAX_APPROVALS_TO_MERGE, step: 1 };
@@ -117,52 +112,46 @@ function ApprovalsFields({
       />
       <FieldMessage tone="note">
         Distinct approvals of a pull request’s latest commit that every merge from the app needs,
-        from 0 to {MAX_APPROVALS_TO_MERGE}.{' '}
-        {scope === 'instance'
-          ? 'Organizations can ask for more, never fewer.'
-          : 'Teams and projects can ask for more, never fewer.'}
+        from 0 to {MAX_APPROVALS_TO_MERGE}. Teams and projects can ask for more, never fewer.
       </FieldMessage>
-      {scope === 'organization' && (
-        <fieldset className="m-0 flex w-full flex-col gap-2 border-0 p-0">
-          <legend className="mb-1 p-0 text-ui font-medium">Teams</legend>
-          {teams === undefined ? (
-            <p role="status" className="m-0 text-secondary text-ink-3">
-              Loading teams…
-            </p>
-          ) : teams.length === 0 ? (
-            <p className="m-0 text-secondary text-ink-3">This organization has no team yet.</p>
-          ) : (
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
-              {teams.map((team) => (
-                <li key={team.id} className="flex items-center justify-between gap-3">
-                  <span className="clip text-ui text-ink-2">{team.name}</span>
-                  <TextField
-                    label={`Approvals to merge for ${team.name}`}
-                    hideLabel
-                    name={`teamApprovals:${team.id}`}
-                    type="number"
-                    inputMode="numeric"
-                    {...bounds}
-                    defaultValue={settings.teamApprovalsToMerge?.[team.id] ?? ''}
-                    placeholder="Inherit"
-                    className="w-28"
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-          <FieldMessage tone="note">
-            A team’s number applies to the projects it is granted on. Leave it blank to inherit.
-          </FieldMessage>
-        </fieldset>
-      )}
+      <fieldset className="m-0 flex w-full flex-col gap-2 border-0 p-0">
+        <legend className="mb-1 p-0 text-ui font-medium">Teams</legend>
+        {teams === undefined ? (
+          <p role="status" className="m-0 text-secondary text-ink-3">
+            Loading teams…
+          </p>
+        ) : teams.length === 0 ? (
+          <p className="m-0 text-secondary text-ink-3">This organization has no team yet.</p>
+        ) : (
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {teams.map((team) => (
+              <li key={team.id} className="flex items-center justify-between gap-3">
+                <span className="clip text-ui text-ink-2">{team.name}</span>
+                <TextField
+                  label={`Approvals to merge for ${team.name}`}
+                  hideLabel
+                  name={`teamApprovals:${team.id}`}
+                  type="number"
+                  inputMode="numeric"
+                  {...bounds}
+                  defaultValue={settings.teamApprovalsToMerge?.[team.id] ?? ''}
+                  placeholder="Inherit"
+                  className="w-28"
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        <FieldMessage tone="note">
+          A team’s number applies to the projects it is granted on. Leave it blank to inherit.
+        </FieldMessage>
+      </fieldset>
     </>
   );
 }
 
 function PolicyForm({
   settings,
-  scope,
   bounds,
   pending,
   canEditAnonymousArtifacts,
@@ -170,7 +159,6 @@ function PolicyForm({
   onSave,
 }: {
   settings: OrganizationPolicy;
-  scope: 'instance' | 'organization';
   bounds: SandboxResourceBounds | undefined;
   pending: boolean;
   canEditAnonymousArtifacts: boolean;
@@ -224,10 +212,7 @@ function PolicyForm({
           requirePullRequestReview: data.has('requireReview') || undefined,
           allowedMcpServers,
           approvalsToMerge: readApprovals(data, 'approvalsToMerge'),
-          teamApprovalsToMerge:
-            scope === 'organization'
-              ? teamApprovals(data, teams, settings.teamApprovalsToMerge)
-              : undefined,
+          teamApprovalsToMerge: teamApprovals(data, teams, settings.teamApprovalsToMerge),
         });
         if (!parsed.success) {
           const issue = parsed.error.issues[0];
@@ -310,7 +295,11 @@ function PolicyForm({
           </select>
         </label>
         <SectionTitle>Sandbox resources</SectionTitle>
-        <PolicyResourceFields limits={settings.sandboxResources} scope={scope} bounds={bounds} />
+        <PolicyResourceFields
+          limits={settings.sandboxResources}
+          scope="organization"
+          bounds={bounds}
+        />
         <SectionTitle>Network and sandbox</SectionTitle>
         <label className="flex items-center gap-2 text-ui">
           <input
@@ -413,7 +402,7 @@ function PolicyForm({
         <FieldMessage tone="note">
           The source control connection must verify required approvals on the project’s base branch.
         </FieldMessage>
-        <ApprovalsFields settings={settings} scope={scope} teams={teams} />
+        <ApprovalsFields settings={settings} teams={teams} />
       </fieldset>
       {error !== null && <FieldMessage>{error}</FieldMessage>}
       <Button type="submit" touchTarget disabled={pending}>
@@ -455,15 +444,12 @@ export function Policies({
   organizationId,
   canEdit,
 }: {
-  organizationId: string | null;
+  organizationId: string;
   canEdit: boolean;
 }) {
   const client = useQueryClient();
   const { data: account } = useQuery(meQuery());
-  const path =
-    organizationId === null
-      ? '/api/settings/policy-defaults'
-      : `/api/organizations/${organizationId}/policies`;
+  const path = `/api/organizations/${organizationId}/policies`;
   const queryKey = ['policies', organizationId] as const;
   const query = useQuery({ queryKey, queryFn: () => apiJson('GET', path, PolicySettingsSchema) });
   const save = useMutation({
@@ -475,9 +461,9 @@ export function Policies({
     },
   });
   const teams = useQuery({
-    queryKey: adminMemberKeys.teams(organizationId ?? ''),
-    queryFn: ({ signal }) => adminMembersApi.teams(organizationId ?? '', signal),
-    enabled: organizationId !== null && canEdit,
+    queryKey: adminMemberKeys.teams(organizationId),
+    queryFn: ({ signal }) => adminMembersApi.teams(organizationId, signal),
+    enabled: canEdit,
   });
   const settings = query.data;
   if (settings === undefined) {
@@ -491,14 +477,6 @@ export function Policies({
   }
   return (
     <>
-      {Object.keys(settings.instanceDefaults).length > 0 && (
-        <details className="rounded-control border border-line p-3">
-          <summary className="cursor-pointer">Inherited instance defaults</summary>
-          <pre className="mb-0 overflow-auto text-meta">
-            {JSON.stringify(settings.instanceDefaults, null, 2)}
-          </pre>
-        </details>
-      )}
       <section aria-label="Projects blocked by policy" className="flex flex-col gap-2">
         <SectionTitle first>Projects blocked by policy</SectionTitle>
         {settings.affectedProjects.length === 0 ? (
@@ -524,13 +502,10 @@ export function Policies({
           // edits made meanwhile are kept.
           key={JSON.stringify(settings.policy)}
           settings={settings.policy}
-          scope={organizationId === null ? 'instance' : 'organization'}
           bounds={settings.sandboxResourceBounds}
           pending={save.isPending}
-          canEditAnonymousArtifacts={
-            organizationId === null || account?.currentOrganization?.role === 'owner'
-          }
-          teams={organizationId === null ? undefined : teams.data?.teams}
+          canEditAnonymousArtifacts={account?.currentOrganization?.role === 'owner'}
+          teams={teams.data?.teams}
           onSave={(policy) => {
             save.mutate(policy);
           }}
@@ -550,27 +525,5 @@ export function Policies({
         </p>
       )}
     </>
-  );
-}
-
-/**
- * Instance administrator's policy defaults page.
- * @returns Shared settings page with the instance-wide policy editor.
- */
-export function InstancePolicyDefaults() {
-  const { data: me } = useQuery(meQuery());
-  const actor = organizationActor(me, null);
-  return (
-    <InstanceSettingsLayout
-      title="Policy defaults"
-      groupTitle="Project policy"
-      description="Set minimum requirements for every organization and project-less session."
-    >
-      {isAllowed(actor, 'instance.policies.read') ? (
-        <Policies organizationId={null} canEdit={isAllowed(actor, 'instance.policies.manage')} />
-      ) : (
-        <FieldMessage>Only instance administrators can manage policy defaults.</FieldMessage>
-      )}
-    </InstanceSettingsLayout>
   );
 }

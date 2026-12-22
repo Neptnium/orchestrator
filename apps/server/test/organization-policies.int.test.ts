@@ -96,7 +96,7 @@ async function refused(request: Promise<Response>, policy: string) {
   ).toContain(policy);
 }
 
-it('authorizes organization admins by membership and instance defaults by instance role, and audits both updates', async () => {
+it('authorizes organization admins by membership and the former instance route by instance role, and audits both updates', async () => {
   const organizationId = defaultOrganization;
   const invitation = await test.api.json<CreatedInvitation>(
     'POST',
@@ -114,11 +114,12 @@ it('authorizes organization admins by membership and instance defaults by instan
   expect((await test.other.request('PUT', policyPath(organizationId), {})).status).toBe(403);
 
   await editor.json('PUT', policyPath(organizationId), { maxApprovalMode: 'auto' });
+  // The former instance route is an alias for one release: an instance
+  // administrator replaces the same policy, the only layer there is.
   await test.api.json('PUT', DEFAULTS_PATH, { maxApprovalMode: 'approve_for_me' });
-  expect(await editor.json('GET', policyPath(organizationId))).toMatchObject({
-    policy: { maxApprovalMode: 'auto' },
-    instanceDefaults: { maxApprovalMode: 'approve_for_me' },
-  });
+  const saved = await editor.json<PolicySettings>('GET', policyPath(organizationId));
+  expect(saved.policy).toEqual({ maxApprovalMode: 'approve_for_me' });
+  expect(saved.instanceDefaults).toEqual({});
   const log = await test.db
     .selectFrom('audit_events')
     .select(['action', 'outcome', 'organization_id'])
@@ -133,42 +134,49 @@ it('authorizes organization admins by membership and instance defaults by instan
   );
 });
 
-it('validates sandbox resource tiers against the ceiling, the inherited tiers and their order', async () => {
+it('validates sandbox resource tiers against the installation ceiling and their order', async () => {
   const GIB = 1024 ** 3;
   const ceiling = { cpus: 2, memoryBytes: 2 * GIB };
-  const instance = await test.api.json<PolicySettings>('GET', DEFAULTS_PATH);
-  expect(instance.sandboxResourceBounds).toEqual({
+  const path = policyPath(defaultOrganization);
+  // The tiers of a policy that sets none: this server starts sandboxes at its ceiling.
+  const bounds = {
     ceiling,
     inherited: { default: ceiling, autoApproveMax: ceiling, approvalMax: ceiling },
-  });
-  const invalid = async (path: string, sandboxResources: unknown, message: string) => {
-    const response = await test.api.request('PUT', path, { sandboxResources });
+  };
+  expect((await test.api.json<PolicySettings>('GET', path)).sandboxResourceBounds).toEqual(bounds);
+  const invalid = async (target: string, sandboxResources: unknown, message: string) => {
+    const response = await test.api.request('PUT', target, { sandboxResources });
     expect(response.status).toBe(400);
     expect(JSON.stringify(await response.json())).toContain(message);
   };
   await invalid(
-    DEFAULTS_PATH,
+    path,
     { approvalMax: { cpus: 2.5 } },
-    'The instance approval maximum CPU (2.5 vCPU) is above the installation ceiling (2 vCPU).',
+    'The approval maximum CPU (2.5 vCPU) is above the installation ceiling (2 vCPU).',
   );
   await invalid(
-    DEFAULTS_PATH,
+    path,
     { default: { memoryBytes: 3 * GIB } },
-    'The instance default memory (3 GiB) is above the installation ceiling (2 GiB).',
+    'The default memory (3 GiB) is above the installation ceiling (2 GiB).',
   );
   await invalid(
-    DEFAULTS_PATH,
+    path,
     { default: { cpus: 1.5 }, autoApproveMax: { cpus: 1 } },
     'The automatic approval maximum CPU must be at least the default.',
   );
-
+  // The former instance route checks the same bounds.
+  await invalid(
+    DEFAULTS_PATH,
+    { approvalMax: { cpus: 2.5 } },
+    'The approval maximum CPU (2.5 vCPU) is above the installation ceiling (2 vCPU).',
+  );
   await invalid(
     DEFAULTS_PATH,
     { approvalMax: { cpus: 0.05 } },
     'The approval maximum CPU must be at least 0.1 vCPU so resized sandboxes can wake.',
   );
   await invalid(
-    policyPath(defaultOrganization),
+    path,
     { approvalMax: { memoryBytes: 32 * 1024 ** 2 } },
     'The approval maximum memory must be at least 64 MiB so resized sandboxes can wake.',
   );
@@ -184,27 +192,18 @@ it('validates sandbox resource tiers against the ceiling, the inherited tiers an
     autoApproveMax: { cpus: 1, memoryBytes: GIB },
     approvalMax: { cpus: 1.5 },
   };
-  await test.api.json('PUT', DEFAULTS_PATH, { sandboxResources: tiers });
-  const organization = await test.api.json<PolicySettings>('GET', policyPath(defaultOrganization));
-  expect(organization.sandboxResourceBounds).toEqual({
-    ceiling,
-    inherited: {
-      default: { cpus: 0.5, memoryBytes: GIB },
-      autoApproveMax: { cpus: 1, memoryBytes: GIB },
-      approvalMax: { cpus: 1.5, memoryBytes: 2 * GIB },
-    },
+  const saved = await test.api.json<PolicySettings>('PUT', path, { sandboxResources: tiers });
+  expect(saved.policy.sandboxResources).toEqual(tiers);
+  // The bounds are the installation's, whatever the policy holds.
+  expect(saved.sandboxResourceBounds).toEqual(bounds);
+  // A value above the one saved before is accepted up to the ceiling: it
+  // used to be refused as above the instance value the organization inherited.
+  const raised = await test.api.json<PolicySettings>('PUT', path, {
+    sandboxResources: { autoApproveMax: { cpus: 1.25 }, approvalMax: { cpus: 2 } },
   });
-  await invalid(
-    policyPath(defaultOrganization),
-    { autoApproveMax: { cpus: 1.25 } },
-    'The organization automatic approval maximum CPU (1.25 vCPU) is above the inherited instance value (1 vCPU).',
-  );
-  const tightened = await test.api.json<PolicySettings>('PUT', policyPath(defaultOrganization), {
-    sandboxResources: { autoApproveMax: { cpus: 0.75 }, approvalMax: { cpus: 1.5 } },
-  });
-  expect(tightened.policy.sandboxResources).toEqual({
-    autoApproveMax: { cpus: 0.75 },
-    approvalMax: { cpus: 1.5 },
+  expect(raised.policy.sandboxResources).toEqual({
+    autoApproveMax: { cpus: 1.25 },
+    approvalMax: { cpus: 2 },
   });
 });
 

@@ -84,6 +84,37 @@ If the copy fails, the server logs
 next start tries again. With several servers, give each the same environment,
 as before.
 
+## One policy layer
+
+The instance policy defaults (**Settings → Policy defaults**) are folded into
+the organization's policy (**Settings → Policies**), which becomes the only
+policy layer. The migration writes, for each field, the stricter of the two
+values, so every project keeps the limits it had. Nothing needs to be done
+before or after the upgrade.
+
+What changes:
+
+- The Policy defaults page is gone; its URL opens Policies.
+- Sandbox tiers are set in Policies up to the installation ceiling
+  (`ORCH_SANDBOX_RESOURCE_MAX`). They are no longer bounded by a second set of
+  instance values.
+- A session without a project follows the organization's policy. It used to
+  follow the instance defaults only.
+- `GET` and `PUT /api/settings/policy-defaults` keep answering for one
+  release, as aliases of the organization's policy routes. Scripts should move
+  to `/api/organizations/:id/policies`.
+
+During a rolling update, save policy changes once every server runs the new
+version: a server of the previous version still writes the instance defaults,
+which the new version no longer reads. A rollback keeps working: the previous
+version finds its `instance_policy_defaults` table unchanged, and applying it
+on top of the folded policy changes nothing.
+
+One difference can show after the fold. If `ORCH_SANDBOX_CPUS` or
+`ORCH_SANDBOX_MEMORY_MB` was lowered below a tier the organization had already
+saved, the saved value was silently capped by the new starting value; it now
+applies as saved, still under the ceiling.
+
 ## Upgrading to one organization per deployment
 
 Schedule a maintenance window, stop all old server replicas, and take a

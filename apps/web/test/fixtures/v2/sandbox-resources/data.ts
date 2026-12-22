@@ -19,8 +19,8 @@ export const requestTiers = {
   approvalMax: { cpus: 8, memoryBytes: 16 * GIB },
 };
 
-/** Instance policy page with every tier set and the environment's defaults inherited. */
-export const instanceTierPolicy: PolicySettings = PolicySettingsSchema.parse({
+/** Policies page with every tier set; a blank field would take the installation's values. */
+export const tierPolicy: PolicySettings = PolicySettingsSchema.parse({
   policy: {
     sandboxResources: {
       default: { cpus: 2, memoryBytes: 4 * GIB },
@@ -41,9 +41,9 @@ export const instanceTierPolicy: PolicySettings = PolicySettingsSchema.parse({
   affectedProjects: [],
 });
 
-/** Instance policy page before any tier is set. */
-export const instanceEmptyPolicy: PolicySettings = PolicySettingsSchema.parse({
-  ...instanceTierPolicy,
+/** Policies page before any tier is set. */
+export const emptyTierPolicy: PolicySettings = PolicySettingsSchema.parse({
+  ...tierPolicy,
   policy: {},
 });
 

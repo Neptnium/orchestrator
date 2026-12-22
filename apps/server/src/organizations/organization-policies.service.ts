@@ -22,11 +22,9 @@ import {
 } from './policy-checks.js';
 
 // Keep long-running provisioning transactions outside the organization row's
-// governance lock. Readers acquire the instance scope before the organization.
-async function lockPolicyScope(db: DbOrTx, organizationId: string | null, shared: boolean) {
-  const scope =
-    organizationId === null ? 'instance' : `organization.${organizationId.toLowerCase()}`;
-  const key = `orch.policies.${scope}`;
+// governance lock.
+async function lockPolicyScope(db: DbOrTx, organizationId: string, shared: boolean) {
+  const key = `orch.policies.organization.${organizationId.toLowerCase()}`;
   if (shared) {
     await sql`select pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`.execute(db);
   } else {
@@ -34,7 +32,17 @@ async function lockPolicyScope(db: DbOrTx, organizationId: string | null, shared
   }
 }
 
-/** The Postgres policy store shared by every settings and session entry point. */
+/**
+ * The Postgres policy store shared by every settings and session entry point.
+ *
+ * @remarks
+ * There is one policy layer: the organization's. The instance policy
+ * defaults were folded into it (migration `merge-instance-policy`); the
+ * table `instance_policy_defaults` is no longer read or written and goes in
+ * a later release. An installation has one organization, so a caller
+ * without an organization at hand (a session without a project, the former
+ * instance routes) gets that organization's policy.
+ */
 @Injectable()
 export class OrganizationPoliciesService {
   constructor(
@@ -43,42 +51,58 @@ export class OrganizationPoliciesService {
   ) {}
 
   /**
-   * Reads current policies, with optional locks held until the enforcing transaction commits.
+   * Reads the current policy, with an optional lock held until the enforcing transaction commits.
    * @param db - Connection or transaction.
-   * @param organizationId - Project organization, or null for only the instance defaults.
+   * @param organizationId - Project organization, or null for the installation's organization.
    * @param lock - True to serialize validation with policy changes inside a transaction.
-   * @returns Policies in enforcement order.
+   * @returns The policy as the one layer to enforce; none before the first organization exists.
+   * @throws HttpException 404 when a named organization does not exist.
    */
   async layers(db: DbOrTx, organizationId: string | null, lock = false): Promise<PolicyLayers> {
-    if (lock) {
-      await lockPolicyScope(db, null, true);
-      if (organizationId !== null) await lockPolicyScope(db, organizationId, true);
-    }
-    const instance = await db
-      .selectFrom('instance_policy_defaults')
+    const id = organizationId ?? (await this.installationOrganization(db));
+    if (id === null) return [];
+    if (lock) await lockPolicyScope(db, id, true);
+    const row = await db
+      .selectFrom('organizations')
       .select('policy')
-      .executeTakeFirstOrThrow();
-    const layers: PolicyLayers = [
-      { scope: 'instance', policy: OrganizationPolicySchema.parse(instance.policy) },
-    ];
-    if (organizationId !== null) {
-      const row = await db
-        .selectFrom('organizations')
-        .select('policy')
-        .where('id', '=', organizationId)
-        .executeTakeFirst();
-      if (row === undefined) throw organizationError('not_found');
-      layers.push({ scope: 'organization', policy: OrganizationPolicySchema.parse(row.policy) });
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (row === undefined) {
+      if (organizationId === null) return [];
+      throw organizationError('not_found');
     }
-    return layers;
+    return [{ scope: 'organization', policy: OrganizationPolicySchema.parse(row.policy) }];
+  }
+
+  /**
+   * Finds the installation's one organization.
+   * @param db - Connection or transaction.
+   * @returns Its id, or null before the first account created it.
+   */
+  private async installationOrganization(db: DbOrTx): Promise<string | null> {
+    const row = await db
+      .selectFrom('organizations')
+      .select('id')
+      .where('is_default', '=', true)
+      .executeTakeFirst();
+    return row?.id ?? null;
   }
 
   /**
    * Replaces the stored policy under the same authorization used at the route.
+   *
+   * @remarks
+   * With `organizationId` null the call comes from the former instance
+   * defaults route, kept as an alias for one release: an instance
+   * administrator replaces the organization's policy, whose team approvals
+   * (which that route never carried) are kept.
    * @param user - Authenticated editor.
-   * @param organizationId - Organization to change, or null for instance defaults.
+   * @param organizationId - Organization to change, or null for the alias.
    * @param policy - Full replacement.
    * @returns The current policy and affected projects.
+   * @throws HttpException 400 for a tier above the installation ceiling, 403
+   *   without the permission, 409 `organization_missing` before the first
+   *   organization exists.
    */
   async replace(
     user: Me,
@@ -86,76 +110,68 @@ export class OrganizationPoliciesService {
     policy: OrganizationPolicy,
   ): Promise<PolicySettings> {
     await this.db.transaction().execute(async (tx) => {
-      if (organizationId === null) {
+      const alias = organizationId === null;
+      if (alias) {
         requireAction(
           { instanceAdmin: user.admin === true, role: null },
           'instance.policies.manage',
         );
-        await lockPolicyScope(tx, null, false);
-        const saved = await tx
-          .selectFrom('instance_policy_defaults')
-          .select('policy')
-          .executeTakeFirstOrThrow();
-        this.requireTiers(policy, 'instance', [], OrganizationPolicySchema.parse(saved.policy));
         if (policy.teamApprovalsToMerge !== undefined) {
           throw apiError(400, 'Teams belong to an organization: set their approvals there', {
             code: 'team_policy_at_instance',
           });
         }
-        await tx
-          .updateTable('instance_policy_defaults')
-          .set({ policy: JSON.stringify(policy) })
-          .execute();
-      } else {
-        await lockPolicyScope(tx, organizationId, false);
-        await lockOrganization(tx, organizationId);
-        const actor = await organizationActor(tx, organizationId, user);
-        requireAction(actor, 'organization.policies.manage');
-        const instance = await this.layers(tx, null);
-        const stored = await tx
-          .selectFrom('organizations')
-          .select('policy')
-          .where('id', '=', organizationId)
-          .executeTakeFirstOrThrow();
-        this.requireTiers(
-          policy,
-          'organization',
-          instance,
-          OrganizationPolicySchema.parse(stored.policy),
-        );
-        let replacement = await this.ownTeams(
-          tx,
-          organizationId,
-          policy,
-          OrganizationPolicySchema.parse(stored.policy),
-        );
-        if (actor.role !== 'owner') {
-          const saved = await tx
-            .selectFrom('organizations')
-            .select('policy')
-            .where('id', '=', organizationId)
-            .executeTakeFirstOrThrow();
-          const before = OrganizationPolicySchema.parse(saved.policy).allowAnonymousArtifactLinks;
-          if (
-            policy.allowAnonymousArtifactLinks !== undefined &&
-            policy.allowAnonymousArtifactLinks !== before
-          ) {
-            throw apiError(
-              403,
-              'Only organization owners can change the anonymous artifact links policy',
-              {
-                code: 'anonymous_artifact_policy_owner_required',
-              },
-            );
-          }
-          replacement = { ...replacement, allowAnonymousArtifactLinks: before };
-        }
-        await tx
-          .updateTable('organizations')
-          .set({ policy: JSON.stringify(replacement) })
-          .where('id', '=', organizationId)
-          .execute();
       }
+      const id = organizationId ?? (await this.installationOrganization(tx));
+      if (id === null) {
+        throw apiError(409, 'Create the first account before setting a policy', {
+          code: 'organization_missing',
+        });
+      }
+      await lockPolicyScope(tx, id, false);
+      await lockOrganization(tx, id);
+      let owner = true;
+      if (!alias) {
+        const actor = await organizationActor(tx, id, user);
+        requireAction(actor, 'organization.policies.manage');
+        owner = actor.role === 'owner';
+      }
+      const row = await tx
+        .selectFrom('organizations')
+        .select('policy')
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+      const stored = OrganizationPolicySchema.parse(row.policy);
+      this.requireTiers(policy, stored);
+      let replacement: OrganizationPolicy = alias
+        ? {
+            ...policy,
+            ...(stored.teamApprovalsToMerge === undefined
+              ? {}
+              : { teamApprovalsToMerge: stored.teamApprovalsToMerge }),
+          }
+        : await this.ownTeams(tx, id, policy, stored);
+      if (!owner) {
+        const before = stored.allowAnonymousArtifactLinks;
+        if (
+          policy.allowAnonymousArtifactLinks !== undefined &&
+          policy.allowAnonymousArtifactLinks !== before
+        ) {
+          throw apiError(
+            403,
+            'Only organization owners can change the anonymous artifact links policy',
+            {
+              code: 'anonymous_artifact_policy_owner_required',
+            },
+          );
+        }
+        replacement = { ...replacement, allowAnonymousArtifactLinks: before };
+      }
+      await tx
+        .updateTable('organizations')
+        .set({ policy: JSON.stringify(replacement) })
+        .where('id', '=', id)
+        .execute();
     });
     return this.settings(organizationId);
   }
@@ -204,80 +220,55 @@ export class OrganizationPoliciesService {
 
   /**
    * Reports incompatible projects from a consistent database snapshot.
-   * @param organizationId - Organization to inspect, or null for all projects.
-   * @returns Saved policy, inherited defaults and settings violations.
+   * @param organizationId - Organization to inspect, or null for the installation's organization.
+   * @returns The saved policy, the bounds of its sandbox tiers and settings violations.
    */
   async settings(organizationId: string | null): Promise<PolicySettings> {
     return this.db
       .transaction()
       .setIsolationLevel('repeatable read')
       .execute(async (tx) => {
-        const layers = await this.layers(tx, organizationId);
-        const defaults = layers[0]?.policy ?? {};
-        const query = tx
-          .selectFrom('projects')
-          .select(['id', 'name', 'settings', 'organization_id'])
-          .orderBy('name')
-          .orderBy('id');
-        const projects = await (
-          organizationId === null ? query : query.where('organization_id', '=', organizationId)
-        ).execute();
-        const organizationPolicies =
-          organizationId === null
-            ? await tx.selectFrom('organizations').select(['id', 'policy']).execute()
-            : [];
-        const byOrganization = new Map(
-          organizationPolicies.map(({ id, policy }) => [
-            id,
-            OrganizationPolicySchema.parse(policy),
-          ]),
-        );
-        const affectedProjects = projects.flatMap(({ id, name, settings, organization_id }) => {
-          const organization = byOrganization.get(organization_id);
-          const applicable: PolicyLayers =
-            organization === undefined
-              ? layers
-              : [...layers, { scope: 'organization', policy: organization }];
+        const id = organizationId ?? (await this.installationOrganization(tx));
+        const layers = id === null ? [] : await this.layers(tx, id);
+        const projects =
+          id === null
+            ? []
+            : await tx
+                .selectFrom('projects')
+                .select(['id', 'name', 'settings'])
+                .where('organization_id', '=', id)
+                .orderBy('name')
+                .orderBy('id')
+                .execute();
+        const affectedProjects = projects.flatMap(({ id: projectId, name, settings }) => {
           const violations = projectPolicyViolations(
-            applicable,
+            layers,
             ProjectSettingsSchema.parse(settings),
             this.config,
           );
-          return violations.length === 0 ? [] : [{ id, name, violations }];
+          return violations.length === 0 ? [] : [{ id: projectId, name, violations }];
         });
         return {
-          policy: layers.at(-1)?.policy ?? {},
-          instanceDefaults: organizationId === null ? {} : defaults,
-          sandboxResourceBounds: this.bounds(organizationId === null ? [] : layers.slice(0, 1)),
+          policy: layers[0]?.policy ?? {},
+          instanceDefaults: {},
+          sandboxResourceBounds: this.bounds(),
           affectedProjects,
         };
       });
   }
 
   /**
-   * Refuses tier values above what the scope inherits.
+   * Refuses tier values above the installation ceiling.
    * @param policy - Policy being saved.
-   * @param scope - Its scope.
-   * @param inherited - Layers above it: none for the instance.
    * @param saved - Stored policy: an unchanged migrated approval maximum stays accepted.
-   * @throws HttpException 400 naming each tier above its bound or approval maximum below the wake floor.
+   * @throws HttpException 400 naming each tier above the ceiling or approval maximum below the wake floor.
    */
-  private requireTiers(
-    policy: OrganizationPolicy,
-    scope: 'instance' | 'organization',
-    inherited: PolicyLayers,
-    saved: OrganizationPolicy,
-  ): void {
-    const { ceiling, inherited: tiers } = this.bounds(inherited);
-    const bounds =
-      scope === 'instance'
-        ? { default: ceiling, autoApproveMax: ceiling, approvalMax: ceiling }
-        : tiers;
+  private requireTiers(policy: OrganizationPolicy, saved: OrganizationPolicy): void {
     const refusals = [
       ...sandboxApprovalMaxRefusals(policy.sandboxResources, saved.sandboxResources).map(
         ({ message }) => message,
       ),
-      ...sandboxTierRefusals(policy.sandboxResources, scope, bounds),
+      ...sandboxTierRefusals(policy.sandboxResources, this.config.sandbox.resourceMax),
     ];
     if (refusals.length > 0) {
       throw apiError(400, refusals.join(' '), { code: 'sandbox_resource_tier_above_bound' });
@@ -285,14 +276,13 @@ export class OrganizationPoliciesService {
   }
 
   /**
-   * Reads the installation ceiling and the tiers a scope inherits.
-   * @param inherited - Layers above the edited scope.
+   * Reads the installation ceiling and the tiers a policy without values gets.
    * @returns Values shown next to the tier fields.
    */
-  private bounds(inherited: PolicyLayers): SandboxResourceBounds {
+  private bounds(): SandboxResourceBounds {
     return {
       ceiling: this.config.sandbox.resourceMax,
-      inherited: resolveSandboxTiers(inherited, undefined, this.config).tiers,
+      inherited: resolveSandboxTiers([], undefined, this.config).tiers,
     };
   }
 

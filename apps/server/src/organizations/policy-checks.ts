@@ -292,7 +292,10 @@ export function supportsCap(
   return true;
 }
 
-/** The scope that set an effective tier value. */
+/**
+ * The scope that set an effective tier value. `instance` is no longer
+ * produced: the instance defaults were folded into the organization's policy.
+ */
 export type SandboxTierSource = 'installation' | 'instance' | 'organization' | 'project';
 
 /** Effective tiers and, per tier and resource, the scope that set the value. */
@@ -316,14 +319,20 @@ function lowest(candidates: readonly (Candidate | undefined)[]): Candidate {
 /**
  * Resolves the three CPU and memory tiers of a sandbox.
  *
- * The instance policy sets each tier up to the installation ceiling
- * (`ORCH_SANDBOX_RESOURCE_MAX`). An unset instance default is the
- * environment's starting value (`ORCH_SANDBOX_CPUS`, `ORCH_SANDBOX_MEMORY_MB`),
- * an unset automatic maximum is the instance default, and an unset approval
- * maximum is the ceiling. Organization and project values only lower a tier.
- * Each tier is then capped by the one above it, so
- * default ≤ autoApproveMax ≤ approvalMax ≤ ceiling always holds.
- * @param layers - Applicable policies, instance first.
+ * The organization's policy sets each tier up to the installation ceiling
+ * (`ORCH_SANDBOX_RESOURCE_MAX`). An unset default is the installation's
+ * starting value (`ORCH_SANDBOX_CPUS`, `ORCH_SANDBOX_MEMORY_MB`), an unset
+ * automatic maximum is the larger of that starting value and the
+ * organization's default, and an unset approval maximum is the ceiling. A
+ * project's values only lower a tier. Each tier is then capped by the one
+ * above it, so default ≤ autoApproveMax ≤ approvalMax ≤ ceiling always holds.
+ *
+ * @remarks
+ * The organization's policy is the only policy layer: the instance defaults
+ * that used to set the tiers were folded into it (migration
+ * `merge-instance-policy`), with values chosen so that every tier resolves
+ * as it did with two layers.
+ * @param layers - The applicable policy.
  * @param settings - Optional project limits.
  * @param config - Installation starting values and ceiling.
  * @returns The effective tiers with the scope of each value.
@@ -333,21 +342,16 @@ export function resolveSandboxTiers(
   settings: SandboxResourceLimits | undefined,
   config: AppConfig,
 ): SandboxTierResolution {
-  const instance = layers.find(({ scope }) => scope === 'instance')?.policy.sandboxResources;
-  const scoped: { source: SandboxTierSource; limits: SandboxResourceLimits | undefined }[] = [
-    ...layers
-      .filter(({ scope }) => scope !== 'instance')
-      .map(({ scope, policy }) => ({ source: scope, limits: policy.sandboxResources })),
-    { source: 'project', limits: settings },
-  ];
-  const from = (tier: SandboxResourceTier, resource: keyof SandboxComputeLimits) =>
-    scoped.map(({ source, limits }): Candidate | undefined => {
-      const value = limits?.[tier]?.[resource];
-      return value === undefined ? undefined : [value, source];
-    });
-  const own = (tier: SandboxResourceTier, resource: keyof SandboxComputeLimits) => {
-    const value = instance?.[tier]?.[resource];
-    return value === undefined ? undefined : ([value, 'instance'] as const);
+  const organization = layers.find(({ scope }) => scope === 'organization')?.policy
+    .sandboxResources;
+  const from = (
+    limits: SandboxResourceLimits | undefined,
+    source: SandboxTierSource,
+    tier: SandboxResourceTier,
+    resource: keyof SandboxComputeLimits,
+  ): Candidate | undefined => {
+    const value = limits?.[tier]?.[resource];
+    return value === undefined ? undefined : [value, source];
   };
   const resolution: SandboxTierResolution = {
     tiers: {
@@ -362,19 +366,18 @@ export function resolveSandboxTiers(
     },
   };
   for (const resource of SANDBOX_TIER_RESOURCES) {
+    const own = (tier: SandboxResourceTier) => from(organization, 'organization', tier, resource);
+    const project = (tier: SandboxResourceTier) => from(settings, 'project', tier, resource);
     const ceiling: Candidate = [config.sandbox.resourceMax[resource], 'installation'];
-    const seed: Candidate = own('default', resource) ?? [config.sandbox[resource], 'installation'];
-    const approval = lowest([
-      own('approvalMax', resource),
-      ...from('approvalMax', resource),
-      ceiling,
-    ]);
+    const installation: Candidate = [config.sandbox[resource], 'installation'];
+    const seed = own('default') ?? installation;
+    const approval = lowest([own('approvalMax'), project('approvalMax'), ceiling]);
     const auto = lowest([
-      own('autoApproveMax', resource) ?? seed,
-      ...from('autoApproveMax', resource),
+      own('autoApproveMax') ?? (seed[0] > installation[0] ? seed : installation),
+      project('autoApproveMax'),
       approval,
     ]);
-    const start = lowest([seed, ...from('default', resource), auto]);
+    const start = lowest([seed, project('default'), auto]);
     for (const [tier, [value, source]] of [
       ['default', start],
       ['autoApproveMax', auto],
@@ -388,30 +391,26 @@ export function resolveSandboxTiers(
 }
 
 /**
- * Lists the tier values of a policy above what its scope may set: the
- * installation ceiling for the instance, the inherited instance tiers for an
- * organization.
+ * Lists the tier values of the organization's policy above the installation
+ * ceiling, the only bound a policy has.
  * @param limits - Policy limits being saved.
- * @param scope - Scope of the policy.
- * @param bounds - Highest allowed value per tier.
+ * @param ceiling - The installation ceiling.
  * @returns Messages naming the tier, the resource and both values.
  */
 export function sandboxTierRefusals(
   limits: SandboxResourceLimits | undefined,
-  scope: 'instance' | 'organization',
-  bounds: ResolvedSandboxTiers,
+  ceiling: SandboxComputeLimits,
 ): string[] {
-  const bound = scope === 'instance' ? 'the installation ceiling' : 'the inherited instance value';
   return SANDBOX_RESOURCE_TIERS.flatMap((tier) =>
     SANDBOX_TIER_RESOURCES.flatMap((resource) => {
       const value = limits?.[tier]?.[resource];
-      const maximum = bounds[tier][resource];
+      const maximum = ceiling[resource];
       if (value === undefined || value <= maximum) return [];
       const name = resource === 'cpus' ? 'CPU' : 'memory';
       const shown = (amount: number) =>
         resource === 'cpus' ? `${String(amount)} vCPU` : formatSandboxMemory(amount);
       return [
-        `The ${scope} ${SANDBOX_RESOURCE_TIER_LABELS[tier]} ${name} (${shown(value)}) is above ${bound} (${shown(maximum)}).`,
+        `The ${SANDBOX_RESOURCE_TIER_LABELS[tier]} ${name} (${shown(value)}) is above the installation ceiling (${shown(maximum)}).`,
       ];
     }),
   );
@@ -461,9 +460,9 @@ export function requirePolicy(violations: PolicyViolation[]): void {
 }
 
 /**
- * Checks the instance and organization limits on anonymous artifact links.
- * @param layers - Policies in enforcement order.
- * @returns Whether every applicable scope permits anonymous publication.
+ * Checks the policy's limit on anonymous artifact links.
+ * @param layers - The applicable policy.
+ * @returns Whether the policy permits anonymous publication.
  */
 export function allowsAnonymousArtifactLinks(layers: PolicyLayers): boolean {
   return layers.every(({ policy }) => policy.allowAnonymousArtifactLinks !== false);

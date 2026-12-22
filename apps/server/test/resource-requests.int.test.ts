@@ -47,8 +47,19 @@ const TIERS = {
   approvalMax: ORGANIZATION_LIMITS,
 };
 
+// The organization's policy holds the tiers: an automatic maximum of at most
+// 5 vCPU · 7 GiB (what the 0922 migration writes for the former single
+// values), capped by the approval maximum as tiers of one scope must be.
 function organizationPolicy(approvalMax: { cpus: number; memoryBytes: number }) {
-  return { sandboxResources: { approvalMax } };
+  return {
+    sandboxResources: {
+      autoApproveMax: {
+        cpus: Math.min(5, approvalMax.cpus),
+        memoryBytes: Math.min(7 * GIB, approvalMax.memoryBytes),
+      },
+      approvalMax,
+    },
+  };
 }
 const provider = new StubSandboxProvider();
 const runners: FakeRunner[] = [];
@@ -89,10 +100,6 @@ beforeAll(async () => {
     );
   }
   const me = await api.json<Me>('GET', '/api/auth/me');
-  // The tiers the 0922 migration writes for the former single values.
-  await api.json('PUT', '/api/settings/policy-defaults', {
-    sandboxResources: { autoApproveMax: { cpus: 5, memoryBytes: 7 * GIB } },
-  });
   organizationPolicyPath = `/api/organizations/${me.currentOrganization!.id}/policies`;
   await api.json('PUT', organizationPolicyPath, organizationPolicy(ORGANIZATION_LIMITS));
   project = await api.json('POST', '/api/projects', {
@@ -696,7 +703,7 @@ it('grants up to the automatic maximum, asks up to the approval maximum, refuses
   expect(sessionView.resourceRequests?.find(({ id }) => id === atAuto.id)?.tiers).toEqual(TIERS);
 });
 
-it('applies instance tier and project tier changes to new requests without a restart', async () => {
+it('applies organization tier and project tier changes to new requests without a restart', async () => {
   const session = await attach('Tier changes');
   const path = `/api/projects/${project.id}`;
   try {
@@ -722,8 +729,11 @@ it('applies instance tier and project tier changes to new requests without a res
         },
       },
     });
-    await api.json('PUT', '/api/settings/policy-defaults', {
-      sandboxResources: { autoApproveMax: { cpus: 3.5, memoryBytes: 5 * GIB } },
+    await api.json('PUT', organizationPolicyPath, {
+      sandboxResources: {
+        autoApproveMax: { cpus: 3.5, memoryBytes: 5 * GIB },
+        approvalMax: ORGANIZATION_LIMITS,
+      },
     });
     const input = { id: randomUUID(), cpus: 3.5, memoryBytes: 5 * GIB };
     const automatic = (await submit(session, input)).request;
@@ -735,9 +745,7 @@ it('applies instance tier and project tier changes to new requests without a res
     await replica.json('POST', answerPath(session.sessionId, above.id), { decision: 'deny' });
   } finally {
     await api.json('PATCH', path, { settings: { sandboxResources: PROJECT_LIMITS } });
-    await api.json('PUT', '/api/settings/policy-defaults', {
-      sandboxResources: { autoApproveMax: { cpus: 5, memoryBytes: 7 * GIB } },
-    });
+    await api.json('PUT', organizationPolicyPath, organizationPolicy(ORGANIZATION_LIMITS));
   }
 });
 
