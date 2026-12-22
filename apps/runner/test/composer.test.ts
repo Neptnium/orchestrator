@@ -856,8 +856,10 @@ async function switchingHarness(options: { confirm: boolean; timeoutMs?: number 
     openGate = resolve;
   });
   const turnFn = async (turn: Parameters<AgentSession['runTurn']>[0]) => {
+    // A function: the signal can be aborted while the turn waits.
+    const aborted = () => turn.signal.aborted;
     await gate;
-    if (turn.signal.aborted) return { stopReason: 'cancelled' as const, usage: null };
+    if (aborted()) return { stopReason: 'cancelled' as const, usage: null };
     turn.emit({
       type: 'tool.call',
       payload: {
@@ -876,7 +878,7 @@ async function switchingHarness(options: { confirm: boolean; timeoutMs?: number 
       options: [{ optionId: 'once', kind: 'allow_once', label: 'Once' }],
     });
     return {
-      stopReason: turn.signal.aborted ? ('cancelled' as const) : ('end_turn' as const),
+      stopReason: aborted() ? ('cancelled' as const) : ('end_turn' as const),
       usage: null,
     };
   };
