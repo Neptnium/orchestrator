@@ -32,15 +32,18 @@ import type { Db } from '../database.js';
  * read from the store), and its attempt to save one fails instead of being
  * ignored. Its ordinary saves keep working: it writes these fields as `null`
  * (budgets) or leaves them out (policy), which the constraints accept. The
- * tables are locked first, and the settings lock taken, so that no value is
- * written between the read and the removal.
+ * tables are locked first (`organizations` then `budget_limits`, the order
+ * a budget save takes them), and the settings lock taken, so that no value
+ * is written between the read and the removal.
  *
  * The former `instance_policy_defaults` table is no longer read and is left
  * as it is.
  * @param db - Database in the migration transaction.
  */
 export async function up(db: Db): Promise<void> {
-  await sql`lock table budget_limits, organizations in exclusive mode`.execute(db);
+  // In the budget writer's order: a budget save holds its organization row
+  // (FOR NO KEY UPDATE) before it writes budget_limits.
+  await sql`lock table organizations, budget_limits in exclusive mode`.execute(db);
   await sql`select pg_advisory_xact_lock(hashtextextended('installation_settings', 0))`.execute(db);
   await sql`
     with budgets as (

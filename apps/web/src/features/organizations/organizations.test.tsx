@@ -18,6 +18,7 @@ import {
   scimSettingsPath,
   organizationSecretsPath,
   usageInsightsPath,
+  SANDBOX_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
 import { defaultScheduler, notifyManager } from '@tanstack/react-query';
 import { act } from 'react';
@@ -103,6 +104,12 @@ describe('organization settings', () => {
     });
     await waitFor(() => hasText('All project settings comply.'));
     expect(hasText('Limit agent execution modes')).toBe(false);
+    // Moved to Settings › Sandboxes › Running at once: no input, a link.
+    expect(document.querySelector('input[name="perUser"], input[name="perProject"]')).toBeNull();
+    const moved = Array.from(
+      document.querySelectorAll<HTMLAnchorElement>(`form a[href="${SANDBOX_SETTINGS_PAGE_PATH}"]`),
+    ).map((link) => link.closest('p')?.textContent ?? '');
+    expect(moved.some((text) => text.includes('per person and per project'))).toBe(true);
     const checkbox = document.querySelector<HTMLInputElement>('input[name="restrictEgress"]');
     if (checkbox === null) throw new Error('Missing restricted egress checkbox');
     click(checkbox);

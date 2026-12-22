@@ -425,11 +425,20 @@ These limits are now set by the server administrator, and count across the
 installation (there is one organization per installation): an organization
 administrator no longer sets them in the budgets or the policy.
 
-During a rolling upgrade, a server of the previous version no longer
-enforces the moved limits (it still enforces the server limit,
-`sandboxes.maxRunning`), and its attempt to save one fails: the migration
-removes them from the budgets and the policy and adds constraints that
-refuse a value there. Its other budget and policy saves keep working.
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). The concurrency
+limits and their fields are gone from the budgets and the policy, so the
+Usage and budgets and the Sandbox settings pages of one version cannot read
+the other version's answers. A single Compose or Helm server has nothing to
+do: it restarts as a whole (a browser tab left open on the previous version
+shows "Unexpected response" on those two pages until it is reloaded).
+
+Should a server of the previous version still run against the upgraded
+database, it fails on the safe side: it no longer enforces the moved limits
+(it still enforces the server limit, `sandboxes.maxRunning`), and its
+attempt to save one fails, since the migration removes them from the
+budgets and the policy and adds constraints that refuse a value there. Its
+other budget and policy saves keep working.
 
 ## Docker Compose
 

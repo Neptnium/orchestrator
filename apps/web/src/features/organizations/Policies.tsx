@@ -11,7 +11,9 @@ import {
   type PolicySettings,
   type SandboxResourceBounds,
   type TeamIdentity,
+  SANDBOX_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
+import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { apiJson, errorMessage } from '../../lib/http';
@@ -31,11 +33,6 @@ function readList(data: FormData, key: string): string[] {
     .map((item) => item.trim())
     .filter(Boolean);
 }
-
-const sandboxQuotaFields = [
-  { name: 'perUser', label: 'Active sandboxes per user' },
-  { name: 'perProject', label: 'Active sandboxes per project' },
-] as const;
 
 function RestrictList({
   name,
@@ -173,12 +170,6 @@ function PolicyForm({
         event.preventDefault();
         const data = new FormData(event.currentTarget);
         const resources = readResourceFields(data);
-        const sandboxConcurrency = Object.fromEntries(
-          sandboxQuotaFields.flatMap(({ name }) => {
-            const value = data.get(name);
-            return typeof value === 'string' && value !== '' ? [[name, Number(value)]] : [];
-          }),
-        );
         let allowedMcpServers: unknown;
         if (data.has('restrictMcp')) {
           const value = data.get('mcpServers');
@@ -199,8 +190,6 @@ function PolicyForm({
           requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
           allowedExtraHosts: data.has('projectHosts') ? undefined : [],
           sandboxResources: Object.keys(resources).length === 0 ? undefined : resources,
-          sandboxConcurrency:
-            Object.keys(sandboxConcurrency).length === 0 ? undefined : sandboxConcurrency,
           allowedImageRegistries: data.has('restrictRegistries')
             ? readList(data, 'registries')
             : undefined,
@@ -303,20 +292,13 @@ function PolicyForm({
           />
           Projects can add their own hosts
         </label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {sandboxQuotaFields.map(({ name, label }) => (
-            <TextField
-              key={name}
-              name={name}
-              label={label}
-              type="number"
-              min={0}
-              max={1_000_000}
-              defaultValue={settings.sandboxConcurrency?.[name] ?? ''}
-              placeholder="Inherited"
-            />
-          ))}
-        </div>
+        <p className="m-0 text-secondary text-ink-2">
+          Sandboxes running at once per person and per project are set on{' '}
+          <Link to={SANDBOX_SETTINGS_PAGE_PATH} className="text-accent underline">
+            Sandbox settings
+          </Link>
+          , under Running at once.
+        </p>
         <RestrictList
           name="restrictRegistries"
           label="Limit custom image registries"
