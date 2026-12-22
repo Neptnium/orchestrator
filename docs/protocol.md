@@ -8496,7 +8496,8 @@ them suspend, wake or stop selected sandboxes. Schemas:
   server's mode, and in `restricted` mode the allowlist size: the
   installation's rules, the project's allowed hosts within policy and the
   repository host), isolation (container or pod, and the profile the current
-  policy selects), Docker access (always none) and the number of
+  settings and policy select, shown as "Policy profile": a running sandbox
+  keeps the profile it started with, which the server does not record), Docker access (always none) and the number of
   environment variables served to the sandbox (never names or values). The
   answer also has the counts per state, the locations with their running
   count, and whether the provider answered one bounded probe within 3

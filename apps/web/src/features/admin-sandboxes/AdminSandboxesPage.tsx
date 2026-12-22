@@ -129,6 +129,15 @@ export function AdminSandboxesPage() {
 }
 
 /**
+ * Capitalizes the first letter, for a value shown at the start of a line.
+ * @param text - The text.
+ * @returns The text with a capital first letter.
+ */
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
  * Ends a text with a full stop, for another sentence to follow it.
  * @param text - The text.
  * @returns The text, with a final full stop.
@@ -643,7 +652,13 @@ function Details({
   const cards = [
     {
       label: 'Isolation',
-      value: `${row.isolation.unit === 'pod' ? 'Kubernetes pod' : 'Container'} · ${row.isolation.profile} profile`,
+      value: row.isolation.unit === 'pod' ? 'Kubernetes pod' : 'Container',
+    },
+    {
+      // The profile the current settings and policy select; the server does
+      // not record the one this sandbox started with.
+      label: 'Policy profile',
+      value: `${capitalized(row.isolation.profile)}: the current policy's choice; a running sandbox keeps the profile it started with`,
     },
     { label: 'Docker', value: 'No Docker engine' },
     {
@@ -754,7 +769,12 @@ function SandboxCard({
         </dd>
         <dt className="text-ink-3">Isolation</dt>
         <dd className="m-0 truncate">
-          {row.isolation.unit === 'pod' ? 'Kubernetes pod' : 'Container'} · {row.isolation.profile}
+          {row.isolation.unit === 'pod' ? 'Kubernetes pod' : 'Container'}
+        </dd>
+        <dt className="text-ink-3">Policy profile</dt>
+        <dd className="m-0">
+          {capitalized(row.isolation.profile)}: the current policy's choice; a running sandbox keeps
+          the profile it started with
         </dd>
         <dt className="text-ink-3">Secrets</dt>
         <dd className="m-0">Injected: {String(row.injectedSecrets)}</dd>

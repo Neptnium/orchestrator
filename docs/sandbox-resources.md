@@ -84,7 +84,14 @@ its values: the first start imports them, the page shows each as "Imported
 from `<variable>`", and the variables are ignored from then on (a start logs a
 warning while one still differs). Until that import has succeeded (it can
 time out at start-up and is tried again at the next start), each value not
-saved on the page keeps coming from its variable, never from the default. The server rechecks the approval maximum
+saved on the page keeps coming from its variable, never from the default.
+
+Until the environment cleanup release, keep these variables in place after
+the import, or remove them all together. The server still checks them
+against each other when it starts (the largest sandbox at least the starting
+size, the minimum CPU on Kubernetes, the kubelet PID limit of hardened
+Kubernetes sandboxes), even though it no longer uses them: removing only
+some of them can make that check fail and stop the start. The server rechecks the approval maximum
 at approval and before applying.
 
 ## Providers and lifecycle
