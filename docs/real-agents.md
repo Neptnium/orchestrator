@@ -437,7 +437,9 @@ of use"), so a session without an API key keeps today's delivery.
 
 Open **Settings → Agents and models** as an admin. **Model access** says
 whether agents must go through the gateway (it replaced
-`ORCH_MODEL_GATEWAY_ONLY`). **Providers** holds the address of each direct
+`ORCH_MODEL_GATEWAY_ONLY`). It takes effect when an agent starts: an agent
+already running keeps the credential it was given (a direct provider key,
+or Gemini CLI's key) until it restarts, as with the variable before. **Providers** holds the address of each direct
 provider, the **Server default** route (it replaced
 `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`; an
 installation that set them has their values imported at its first start, see

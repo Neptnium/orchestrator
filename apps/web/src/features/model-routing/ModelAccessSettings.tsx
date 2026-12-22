@@ -149,7 +149,7 @@ function ModelAccessForm({ settings }: { settings: AgentsSettings }) {
             className="border-b-0 py-0"
             label="Agents use the model gateway only"
             description={[
-              'Agents never receive a provider key: every model request goes through the gateway, which adds the key, checks budgets and records usage. Gemini CLI cannot run.',
+              'Agents that start after the change never receive a provider key: every model request goes through the gateway, which adds the key, checks budgets and records usage, and Gemini CLI cannot start. An agent already running keeps its access until it restarts.',
               gatewayOrigin,
             ]
               .filter(Boolean)

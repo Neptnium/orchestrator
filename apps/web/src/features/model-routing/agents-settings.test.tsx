@@ -33,6 +33,7 @@ it('is reached from the navigation and shows where each value comes from', async
   expect(hasText('Overrides the server default of https://api.anthropic.com.')).toBe(true);
   expect(hasText('Server default: https://api.openai.com.')).toBe(true);
   expect(hasText('Server default: Off.')).toBe(true);
+  expect(hasText('An agent already running keeps its access until it restarts.')).toBe(true);
   // The routing form of the same page still loads.
   expect(button('Save routes')).toBeTruthy();
 });
