@@ -92,3 +92,37 @@ it('does not request the settings for an account that is not an admin', async ()
   );
   expect(app.requests.some(({ path }) => path === AGENTS_SETTINGS_PATH)).toBe(false);
 });
+
+it('sends only the address the admin edited, not one another admin changed meanwhile', async () => {
+  const otherAdmin = 'https://other-proxy.example.com/anthropic';
+  const app = await renderApp({
+    route: page,
+    respond: (request) => {
+      if (request.pathname !== AGENTS_SETTINGS_PATH || request.method !== 'PATCH') return undefined;
+      // The server already holds another admin's Anthropic address.
+      const body = request.body as Record<string, unknown>;
+      return json(200, {
+        gatewayOnly: { value: body.gatewayOnly ?? false, defaultValue: false, source: 'user' },
+        anthropicBaseUrl: {
+          value: otherAdmin,
+          defaultValue: 'https://api.anthropic.com',
+          source: 'user',
+        },
+        openaiBaseUrl: {
+          value: body.openaiBaseUrl ?? 'https://api.openai.com',
+          defaultValue: 'https://api.openai.com',
+          source: body.openaiBaseUrl === undefined ? 'default' : 'user',
+        },
+      });
+    },
+  });
+  const toggle = await waitFor(() =>
+    document.querySelector<HTMLButtonElement>('button[role=switch]'),
+  );
+  click(toggle);
+  await waitFor(() => field<HTMLInputElement>('Anthropic address')?.value === otherAdmin);
+  typeInto(field('OpenAI address')!, 'https://proxy.example.com/openai');
+  click(button('Save addresses'));
+  await waitFor(() => patches(app).length === 2);
+  expect(patches(app)[1]).toEqual({ openaiBaseUrl: 'https://proxy.example.com/openai' });
+});

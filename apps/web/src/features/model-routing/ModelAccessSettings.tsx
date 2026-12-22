@@ -29,6 +29,20 @@ const PROVIDERS = [
 
 type AddressField = (typeof PROVIDERS)[number]['field'];
 
+type Drafts = Partial<Record<AddressField, string>>;
+
+/**
+ * Drops the drafts of some fields: they show the saved value again.
+ * @param drafts - The typed addresses.
+ * @param fields - The fields to drop.
+ * @returns The other drafts.
+ */
+function withoutDrafts(drafts: Drafts, fields: readonly AddressField[]): Drafts {
+  return Object.fromEntries(
+    Object.entries(drafts).filter(([field]) => !fields.includes(field as AddressField)),
+  );
+}
+
 /**
  * The "Model access" and "Providers" cards of Settings, Agents and models:
  * whether real agents must go through the model gateway, and where the
@@ -69,10 +83,11 @@ export function ModelAccessSettings() {
 function ModelAccessForm({ settings }: { settings: AgentsSettings }) {
   const queryClient = useQueryClient();
   const gatewayLineId = useId();
-  const [addresses, setAddresses] = useState<Record<AddressField, string>>(() => ({
-    anthropicBaseUrl: settings.anthropicBaseUrl.value,
-    openaiBaseUrl: settings.openaiBaseUrl.value,
-  }));
+  // Only the addresses the admin typed: an untouched field shows the current
+  // value, so a change saved meanwhile (another tab, another admin) is
+  // shown and never sent back.
+  const [drafts, setDrafts] = useState<Drafts>({});
+  const addressOf = (field: AddressField): string => drafts[field] ?? settings[field].value;
   const [errors, setErrors] = useState<Partial<Record<AddressField, string>>>({});
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
   const save = useMutation({
@@ -81,14 +96,12 @@ function ModelAccessForm({ settings }: { settings: AgentsSettings }) {
       queryClient.setQueryData(agentsSettingsKey, saved);
       // Which agents can run depends on these settings.
       void queryClient.invalidateQueries({ queryKey: sessionKeys.drivers });
-      setAddresses((current) => ({
-        anthropicBaseUrl:
-          update.anthropicBaseUrl === undefined
-            ? current.anthropicBaseUrl
-            : saved.anthropicBaseUrl.value,
-        openaiBaseUrl:
-          update.openaiBaseUrl === undefined ? current.openaiBaseUrl : saved.openaiBaseUrl.value,
-      }));
+      setDrafts((current) =>
+        withoutDrafts(
+          current,
+          PROVIDERS.filter(({ field }) => update[field] !== undefined).map(({ field }) => field),
+        ),
+      );
       setFeedback({ error: false, message: 'Saved.' });
     },
     onError: (error) => {
@@ -99,13 +112,15 @@ function ModelAccessForm({ settings }: { settings: AgentsSettings }) {
     setFeedback(null);
     save.mutate(update);
   };
-  const changed = PROVIDERS.filter(({ field }) => addresses[field] !== settings[field].value);
+  const changed = PROVIDERS.filter(
+    ({ field }) => drafts[field] !== undefined && drafts[field] !== settings[field].value,
+  );
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const update: AgentsSettingsUpdate = {};
     const found: Partial<Record<AddressField, string>> = {};
     for (const { field } of changed) {
-      const parsed = ProviderBaseUrlInputSchema.safeParse(addresses[field]);
+      const parsed = ProviderBaseUrlInputSchema.safeParse(addressOf(field));
       if (parsed.success) update[field] = parsed.data;
       else found[field] = parsed.error.issues[0]?.message ?? 'Enter an http(s) address';
     }
@@ -172,6 +187,7 @@ function ModelAccessForm({ settings }: { settings: AgentsSettings }) {
                 resetLabel={`Reset the ${label} address to the server default`}
                 onReset={() => {
                   setErrors((found) => ({ ...found, [field]: undefined }));
+                  setDrafts((all) => withoutDrafts(all, [field]));
                   send({ [field]: null });
                 }}
               >
@@ -181,13 +197,13 @@ function ModelAccessForm({ settings }: { settings: AgentsSettings }) {
                   inputMode="url"
                   spellCheck={false}
                   autoComplete="off"
-                  value={addresses[field]}
+                  value={addressOf(field)}
                   hint={origin}
                   error={errors[field] ?? null}
                   disabled={save.isPending}
                   onChange={(event) => {
                     const { value } = event.target;
-                    setAddresses((all) => ({ ...all, [field]: value }));
+                    setDrafts((all) => ({ ...all, [field]: value }));
                   }}
                 />
               </InheritedField>
@@ -207,10 +223,7 @@ function ModelAccessForm({ settings }: { settings: AgentsSettings }) {
                 touchTarget
                 onClick={() => {
                   setErrors({});
-                  setAddresses({
-                    anthropicBaseUrl: settings.anthropicBaseUrl.value,
-                    openaiBaseUrl: settings.openaiBaseUrl.value,
-                  });
+                  setDrafts({});
                 }}
               >
                 Cancel
