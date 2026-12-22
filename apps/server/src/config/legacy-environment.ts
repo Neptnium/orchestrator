@@ -319,6 +319,17 @@ export type LegacyVariableName = keyof typeof LEGACY_VARIABLES;
 /** Every {@link LegacyVariableName}. */
 export const LEGACY_VARIABLE_NAMES = Object.keys(LEGACY_VARIABLES) as LegacyVariableName[];
 
+/**
+ * The variables that are not valid when set to nothing, because the
+ * previous release refused them empty and they stop the start. No
+ * deployment form of the product may pass one empty for an operator who set
+ * nothing: tests check the compose files, the chart and the example files.
+ */
+export const EMPTY_REFUSED_VARIABLES = LEGACY_VARIABLE_NAMES.filter((name) => {
+  const variable: LegacyVariable<unknown> = LEGACY_VARIABLES[name];
+  return variable.stopsStart?.refusesEmpty === true;
+});
+
 /** The four deadlines the server hands to its runners, see {@link LEGACY_VARIABLE_NAMES}. */
 export const AGENT_DEADLINE_VARIABLES = [
   'ORCH_AGENT_STARTUP_TIMEOUT_MS',

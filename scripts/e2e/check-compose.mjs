@@ -43,6 +43,23 @@ for (const family of ['ipv4', 'ipv6']) {
   }
 }
 
+// A variable the server refuses when it is set to nothing is never passed
+// empty: an operator who set nothing must start (docs/upgrade.md,
+// "Environment cleanup"). The names are EMPTY_REFUSED_VARIABLES of the server.
+const refusedWhenEmpty = [
+  'ORCH_SANDBOX_PROFILE',
+  'ORCH_SESSION_TTL_HOURS',
+  'ORCH_MODEL_GATEWAY_ONLY',
+  'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
+  'ORCH_MODEL_GATEWAY_OPENAI_URL',
+];
+for (const name of ['server', 'server-b']) {
+  const environment = model.services[name]?.environment ?? {};
+  for (const variable of refusedWhenEmpty) {
+    if (environment[variable] === '') errors.push(`service ${name} passes ${variable} empty`);
+  }
+}
+
 if (errors.length) {
   process.stderr.write(`e2e: invalid Compose isolation\n${errors.join('\n')}\n`);
   process.exitCode = 1;

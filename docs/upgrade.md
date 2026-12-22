@@ -115,12 +115,12 @@ setting changed in the app.
 **Keep your env files as they are.** Nothing has to be done before or during
 the upgrade: an env file the previous release started with starts this one.
 
-- **Compose** still passes these variables, now without a default: one
-  reaches the server only when your `.env` sets it. Four keep the default
-  the compose file always gave them (`ORCH_SANDBOX_PROFILE`,
-  `ORCH_MODEL_GATEWAY_ONLY` and the two `ORCH_MODEL_GATEWAY_*_URL`), so that
-  an empty line of `.env` still reads as that default. A variable you had
-  put in the secrets file is read as before.
+- **Compose** still passes these variables, with the default its file
+  always gave each one. The first start of this release therefore reads
+  what the previous one read, an empty line of `.env` still means that
+  default, and the entries keep taking precedence over the same names in
+  the secrets file, as before. A default is never imported and logs
+  nothing. Only `.env.example` got shorter.
 - **A variable that became a setting** is imported once
   ([above](#settings-copied-from-the-environment)): the start-up log names
   it and the page that now holds it. After that it is ignored; if it still
@@ -158,8 +158,8 @@ the upgrade: an env file the previous release started with starts this one.
     `*`): the built-in list could open hosts you had closed.
 
   One of the first four set to nothing (a Secret key that is present but
-  not filled in) counts as a value that is not valid, as it did before;
-  compose gives them their former default for an empty line of `.env`.
+  not filled in) counts as a value that is not valid, as it did before.
+  Compose and the chart never pass one empty when you set nothing.
   The error names the variable, the values it accepts and the page. The
   server stops before it imports anything, so correct the value or remove
   it, and start again. An installation that runs today holds none of these

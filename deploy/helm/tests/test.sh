@@ -72,6 +72,23 @@ rendered "$tests/bundled.snap" ORCH_SANDBOX_CPUS 2
 rendered "$tests/bundled.snap" ORCH_SANDBOX_MEMORY_MB 2048
 rendered "$tests/bundled.snap" ORCH_MAX_SANDBOXES 5
 rendered "$tests/bundled.snap" ORCH_SANDBOX_ORPHAN_STOP_MINUTES 0
+# The bundled scenario has an existing Secret (envFrom): with the values file
+# silent, a stale ORCH_SANDBOX_PROFILE or ORCH_FAKE_AGENT_ENABLED key of that
+# Secret loses to the entries above, as it did with the previous chart.
+grep -A2 -F 'envFrom:' "$tests/bundled.snap" | grep -Fq 'name: "test-app-settings"' || {
+  printf '%s\n' 'Expected the bundled scenario to read an existing Secret.' >&2
+  exit 1
+}
+# With nothing set, a variable the server refuses when empty is never rendered empty.
+for scenario in external bundled; do
+  for variable in ORCH_SANDBOX_PROFILE ORCH_SESSION_TTL_HOURS ORCH_MODEL_GATEWAY_ONLY \
+    ORCH_MODEL_GATEWAY_ANTHROPIC_URL ORCH_MODEL_GATEWAY_OPENAI_URL; do
+    if grep -A1 -F "name: $variable" "$tests/$scenario.snap" | grep -Eq "value: (\"\"|'')\$"; then
+      printf 'Expected %s not to be rendered empty in the %s scenario.\n' "$variable" "$scenario" >&2
+      exit 1
+    fi
+  done
+done
 
 # A values file that still sets them installs, and its values are rendered,
 # an explicit false or 0 included.

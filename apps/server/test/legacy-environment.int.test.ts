@@ -294,6 +294,43 @@ describe('an installation upgraded with its env file unchanged', () => {
     expect(last.told('environment variables ignored')).toEqual([]);
   });
 
+  it('logs nothing when the deployment passes defaults and the app holds other values', async () => {
+    // The compose file and the chart still give these variables the default
+    // they always gave. An operator who set nothing, and changed a setting
+    // in the app since, must not read at each start that a variable is
+    // ignored: a default says nothing.
+    const env = previousRelease();
+    const first = await start(env);
+    expect(first.notices).toEqual([]);
+    const db = createDatabase(database.url, 1);
+    try {
+      // What saving the pages does: values that are not the defaults.
+      await db
+        .insertInto('installation_settings')
+        .values([
+          { key: 'sandboxes.maxRunning', value: JSON.stringify(9), source: 'user' },
+          { key: 'sandboxes.isolation', value: JSON.stringify('hardened'), source: 'user' },
+          { key: 'agents.gatewayOnly', value: JSON.stringify(true), source: 'user' },
+          { key: 'data.auditRetentionDays', value: JSON.stringify(90), source: 'user' },
+        ])
+        .execute();
+    } finally {
+      await db.destroy();
+    }
+    const second = await start(env);
+    expect(second.live).toBe(200);
+    expect(second.settings).toMatchObject({
+      'sandboxes.maxRunning': 9,
+      'sandboxes.isolation': 'hardened',
+      'agents.gatewayOnly': true,
+      'data.auditRetentionDays': 90,
+    });
+    expect(second.notices).toEqual([]);
+    expect(second.refusals).toEqual([]);
+    expect(second.told('environment variables ignored')).toEqual([]);
+    expect(second.told('settings imported')).toEqual([]);
+  });
+
   it('starts without any of the variables that left the environment', async () => {
     const started = await start(cleaned(previousRelease()));
     expect(started.live).toBe(200);
