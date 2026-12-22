@@ -1,4 +1,5 @@
 import { AllowedHosts } from './common/allowed-hosts.js';
+import { readWebBuildId, webBuildHeader } from './common/web-build.js';
 import { ResourceRequestsService } from './sandboxes/resource-requests.service.js';
 import type { ExternalSecretsProviders } from './environment/secrets-provider.js';
 import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
@@ -180,6 +181,8 @@ export async function startServer(
     }
     next();
   });
+  // Before any route, so that error answers carry it too.
+  app.use(webBuildHeader(readWebBuildId(config.webDist)));
   const previewOrigins = app.get(PreviewOrigin);
   app.use((request: Request, response: Response, next: NextFunction) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');

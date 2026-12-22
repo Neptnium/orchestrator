@@ -1445,6 +1445,18 @@ requests. With organizations, a route that acts on a project or one of its
 resources also needs a role in the project's organization (see "Organizations
 and access").
 
+Every answer under `/api`, errors included, carries `x-orch-build`
+(`WEB_BUILD_HEADER`): the build id of the web app the server serves, read at
+startup from the `build-id` file (`WEB_BUILD_ID_FILE`) the web build writes
+next to its `index.html`. The id is new at every build and is only a time and
+random bytes (`WEB_BUILD_ID_PATTERN`); a server without a built web app sends
+no header. The web app compares it with the id it was built with
+(`__ORCH_BUILD_ID__`): once an answer differs, it shows "A new version is
+available." with a Reload button, and a response it cannot parse is reported
+as "This page needs a reload after the update." It never reloads by itself,
+and an answer with its own id afterwards (another server during a rolling
+update) does not hide the banner.
+
 | Method and path                                  | Body                                | Response                                                                          |
 | ------------------------------------------------ | ----------------------------------- | --------------------------------------------------------------------------------- |
 | `GET /api/health`                                |                                     | `{ "status": "ok" }`, as `/api/health/ready`                                      |

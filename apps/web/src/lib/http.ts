@@ -1,3 +1,6 @@
+import { WEB_BUILD_HEADER } from '@app/protocol';
+import { isNewVersionAvailable, noteServerBuild } from './web-build';
+
 /**
  * Something that validates a decoded JSON body, such as a zod schema.
  *
@@ -33,6 +36,20 @@ export class ApiRequestError extends Error {
   ) {
     super(message);
   }
+}
+
+/** What a page shows instead of a response it cannot read, once a newer build is out. */
+export const RELOAD_AFTER_UPDATE_MESSAGE = 'This page needs a reload after the update.';
+
+/**
+ * Tells whether an error is a response this tab could not read because the
+ * server runs a newer build (see `lib/web-build.ts`).
+ *
+ * @param error - Any thrown value.
+ * @returns True for the error {@link apiJson} throws in that case.
+ */
+export function needsReloadAfterUpdate(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.message === RELOAD_AFTER_UPDATE_MESSAGE;
 }
 
 /**
@@ -118,6 +135,7 @@ async function sendRequest(path: string, init: RequestInit): Promise<Response> {
     if (init.signal?.aborted === true) throw error;
     throw new ApiRequestError('Cannot reach the server. Check your connection.', 0);
   }
+  noteServerBuild(response.headers.get(WEB_BUILD_HEADER));
   if (response.ok) return response;
   let decoded: unknown = null;
   try {
@@ -191,7 +209,14 @@ async function decodeJson<T>(
     return schema.parse(decoded);
   } catch (error) {
     console.error(`Response of ${method} ${path} does not match the protocol`, error);
-    throw new ApiRequestError(`Unexpected response from ${method} ${path}`, 0);
+    // After an upgrade the answer may have the new build's shape: say so,
+    // instead of the contract error, only when another build is known.
+    throw new ApiRequestError(
+      isNewVersionAvailable()
+        ? RELOAD_AFTER_UPDATE_MESSAGE
+        : `Unexpected response from ${method} ${path}`,
+      0,
+    );
   }
 }
 

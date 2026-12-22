@@ -5,3 +5,10 @@
  * When false, the gallery's code is removed from the bundle.
  */
 declare const __ORCH_DEV_ROUTES__: boolean;
+
+/**
+ * Id of the build this bundle comes from, replaced at build time by Vite's
+ * `define` (see vite.config.ts); null in the dev server. Compared with the
+ * server's `x-orch-build` header to ask for a reload after an upgrade.
+ */
+declare const __ORCH_BUILD_ID__: string | null;

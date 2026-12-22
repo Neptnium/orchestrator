@@ -1,7 +1,9 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { createRootRouteWithContext, Link, Outlet } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { errorMessage } from '../lib/http';
+import { errorMessage, needsReloadAfterUpdate } from '../lib/http';
+import { reloadForNewVersion } from '../lib/web-build';
+import { Button } from '../ui/Button';
 import { Wordmark } from '../ui/Wordmark';
 
 /** Context available to every route's `beforeLoad` and loaders. */
@@ -62,6 +64,16 @@ function NotFoundPage() {
  * @returns The page.
  */
 function ErrorPage({ error }: { error: unknown }) {
+  if (needsReloadAfterUpdate(error)) {
+    return (
+      <MessagePage title="A new version is available." role="alert">
+        <p className="m-0 text-ink-3">{errorMessage(error)}</p>
+        <Button variant="secondary" icon="refresh" touchTarget onClick={reloadForNewVersion}>
+          Reload
+        </Button>
+      </MessagePage>
+    );
+  }
   return (
     <MessagePage title="Something went wrong" role="alert">
       <p className="m-0 text-ink-3">{errorMessage(error)}</p>

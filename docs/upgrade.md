@@ -63,6 +63,10 @@ replacing the next one. Once a new migration commits, a previously serving old
 replica can keep running, but a fresh process of that version will refuse to
 start. Plan enough capacity to finish the rollout on the new version.
 
+Browser tabs left open on the previous version notice the new server build
+(the `x-orch-build` header, docs/protocol.md "REST API") and show "A new
+version is available." with a Reload button; they never reload by themselves.
+
 ## Settings copied from the environment
 
 Sandbox sizes, limits, retention periods and similar behaviour are moving
