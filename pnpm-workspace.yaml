@@ -19,7 +19,6 @@ overrides:
 
 minimumReleaseAgeExclude:
   - '@types/node@24.19.5'
-  - '@agentclientprotocol/sdk@2.14.0'
 
 # Use minimatch's public partial-match API until TypeDoc supports minimatch 11.
 patchedDependencies:
