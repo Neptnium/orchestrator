@@ -6,7 +6,7 @@ accounts, projects, session history, attachments, artifacts and full tool
 output stored in the blob volume. The backup covers data committed by
 Postgres when the dump snapshot began. It can include extra unreferenced
 blobs from writes that were still in progress. These scripts require
-the local blob store (no `ORCH_S3_BUCKET`). S3 deployments need a separate backup of their
+the local blob store (docs/upgrade.md, "Blob store and event bus"). S3 deployments need a separate backup of their
 object store and database.
 
 Keep the deployment configuration, environment encryption keys and external

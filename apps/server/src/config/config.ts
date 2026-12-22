@@ -646,7 +646,15 @@ export interface AppConfig {
   history: { maxSessionBytes: number; maxPageBytes: number };
   /** Blob store settings. */
   blob: {
+    /**
+     * Store the configuration selects. With a bucket and no explicit
+     * `ORCH_BLOB_STORE` this is `s3`, but `createBlobStore` may keep an
+     * installation that already holds local blobs on the local store
+     * (`storeExplicit` false).
+     */
     store: 'local' | 's3';
+    /** Whether `ORCH_BLOB_STORE` set the store (it then always decides). */
+    storeExplicit: boolean;
     /** Directory of the local store. */
     dir: string;
     /** Settings of the S3 store; null for the local one. */
@@ -982,6 +990,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     blob: {
       store: blobStore,
+      storeExplicit: c.ORCH_BLOB_STORE !== undefined,
       dir: c.ORCH_BLOB_DIR,
       s3,
       toolOutputInlineBytes: c.ORCH_TOOL_OUTPUT_INLINE_BYTES,

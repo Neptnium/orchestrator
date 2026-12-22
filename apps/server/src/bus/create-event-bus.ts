@@ -21,6 +21,9 @@ import { RedisEventBus } from './redis-event-bus.js';
 export async function createEventBus(config: AppConfig, logger: JsonLogger): Promise<EventBus> {
   if (config.selectorWarnings.eventBus !== null) logger.warn(config.selectorWarnings.eventBus);
   if (config.eventBus.kind === 'memory') return new InMemoryEventBus(logger);
+  // Before the selector was deduced, an unset ORCH_EVENT_BUS meant in-process
+  // even with a Redis URL: say which bus a server uses (never the URL).
+  logger.info('event bus: Redis, selected by ORCH_REDIS_URL');
   const bus = new RedisEventBus(config.eventBus.url, config.instanceId, logger);
   await bus.start();
   return bus;

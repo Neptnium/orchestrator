@@ -13,8 +13,15 @@ snapshot() (
 backup() (
   blob_store=${ORCH_BLOB_STORE:-}
   if [ -z "$blob_store" ]; then
-    # Deduced like the server: S3 whenever a bucket is set.
-    if [ -n "${ORCH_S3_BUCKET:-}" ]; then blob_store=s3; else blob_store=local; fi
+    # Chosen like the server (docs/upgrade.md, "Blob store and event bus"):
+    # with a bucket, S3 once it holds objects, else the local store while it
+    # holds blobs, else S3 (a fresh installation).
+    blob_store=local
+    if [ -n "${ORCH_S3_BUCKET:-}" ]; then
+      used=$(psql -XAtq -c 'select exists (select 1 from blob_objects)' 2>/dev/null || echo f)
+      local_blob=$(find /blobs -type f -not -path '/blobs/.staging/*' 2>/dev/null | head -n 1)
+      if [ "$used" = t ] || [ -z "$local_blob" ]; then blob_store=s3; fi
+    fi
   fi
   if [ "$blob_store" != local ]; then
     echo 'This backup requires the local Compose blob store' >&2
