@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  OrganizationPolicySchema,
   StoredOrganizationPolicySchema,
   sandboxApprovalMaxRefusals,
   ProjectSettingsSchema,
@@ -31,6 +32,14 @@ async function lockPolicyScope(db: DbOrTx, organizationId: string, shared: boole
     await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(db);
   }
 }
+
+/**
+ * Computes a policy from the stored one, for
+ * {@link OrganizationPoliciesService.replace}: a page that edits some fields
+ * returns the stored policy with those fields changed, and every other
+ * field stays as the transaction read it.
+ */
+export type PolicyUpdater = (stored: OrganizationPolicy) => OrganizationPolicy;
 
 /**
  * The Postgres policy store shared by every settings and session entry point.
@@ -97,9 +106,15 @@ export class OrganizationPoliciesService {
    * administrator replaces the organization's policy, whose team approvals
    * (which that route never carried) are kept. Only an organization owner
    * changes the anonymous artifact links setting, through either route.
+   *
+   * An {@link PolicyUpdater} instead of a policy changes some fields only:
+   * it gets the stored policy inside this transaction, after the policy
+   * locks are taken, so a change made meanwhile on another page is kept.
+   * Its result is checked against the resource ceiling only when it changes
+   * the tiers.
    * @param user - Authenticated editor.
    * @param organizationId - Organization to change, or null for the alias.
-   * @param policy - Full replacement.
+   * @param policy - Full replacement, or an updater of the stored policy.
    * @returns The current policy and affected projects.
    * @throws HttpException 400 for a tier above the installation ceiling, 403
    *   without the permission, 409 `organization_missing` before the first
@@ -108,19 +123,21 @@ export class OrganizationPoliciesService {
   async replace(
     user: Me,
     organizationId: string | null,
-    policy: OrganizationPolicy,
+    policy: OrganizationPolicy | PolicyUpdater,
   ): Promise<PolicySettings> {
     await this.db.transaction().execute(async (tx) => {
+      const refuseTeams = () =>
+        apiError(400, 'Teams belong to an organization: set their approvals there', {
+          code: 'team_policy_at_instance',
+        });
       const alias = organizationId === null;
       if (alias) {
         requireAction(
           { instanceAdmin: user.admin === true, role: null },
           'instance.policies.manage',
         );
-        if (policy.teamApprovalsToMerge !== undefined) {
-          throw apiError(400, 'Teams belong to an organization: set their approvals there', {
-            code: 'team_policy_at_instance',
-          });
+        if (typeof policy !== 'function' && policy.teamApprovalsToMerge !== undefined) {
+          throw refuseTeams();
         }
       }
       const id = organizationId ?? (await this.installationOrganization(tx));
@@ -142,20 +159,37 @@ export class OrganizationPoliciesService {
         .where('id', '=', id)
         .executeTakeFirstOrThrow();
       const stored = StoredOrganizationPolicySchema.parse(row.policy);
-      this.requireTiers(policy, stored);
+      const next =
+        typeof policy === 'function' ? OrganizationPolicySchema.parse(policy(stored)) : policy;
+      if (
+        alias &&
+        typeof policy === 'function' &&
+        JSON.stringify(next.teamApprovalsToMerge) !== JSON.stringify(stored.teamApprovalsToMerge)
+      ) {
+        throw refuseTeams();
+      }
+      // An updater that leaves the tiers as stored is not refused for them: a
+      // tier saved under a higher ceiling stays readable (and clamped), and
+      // must not block a change of other fields.
+      if (
+        typeof policy !== 'function' ||
+        JSON.stringify(next.sandboxResources) !== JSON.stringify(stored.sandboxResources)
+      ) {
+        this.requireTiers(next, stored);
+      }
       let replacement: OrganizationPolicy = alias
         ? {
-            ...policy,
+            ...next,
             ...(stored.teamApprovalsToMerge === undefined
               ? {}
               : { teamApprovalsToMerge: stored.teamApprovalsToMerge }),
           }
-        : await this.ownTeams(tx, id, policy, stored);
+        : await this.ownTeams(tx, id, next, stored);
       if (!owner) {
         const before = stored.allowAnonymousArtifactLinks;
         if (
-          policy.allowAnonymousArtifactLinks !== undefined &&
-          policy.allowAnonymousArtifactLinks !== before
+          next.allowAnonymousArtifactLinks !== undefined &&
+          next.allowAnonymousArtifactLinks !== before
         ) {
           throw apiError(
             403,

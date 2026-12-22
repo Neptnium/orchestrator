@@ -25,6 +25,7 @@ import { projectSettingsOf } from '../project-settings/project-settings.service.
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { urlHostRule } from './egress-allowlist.js';
+import { readInstallationEgressRules } from './installation-egress-rules.js';
 
 /**
  * Seconds the proxy may reuse an answer: none. Docker hands a released
@@ -71,9 +72,9 @@ export class EgressCallerRefused extends Error {
  * The proxy names the client's address and the destination; the server
  * finds the running sandbox at that address on the restricted network and
  * its sessions, and checks the destination against their allowlist: the
- * installation's (`ORCH_EGRESS_ALLOWLIST`), the configured git hosts (the
- * GitHub App, every source control connection), each session's repository
- * host, and each session's project additions. Everything is read from
+ * installation's (Settings › Network, `readInstallationEgressRules`), the
+ * configured git hosts (the GitHub App, every source control connection),
+ * each session's repository host, and each session's project additions. Everything is read from
  * Postgres and the provider at each decision, the sandbox at an address
  * included, and answers carry `ttlSeconds` 0 and the sandbox they are for:
  * Docker hands a released address to the next container. The caches here
@@ -207,7 +208,10 @@ export class EgressService {
       .where('sessions.sandbox_id', '=', sandboxId)
       .where('sessions.status', 'not in', TERMINAL_SESSION_STATUSES)
       .execute();
-    const rules = [...this.config.egress.allowlist, ...(await this.gitHostRules())];
+    const rules = [
+      ...(await readInstallationEgressRules(this.db, this.config)),
+      ...(await this.gitHostRules()),
+    ];
     for (const session of sessions) {
       const repository = session.repo_url === null ? null : urlHostRule(session.repo_url);
       if (repository !== null) rules.push(repository);

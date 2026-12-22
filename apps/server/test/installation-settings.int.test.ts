@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
   type InstallationSettingArea,
+  type InstallationSettingKey,
   INSTALLATION_SETTING_AREAS,
   defaultInstallationSettings,
+  installationSettingDefinition,
 } from '@app/protocol';
 import { type RawBuilder, sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -10,7 +12,7 @@ import { JsonLogger } from '../src/common/logger.js';
 import { type Db, DATABASE, createDatabase, migrateToLatest } from '../src/db/database.js';
 import * as migration from '../src/db/migrations/0936-installation-settings.js';
 import { startServer } from '../src/server.js';
-import { environmentSettings } from '../src/settings/areas/index.js';
+import { areasServedFromStore, environmentSettings } from '../src/settings/areas/index.js';
 import {
   importEnvironmentSettings,
   runEnvironmentImport,
@@ -170,11 +172,25 @@ describe('start-up', () => {
           'signIn.sessionHours',
         ].sort(),
       );
-      expect(new Set(Object.values(await rows()).map(({ source }) => source))).toEqual(
-        new Set(['environment']),
+      // The environment still decides, but in the areas read from the store,
+      // whose values the start took for good.
+      const served = areasServedFromStore();
+      const stored = await rows();
+      expect(
+        Object.fromEntries(Object.entries(stored).map(([key, { source }]) => [key, source])),
+      ).toEqual(
+        Object.fromEntries(
+          Object.keys(stored).map((key) => [
+            key,
+            served.has(installationSettingDefinition(key as InstallationSettingKey).area)
+              ? 'imported'
+              : 'environment',
+          ]),
+        ),
       );
-      // A copy changes nothing an administrator can see: no audit event.
-      expect(await importAudits()).toEqual([]);
+      // A copy changes nothing an administrator can see: no audit event but
+      // the one of the areas taken for good.
+      expect(await importAudits()).toHaveLength(served.size > 0 ? 1 : 0);
     } finally {
       await server.close();
     }
@@ -238,7 +254,8 @@ describe('the import', () => {
 
   it('takes the values for good once their area is read from the store', async () => {
     const operator = config(OPERATOR);
-    await importEnvironmentSettings(db, operator);
+    // Before the move: no area read from the store.
+    await importEnvironmentSettings(db, operator, { served: new Set() });
     const logger = new RecordingLogger('error');
     const first = await runEnvironmentImport(db, operator, logger, {
       served: new Set(['sandboxes']),

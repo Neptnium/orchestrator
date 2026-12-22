@@ -8,6 +8,7 @@ import {
   AUDIT_LOG_SETTINGS_PAGE_PATH,
   BUDGETS_SETTINGS_PAGE_PATH,
   MODEL_ROUTING_SETTINGS_PAGE_PATH,
+  NETWORK_SETTINGS_PAGE_PATH,
   ORGANIZATION_DATA_SETTINGS_PATH,
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
@@ -145,6 +146,12 @@ export function useSettingsSections() {
     label: 'Policies',
     icon: 'shield',
     rows: POLICY_ROWS,
+  });
+  add(instanceCan('instance.policies.read') || (manager && can('organization.policies.manage')), {
+    path: NETWORK_SETTINGS_PAGE_PATH,
+    label: 'Network',
+    icon: 'globe',
+    rows: ['Egress mode', 'Allowed hosts', 'Built-in list', 'Project rules', 'MCP servers'],
   });
   add(manager && can('budgets.read'), {
     path: BUDGETS_SETTINGS_PAGE_PATH,
