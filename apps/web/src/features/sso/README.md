@@ -1,8 +1,9 @@
 # Single sign-on
 
-The Single sign-on page at /settings/sso manages the instance's identity
-providers. Instance admins can open it in the Organization group of the
-settings sidebar, or in the drawer on phones. See docs/sso.md for setup.
+The Single sign-on tab of Settings › Sign-in (/settings/sign-in) manages the
+instance's identity providers. Instance admins open Sign-in in the Instance
+group of the settings sidebar, or in the drawer on phones; the former address
+/settings/sso redirects there. See docs/sso.md for setup.
 
 ## Providers
 

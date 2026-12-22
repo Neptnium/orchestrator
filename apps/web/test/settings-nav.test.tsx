@@ -1,5 +1,15 @@
 // @vitest-environment jsdom
-import { BUDGETS_SETTINGS_PAGE_PATH, type OrganizationRole } from '@app/protocol';
+import {
+  ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+  AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
+  BUDGETS_SETTINGS_PAGE_PATH,
+  CONTEXT_SETTINGS_PAGE_PATH,
+  MEMORY_SETTINGS_PAGE_PATH,
+  SANDBOX_SETTINGS_PAGE_PATH,
+  SIGN_IN_SETTINGS_PAGE_PATH,
+  type OrganizationRole,
+} from '@app/protocol';
+import { SETTINGS_REDIRECTS } from '../src/features/instance-settings/redirects';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { named, renderApp, typeInto, waitFor, type RenderedApp } from './app';
 import { cleanup, click, press } from './dom';
@@ -60,6 +70,19 @@ function chrome(): { main: boolean; settings: boolean; title: string } {
   };
 }
 
+/**
+ * The links of a section's search results.
+ * @param section - The section's name (its results group's title).
+ * @returns The result links.
+ */
+function results(section: string): HTMLAnchorElement[] {
+  const title = Array.from(document.querySelectorAll('main h3')).find(
+    (heading) => heading.textContent.trim() === section,
+  );
+  const group = title?.closest('section') ?? title?.parentElement?.parentElement;
+  return Array.from(group?.querySelectorAll<HTMLAnchorElement>('a') ?? []);
+}
+
 /** Every settings link, with its path, in navigation order. */
 function links(): { label: string; path: string }[] {
   return Array.from(document.querySelectorAll<HTMLAnchorElement>(`${NAV} a`), (link) => ({
@@ -78,28 +101,35 @@ async function arrive(app: RenderedApp, path: string): Promise<void> {
   await waitFor(() => document.querySelector('main h2'));
 }
 
+const PERSONAL = ['Account', 'Agent accounts', 'Tokens', 'Notifications'];
 const ORGANIZATION = [
-  'Overview',
-  'Members',
-  'Teams',
-  'Invitations',
-  'Sign-in',
-  'Agents and models',
-  'Policies',
-  'Network',
-  'Usage and budgets',
+  'General',
+  'People',
   'Sandboxes',
-  'Sandbox settings',
-  'Memory',
-  'Context',
-  'Agent instructions',
+  'Network',
+  'Knowledge',
   'Secrets',
-  'Audit log',
+  'Usage and budgets',
   'Data',
+  'Audit log',
+  'Policies',
 ];
-const INSTANCE = ['Source control', 'Single sign-on', 'Provisioning', 'Model routing'];
-/** Organization entries that change the instance: an instance admin's only. */
-const INSTANCE_ADMIN_ONLY = new Set(['Sign-in', 'Agents and models']);
+const INSTANCE = ['Sign-in', 'Agents and models', 'Source control'];
+/** What an organization admin may open: the organization's data is its owners'. */
+const ADMIN_ORGANIZATION = ORGANIZATION.filter((label) => label !== 'Data');
+
+/**
+ * Labels of the open page's section tabs, and the current one.
+ * @returns The tab labels and the current tab, or null without tabs.
+ */
+function tabs(): { labels: string[]; current: string | undefined } | null {
+  const nav = document.querySelector('main nav[aria-label$=" tabs"]');
+  if (nav === null) return null;
+  return {
+    labels: Array.from(nav.querySelectorAll('a'), (link) => link.textContent.trim()),
+    current: nav.querySelector('a[aria-current="page"]')?.textContent.trim(),
+  };
+}
 
 describe('the main sidebar', () => {
   it.each<[string, OrganizationRole, boolean]>([
@@ -138,38 +168,108 @@ describe('the settings navigation', () => {
   it('lists Personal, Organization and Instance sections, in that order', async () => {
     await renderApp({ route: '/settings', mock: ADMIN });
     expect(groups()).toEqual(['Personal', 'Organization', 'Instance']);
-    expect(entries('Personal')).toEqual([
-      'Account',
-      'Agent accounts',
-      'Tokens',
-      'Notifications',
-      'Data',
-    ]);
+    expect(entries('Personal')).toEqual(PERSONAL);
     expect(entries('Organization')).toEqual(ORGANIZATION);
     expect(entries('Instance')).toEqual(INSTANCE);
+    // Sixteen subjects, and Policies until its last fields have one.
+    expect(PERSONAL.length + ORGANIZATION.length + INSTANCE.length).toBe(17);
   });
 
-  it('hides the sections a member may not open', async () => {
+  it.each<[string, OrganizationRole, boolean, string[], string[]]>([
+    ['an instance admin owner', 'owner', true, ORGANIZATION, INSTANCE],
+    ['an owner', 'owner', false, ORGANIZATION, ['Sign-in', 'Source control']],
+    ['an admin', 'admin', false, ADMIN_ORGANIZATION, ['Source control']],
+    ['a member', 'member', false, ['Knowledge'], []],
+    ['a viewer', 'viewer', false, [], []],
+  ])('lists for %s only the sections it may open', async (_who, role, admin, org, inst) => {
     await renderApp({
+      route: '/settings',
+      mock: { organizationAccount: organizationAccount(role, admin) },
+    });
+    expect(entries('Personal')).toEqual(PERSONAL);
+    expect(entries('Organization')).toEqual(org);
+    expect(entries('Instance')).toEqual(inst);
+  });
+
+  it('shows a member Knowledge with the Context tab only', async () => {
+    const app = await renderApp({
       route: '/settings',
       mock: { organizationAccount: organizationAccount('member') },
     });
     expect(groups()).toEqual(['Personal', 'Organization']);
-    expect(entries('Organization')).toEqual(['Context']);
+    click(named(`${NAV} a`, 'Knowledge')!);
+    await arrive(app, CONTEXT_SETTINGS_PAGE_PATH);
+    expect(tabs()).toEqual({ labels: ['Context'], current: 'Context' });
   });
 
-  it('shows an organization owner source control, for its merge rules, and provisioning', async () => {
-    await renderApp({
+  it('shows an organization owner Sign-in for provisioning, and source control for its merge rules', async () => {
+    const app = await renderApp({
       route: '/settings',
       mock: { organizationAccount: organizationAccount('owner') },
     });
-    expect(entries('Organization')).toEqual(
-      ORGANIZATION.filter((label) => !INSTANCE_ADMIN_ONLY.has(label)),
-    );
-    // The connections themselves stay with the instance admins: the page
-    // shows this owner the merge rules of the organization's policy.
-    expect(entries('Instance')).toEqual(['Source control', 'Provisioning']);
+    // Single sign-on stays with the instance admins: Sign-in opens on the
+    // organization's SCIM provisioning.
+    click(named(`${NAV} a`, 'Sign-in')!);
+    await arrive(app, '/settings/organization/provisioning');
+    expect(tabs()).toEqual({ labels: ['Provisioning'], current: 'Provisioning' });
   });
+
+  it.each([
+    [
+      'People',
+      [
+        '/settings/organization/members',
+        '/settings/organization/teams',
+        '/settings/organization/invitations',
+      ],
+      ['Members', 'Teams', 'Invitations'],
+    ],
+    [
+      'Knowledge',
+      [
+        AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
+        CONTEXT_SETTINGS_PAGE_PATH,
+        MEMORY_SETTINGS_PAGE_PATH,
+      ],
+      ['Instructions', 'Context', 'Memory'],
+    ],
+    [
+      'Sign-in',
+      [SIGN_IN_SETTINGS_PAGE_PATH, '/settings/organization/provisioning'],
+      ['Single sign-on', 'Provisioning'],
+    ],
+    ['Account', ['/settings', '/settings/data'], ['Profile', 'Your data']],
+    [
+      'Sandboxes',
+      [SANDBOX_SETTINGS_PAGE_PATH, ADMIN_SANDBOXES_SETTINGS_PAGE_PATH],
+      ['Settings', 'Running'],
+    ],
+  ])('shows %s as one section with its pages as tabs', async (section, paths, labels) => {
+    const app = await renderApp({ route: '/settings/tokens', mock: ADMIN });
+    click(named(`${NAV} a`, section)!);
+    await arrive(app, paths[0]!);
+    for (const [index, path] of paths.entries()) {
+      if (index > 0) {
+        click(named(`main nav[aria-label="${section} tabs"] a`, labels[index]!)!);
+        await arrive(app, path);
+      }
+      expect(document.querySelector('main h2')?.textContent, path).toBe(section);
+      expect(tabs(), path).toEqual({ labels, current: labels[index] });
+      expect(named(`${NAV} a`, section)?.getAttribute('aria-current'), path).toBe('page');
+      expect(document.querySelectorAll(`${NAV} a[aria-current="page"]`), path).toHaveLength(1);
+    }
+  });
+
+  it.each(SETTINGS_REDIRECTS.map(({ from, to }) => [from, to]))(
+    'redirects the former address %s to %s, keeping the query and the hash',
+    async (from, to) => {
+      const app = await renderApp({ route: `${from}?from=bookmark#top`, mock: ADMIN });
+      await arrive(app, to);
+      expect(app.router.state.location.search).toEqual({ from: 'bookmark' });
+      expect(app.router.state.location.hash).toBe('top');
+      expect(document.querySelectorAll(`${NAV} a[aria-current="page"]`)).toHaveLength(1);
+    },
+  );
 
   it('opens every section in the settings layout, without changing it, and Back returns to the entry page', async () => {
     const app = await renderApp({ route: '/archived', mock: ADMIN });
@@ -179,7 +279,7 @@ describe('the settings navigation', () => {
     expect(expected).toEqual({ main: false, settings: true, title: 'Settings' });
 
     const all = links();
-    expect(all).toHaveLength(5 + ORGANIZATION.length + INSTANCE.length);
+    expect(all).toHaveLength(PERSONAL.length + ORGANIZATION.length + INSTANCE.length);
     for (const { label, path } of all) {
       const link = Array.from(document.querySelectorAll<HTMLAnchorElement>(`${NAV} a`)).find(
         (candidate) => candidate.getAttribute('href') === path,
@@ -200,7 +300,7 @@ describe('the settings navigation', () => {
     const app = await renderApp({ route: '/settings', mobile: true, mock: ADMIN });
     click(named<HTMLButtonElement>('button', 'Open navigation')!);
     const all = links();
-    expect(all).toHaveLength(5 + ORGANIZATION.length + INSTANCE.length);
+    expect(all).toHaveLength(PERSONAL.length + ORGANIZATION.length + INSTANCE.length);
     for (const { label, path } of all) {
       if (document.querySelector(DRAWER) === null)
         click(named<HTMLButtonElement>('button', 'Open navigation')!);
@@ -234,10 +334,10 @@ describe('the settings navigation', () => {
     const app = await renderApp({ route: '/archived', mock: ADMIN });
     click(named<HTMLButtonElement>(`${MAIN} button`, 'Settings')!);
     await arrive(app, '/settings');
-    click(named(`${NAV} a`, 'Members')!);
+    click(named(`${NAV} a`, 'People')!);
     await arrive(app, '/settings/organization/members');
-    click(named(`${NAV} a`, 'Single sign-on')!);
-    await arrive(app, '/settings/sso');
+    click(named(`${NAV} a`, 'Sign-in')!);
+    await arrive(app, SIGN_IN_SETTINGS_PAGE_PATH);
     click(named(`${NAV} a`, 'Tokens')!);
     await arrive(app, '/settings/tokens');
 
@@ -275,14 +375,16 @@ describe('the settings navigation', () => {
     [
       'a member detail page',
       `/settings/organization/members/${sampleMembers(ADMIN.organizationAccount)[1]!.userId}`,
-      'Members',
+      'People',
     ],
     [
       'a filtered usage page',
       `${BUDGETS_SETTINGS_PAGE_PATH}?member=${sampleMembers(ADMIN.organizationAccount)[1]!.userId}`,
       'Usage and budgets',
     ],
-    ['the organization overview', '/settings/organization', 'Overview'],
+    ['the organization general page', '/settings/organization', 'General'],
+    ['a Teams tab', '/settings/organization/teams', 'People'],
+    ['the personal data tab', '/settings/data', 'Account'],
     ['the account page', '/settings', 'Account'],
   ])('marks only its section as current on %s', async (_page, route, section) => {
     await renderApp({ route, mock: ADMIN });
@@ -301,12 +403,59 @@ describe('the settings navigation', () => {
     for (const [term, group, section] of [
       ['expiry', 'Personal', 'Tokens'],
       ['retention', 'Organization', 'Data'],
-      ['saml', 'Instance', 'Single sign-on'],
-      ['scim', 'Instance', 'Provisioning'],
+      ['saml', 'Instance', 'Sign-in'],
+      ['scim', 'Instance', 'Sign-in'],
     ] as const) {
       typeInto(search, term);
       expect(entries(group), term).toContain(section);
       expect(named('main h3', section), term).not.toBeNull();
     }
+  });
+
+  it.each([
+    // Former page names.
+    ['Overview', 'General', '/settings/organization'],
+    ['Members', 'People', '/settings/organization/members'],
+    ['Teams', 'People', '/settings/organization/teams'],
+    ['Invitations', 'People', '/settings/organization/invitations'],
+    ['Single sign-on', 'Sign-in', SIGN_IN_SETTINGS_PAGE_PATH],
+    ['Provisioning', 'Sign-in', '/settings/organization/provisioning'],
+    ['Model routing', 'Agents and models', '/settings/agents'],
+    ['Agent instructions', 'Knowledge', AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH],
+    ['Context', 'Knowledge', CONTEXT_SETTINGS_PAGE_PATH],
+    ['Memory', 'Knowledge', MEMORY_SETTINGS_PAGE_PATH],
+    ['Policy defaults', 'Policies', '/settings/organization/policies'],
+    ['Sandbox settings', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    // Former field names, from the Policies page.
+    ['Require restricted egress', 'Network', '/settings/network'],
+    ['Allowed MCP servers', 'Network', '/settings/network'],
+    ['Require review before merging', 'Source control', '/settings/source-control'],
+    ['Sandbox resources', 'Sandboxes', SANDBOX_SETTINGS_PAGE_PATH],
+    // New names.
+    ['Your data', 'Account', '/settings/data'],
+    ['Knowledge', 'Knowledge', AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH],
+    ['Merge rules', 'Source control', '/settings/source-control'],
+    ['Paused', 'Sandboxes', ADMIN_SANDBOXES_SETTINGS_PAGE_PATH],
+  ])('finds "%s" in %s and opens the page that holds it', async (term, section, path) => {
+    const app = await renderApp({ route: '/settings/tokens', mock: ADMIN });
+    typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, term);
+    expect(
+      links().map(({ label }) => label),
+      term,
+    ).toContain(section);
+    const result = await waitFor(() =>
+      results(section).find((link) => link.getAttribute('href') === path),
+    );
+    click(result);
+    await arrive(app, path);
+    expect(named(`${NAV} a`, section)?.getAttribute('aria-current'), term).toBe('page');
+  });
+
+  it('marks a former name in the search results', async () => {
+    await renderApp({ route: '/settings', mock: ADMIN });
+    typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, 'model routing');
+    const [row] = results('Agents and models');
+    expect(row?.textContent).toBe('Model routingFormer name, now in Agents and models');
+    expect(row?.getAttribute('href')).toBe('/settings/agents');
   });
 });

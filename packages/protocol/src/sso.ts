@@ -332,7 +332,11 @@ export function ssoProviderPath(providerId: string): string {
   return `${SSO_PROVIDERS_PATH}/${IdSchema.parse(providerId)}`;
 }
 
-/** Path of the web app's settings page of the providers. */
+/**
+ * Former path of the web app's single sign-on page. The providers are on
+ * Sign-in (`/settings/sign-in`); the web app redirects this
+ * address there for old links.
+ */
 export const SSO_SETTINGS_PAGE_PATH = '/settings/sso';
 
 /** Path of the login page's providers (`GET`, {@link SsoLoginOptionsSchema}), without a login. */

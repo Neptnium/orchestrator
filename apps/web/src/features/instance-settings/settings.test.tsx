@@ -26,9 +26,9 @@ it('replaces the project sidebar with settings navigation and keeps a settings B
     document.querySelectorAll(`${NAV} a[href="${AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}"]`),
   ).toHaveLength(1);
   expect(named(`${INSTANCE} a`, 'Source control')).not.toBeNull();
-  expect(named(`${INSTANCE} a`, 'Model routing')).not.toBeNull();
-  expect(named(`${ORG} a`, 'Model routing')).toBeNull();
-  expect(named(`${NAV} [aria-label="Personal"] a`, 'Model routing')).toBeNull();
+  expect(named(`${INSTANCE} a`, 'Agents and models')).not.toBeNull();
+  expect(named(`${ORG} a`, 'Agents and models')).toBeNull();
+  expect(named(`${NAV} [aria-label="Personal"] a`, 'Agents and models')).toBeNull();
 
   click(named(`${NAV} a`, 'Tokens')!);
   await waitFor(() => named('main h2', 'Tokens'));
@@ -37,16 +37,16 @@ it('replaces the project sidebar with settings navigation and keeps a settings B
   expect(named('nav button', 'Settings')).not.toBeNull();
 });
 
-it('shows only personal sections and Context to an organization member without admin access', async () => {
+it('shows only personal sections and Knowledge (Context) to an organization member without admin access', async () => {
   await renderApp({
     route: ACCOUNT_SETTINGS_PATH,
     mock: { organizationAccount: organizationAccount('member') },
   });
   expect(
     Array.from(document.querySelectorAll(`${ORG} a`)).map((link) => link.textContent.trim()),
-  ).toEqual(['Context']);
+  ).toEqual(['Knowledge']);
   expect(named(`${NAV} a`, 'Notifications')).not.toBeNull();
-  expect(named(`${NAV} a`, 'Model routing')).toBeNull();
+  expect(named(`${NAV} a`, 'Agents and models')).toBeNull();
   expect(document.querySelector(INSTANCE)).toBeNull();
 
   typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, 'source control');

@@ -31,7 +31,8 @@ it('navigates from instance settings and saves provider and residency settings',
     },
   });
   click(button('Open navigation'));
-  const link = await waitFor(() => named<HTMLAnchorElement>('nav a', 'Model routing'));
+  // Model routing is part of Agents and models.
+  const link = await waitFor(() => named<HTMLAnchorElement>('nav a', 'Agents and models'));
   click(link);
   const provider = await waitFor(() =>
     document.querySelector<HTMLSelectElement>('fieldset select'),
@@ -64,9 +65,10 @@ it('navigates from instance settings and saves provider and residency settings',
 });
 
 it.each([
-  [page, 'Model routing'],
+  // The former addresses open the pages that hold their settings now.
+  [page, 'Agents and models'],
   [AUDIT_LOG_SETTINGS_PAGE_PATH, 'Audit log'],
-  [SSO_SETTINGS_PAGE_PATH, 'Single sign-on'],
+  [SSO_SETTINGS_PAGE_PATH, 'Sign-in'],
   [PERSONAL_TOKENS_SETTINGS_PAGE_PATH, 'Tokens'],
 ])('highlights the current settings section on %s', async (route, label) => {
   await renderApp({ route });
