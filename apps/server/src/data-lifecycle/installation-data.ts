@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { sql } from 'kysely';
 import {
   INSTALLATION_DATA_SETTING_KEYS,
   installationSettingDefinition,
@@ -12,8 +13,7 @@ import type { AppConfig } from '../config/config.js';
 import type { DbOrTx, Tx } from '../db/database.js';
 import { dataArea } from '../settings/areas/data.js';
 import {
-  type InstallationSettingsSnapshot,
-  readInstallationSettings,
+  lockInstallationSettings,
   resetInstallationSetting,
   writeInstallationSetting,
 } from '../settings/installation-settings-store.js';
@@ -58,22 +58,35 @@ async function resolveDataSettings(
   db: DbOrTx,
   config: AppConfig,
 ): Promise<Record<InstallationDataSettingKey, Resolved>> {
-  const snapshot: InstallationSettingsSnapshot = await readInstallationSettings(db);
-  const imported =
-    (await db
-      .selectFrom('installation_settings_imports')
-      .select('area')
-      .where('area', '=', 'data')
-      .executeTakeFirst()) !== undefined;
+  // One statement, so one snapshot: the import writes its rows and its mark
+  // in one transaction, and the read sees both or neither.
+  const { rows } = await sql<{
+    key: string | null;
+    value: unknown;
+    source: InstallationSettingSource | null;
+    imported: boolean;
+  }>`
+    select s.key, s.value, s.source,
+      exists (select 1 from installation_settings_imports where area = 'data') as imported
+    from (values (1)) as one (x)
+    left join installation_settings s
+      on s.key in (${sql.join([...INSTALLATION_DATA_SETTING_KEYS])})
+  `.execute(db);
+  const imported = rows[0]?.imported ?? false;
   const environment = imported ? null : dataArea.fromConfig(config);
   return Object.fromEntries(
     INSTALLATION_DATA_SETTING_KEYS.map((key): [InstallationDataSettingKey, Resolved] => {
-      const row = snapshot.invalid.includes(key) ? undefined : snapshot.stored.get(key);
-      if (environment === null || (row !== undefined && row.source !== 'environment')) {
-        return [key, { value: snapshot.values[key], source: row?.source ?? 'default' }];
-      }
+      const definition = installationSettingDefinition(key);
+      const builtIn = definition.defaultValue as number;
+      const row = rows.find((candidate) => candidate.key === key);
+      const parsed = row === undefined ? undefined : definition.schema.safeParse(row.value);
+      const stored =
+        row?.source != null && parsed?.success === true
+          ? { value: parsed.data as number, source: row.source }
+          : undefined;
+      if (environment === null) return [key, stored ?? { value: builtIn, source: 'default' }];
+      if (stored !== undefined && stored.source !== 'environment') return [key, stored];
       const value = environment[key];
-      const builtIn = installationSettingDefinition(key).defaultValue;
       return [key, { value, source: value === builtIn ? 'default' : 'environment' }];
     }),
   ) as Record<InstallationDataSettingKey, Resolved>;
@@ -162,7 +175,9 @@ export async function readDataSettingsView(
 
 /**
  * Saves data settings from the app: a number replaces the value, null puts
- * the setting back to its default. The caller checks the permission and
+ * the setting back to its built-in default (before the area's first import
+ * commits, stored as the administrator's value so that the environment and
+ * the import no longer apply). The caller checks the permission and
  * records the `settings.update` audit event in the same transaction.
  *
  * @param tx - Transaction of the save and its audit event.
@@ -189,10 +204,25 @@ export async function writeDataSettings(
       throw new BadRequestException(`${key} is out of range`);
     }
   }
+  // Under the import's lock: the mark cannot appear between the check and the writes.
+  await lockInstallationSettings(tx);
+  const imported =
+    (await tx
+      .selectFrom('installation_settings_imports')
+      .select('area')
+      .where('area', '=', 'data')
+      .executeTakeFirst()) !== undefined;
   for (const key of keys) {
     const value = update[key];
-    if (value === null) await resetInstallationSetting(tx, key);
-    else if (value !== undefined) await writeInstallationSetting(tx, key, value, userId);
+    if (value === undefined) continue;
+    if (value !== null) await writeInstallationSetting(tx, key, value, userId);
+    // Before the first import commits, a missing row means "the environment
+    // holds", and the import would take the variable: the reset is stored as
+    // the administrator's own value, which both honour.
+    else if (!imported) {
+      const builtIn = installationSettingDefinition(key).defaultValue as number;
+      await writeInstallationSetting(tx, key, builtIn, userId);
+    } else await resetInstallationSetting(tx, key);
   }
   return keys;
 }

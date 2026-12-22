@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
+import { readDataSettings } from '../src/data-lifecycle/installation-data.js';
 import { createDatabase, DATABASE, type Db } from '../src/db/database.js';
 import { AttachmentRetentionService } from '../src/jobs/attachment-retention.service.js';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
@@ -367,6 +368,7 @@ it('keeps the environment in effect while the first import of the data area has 
   try {
     const config = testConfig(fresh.url, {
       ORCH_MODEL_USAGE_RETENTION_DAYS: '730',
+      ORCH_AUDIT_RETENTION_DAYS: '30',
       ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
     });
     otherBlobs = config.blob.dir;
@@ -423,6 +425,28 @@ it('keeps the environment in effect while the first import of the data area has 
         .where('model', '=', 'import-pending')
         .execute(),
     ).toEqual([{ model: 'import-pending' }]);
+
+    // A reset in the app before the import commits stops audit expiry: the
+    // environment's 30 days no longer apply, now or after a later import.
+    await client.json('PUT', '/api/settings/data', { 'data.auditRetentionDays': null }, [200]);
+    const settings = await client.json<{ settings: Record<string, { value: number }> }>(
+      'GET',
+      '/api/settings/data',
+    );
+    expect(settings.settings['data.auditRetentionDays']?.value).toBe(0);
+    const target = randomUUID();
+    await sql`insert into audit_events (organization_id, occurred_at, actor_kind, action, target_kind, target_id, outcome)
+      values (null, now() - interval '40 days', 'system', 'audit.export', 'audit_log', ${target}, 'success')`.execute(
+      otherDb,
+    );
+    await other.app.get(AuditService).prune();
+    expect(
+      await otherDb
+        .selectFrom('audit_events')
+        .select('id')
+        .where('target_id', '=', target)
+        .execute(),
+    ).toHaveLength(1);
   } finally {
     release();
     await holderTransaction?.catch(() => undefined);
@@ -430,5 +454,20 @@ it('keeps the environment in effect while the first import of the data area has 
     await holder.destroy();
     await fresh.drop();
     if (otherBlobs !== undefined) await rm(otherBlobs, { recursive: true, force: true });
+  }
+});
+
+it('reads the import marker and the data settings in one statement, one snapshot', async () => {
+  // Two statements could see the marker of an import that committed between
+  // them without its rows, and fall back to a built-in default.
+  let queries = 0;
+  const counted = createDatabase(database?.url ?? '', 1, undefined, (event) => {
+    if (event.level === 'query') queries += 1;
+  });
+  try {
+    await readDataSettings(counted, testConfig(database?.url ?? ''));
+    expect(queries).toBe(1);
+  } finally {
+    await counted.destroy();
   }
 });

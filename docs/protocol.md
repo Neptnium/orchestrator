@@ -8109,7 +8109,9 @@ can apply), answers 400. It records one `settings.update` audit event and
 returns the settings as they now stand. The limits apply from the next write.
 Until the first import of the data area commits (a start whose import failed),
 the server keeps the environment's values, except for a value saved in the
-app, and the GET says `environment` for them. `auditMaximumDays`, in both
+app, and the GET says `environment` for them; a reset (`null`) then stores
+the built-in default as the administrator's value, so neither the
+environment nor a later import applies. `auditMaximumDays`, in both
 Data answers, is deprecated and always null; it stays one release for pages
 loaded before the upgrade.
 
