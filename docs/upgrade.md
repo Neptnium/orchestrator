@@ -623,6 +623,48 @@ from stored policies, the policies API refuses it like any unknown field, and
 a stored policy that still has it (written by a replica of the previous
 version during the update) is read without it.
 
+## Limits running at once
+
+The limits of sessions and sandboxes running at once leave the budgets
+(Usage and budgets) and the policy ("Active sandboxes per user / per
+project"): their one place is Settings › Sandboxes › Running at once, under
+the server limit. Budgets keep tokens and costs. A migration
+(`running-at-once`) moves each value, keeping the tightest where several
+collapse into one:
+
+| Before                                                                   | After (Settings › Sandboxes › Running at once) |
+| ------------------------------------------------------------------------ | ---------------------------------------------- |
+| Budget of the organization, concurrent sandboxes                         | Sandboxes in total                             |
+| Budget of a member, concurrent sandboxes; policy, sandboxes per user     | Sandboxes per person                           |
+| Budget of a project, concurrent sandboxes; policy, sandboxes per project | Sandboxes per project                          |
+| Budget of the organization, concurrent sessions                          | Advanced · Sessions in total                   |
+| Budget of a member, concurrent sessions                                  | Advanced · Sessions per person                 |
+
+A limit set for one member or one project becomes the limit of every
+person or project: one member capped at 1 sandbox caps everyone at 1. After
+upgrading, open Settings › Sandboxes › Running at once: a moved value reads
+"Set from the budgets and the policy when the server was upgraded", and a
+refusal names the limit and that page. Empty means no limit.
+
+These limits are now set by the server administrator, and count across the
+installation (there is one organization per installation): an organization
+administrator no longer sets them in the budgets or the policy.
+
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). The concurrency
+limits and their fields are gone from the budgets and the policy, so the
+Usage and budgets and the Sandbox settings pages of one version cannot read
+the other version's answers. A single Compose or Helm server has nothing to
+do: it restarts as a whole (a browser tab left open on the previous version
+shows "Unexpected response" on those two pages until it is reloaded).
+
+Should a server of the previous version still run against the upgraded
+database, it fails on the safe side: it no longer enforces the moved limits
+(it still enforces the server limit, `sandboxes.maxRunning`), and its
+attempt to save one fails, since the migration removes them from the
+budgets and the policy and adds constraints that refuse a value there. Its
+other budget and policy saves keep working.
+
 ## Docker Compose
 
 1. Back up the installation. Use the target release's Compose files in the

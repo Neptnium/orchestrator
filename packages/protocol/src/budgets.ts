@@ -28,9 +28,17 @@ export const BudgetLimitsSchema = z.strictObject({
   /** Estimated USD per UTC day; absent from settings saved before daily limits existed. */
   dailyUsd: z.number().positive().max(1e9).nullable().default(null),
   softPercent: z.int().min(1).max(99),
-  concurrentSessions: z.int().min(0).max(1_000_000).nullable(),
-  concurrentSandboxes: z.int().min(0).max(1_000_000).nullable(),
 });
+
+/**
+ * A concurrency quota a client of the previous version still sends: the
+ * limits of sessions and sandboxes running at once moved to Settings ›
+ * Sandboxes › Running at once (migration `running-at-once`). Accepted empty
+ * for one release, refused with a value.
+ */
+const RetiredConcurrencySchema = z
+  .null({ error: 'Concurrency limits moved to Settings › Sandboxes › Running at once' })
+  .optional();
 
 /** Settings for a scope. */
 export type BudgetLimits = z.infer<typeof BudgetLimitsSchema>;
@@ -81,6 +89,8 @@ export type BudgetRates = z.infer<typeof BudgetRatesSchema>;
 export const UpdateBudgetSchema = BudgetLimitsSchema.extend({
   rates: BudgetRatesSchema.nullable().optional(),
   timeZone: UsageTimeZoneSchema.optional(),
+  concurrentSessions: RetiredConcurrencySchema,
+  concurrentSandboxes: RetiredConcurrencySchema,
 });
 
 /** Replacement for one scope's settings. */

@@ -17,8 +17,23 @@ function settings(env: Record<string, string> = {}): InstallationSettings {
   return environmentSettings(loadConfig({ ...BASE, ...env }));
 }
 
+/** The settings that never had an environment variable (moved from the budgets and the policy). */
+type WithoutVariable = {
+  [
+    Key in InstallationSettingKey
+  ]: (typeof INSTALLATION_SETTINGS)[Key]['legacyVariable'] extends null ? Key : never;
+}[InstallationSettingKey];
+
+/** The settings an environment variable used to set. */
+const VARIABLE_KEYS = INSTALLATION_SETTING_KEYS.filter(
+  (key): key is Exclude<InstallationSettingKey, WithoutVariable> =>
+    installationSettingDefinition(key).legacyVariable !== null,
+);
+
 /** One value per variable that is not its default, and the setting value it must give. */
-const SAMPLES: { [Key in InstallationSettingKey]: [string, InstallationSettings[Key]] } = {
+const SAMPLES: {
+  [Key in Exclude<InstallationSettingKey, WithoutVariable>]: [string, InstallationSettings[Key]];
+} = {
   'signIn.sessionHours': ['12', 12],
   'sandboxes.defaultCpus': ['4', 4],
   'sandboxes.defaultMemoryBytes': ['4096', 4096 * 1024 ** 2],
@@ -62,10 +77,10 @@ describe('settings the environment gives', () => {
     expect(settings()).toEqual(defaultInstallationSettings());
   });
 
-  it.each(INSTALLATION_SETTING_KEYS)('reads %s from its variable and nothing else', (key) => {
+  it.each(VARIABLE_KEYS)('reads %s from its variable and nothing else', (key) => {
     const { legacyVariable, schema } = installationSettingDefinition(key);
     const [text, expected] = SAMPLES[key];
-    const result = settings({ [legacyVariable]: text });
+    const result = settings({ [legacyVariable ?? '']: text });
     expect(result).toEqual({ ...defaultInstallationSettings(), [key]: expected });
     expect(schema.safeParse(result[key]).success).toBe(true);
   });

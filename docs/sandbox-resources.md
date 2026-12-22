@@ -85,7 +85,12 @@ administrators see them read-only):
   be saved below the starting size;
 - the starting size, used when the organization's policy sets no default;
 - the processes one sandbox may run (Docker only);
-- how many sandboxes run at once, when an idle sandbox is suspended, the
+- how many sandboxes run at once on the server, and under it ("Running at
+  once") how many in total, per person and per project, and, under
+  Advanced, how many sessions are open in total and per person. These
+  limits moved there from the budgets and the policy ([upgrading](upgrade.md),
+  "Limits running at once"); empty means no limit;
+- when an idle sandbox is suspended, the
   isolation of new sandboxes, and the registries and Dockerfile builds
   projects may use for their image.
 

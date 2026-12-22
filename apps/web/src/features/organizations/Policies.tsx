@@ -28,11 +28,6 @@ function readList(data: FormData, key: string): string[] {
     .filter(Boolean);
 }
 
-const sandboxQuotaFields = [
-  { name: 'perUser', label: 'Active sandboxes per user' },
-  { name: 'perProject', label: 'Active sandboxes per project' },
-] as const;
-
 function RestrictList({
   name,
   label,
@@ -74,7 +69,6 @@ const OWN_FIELDS = [
   'allowedModels',
   'maxApprovalMode',
   'requireHardenedSandbox',
-  'sandboxConcurrency',
   'allowedImageRegistries',
   'allowDockerfileBuilds',
   'allowAnonymousArtifactLinks',
@@ -143,12 +137,6 @@ function PolicyForm({
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
-        const sandboxConcurrency = Object.fromEntries(
-          sandboxQuotaFields.flatMap(({ name }) => {
-            const value = data.get(name);
-            return typeof value === 'string' && value !== '' ? [[name, Number(value)]] : [];
-          }),
-        );
         const own: OwnPolicyFields = {
           allowedAgents: data.has('restrictAgents') ? data.getAll('agent') : undefined,
           allowedModels: data.has('restrictModels')
@@ -157,8 +145,6 @@ function PolicyForm({
           maxApprovalMode: data.get('maxApprovalMode') || undefined,
           requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
           caps: readCaps(data),
-          sandboxConcurrency:
-            Object.keys(sandboxConcurrency).length === 0 ? undefined : sandboxConcurrency,
           allowedImageRegistries: data.has('restrictRegistries')
             ? readList(data, 'registries')
             : undefined,
@@ -266,20 +252,6 @@ function PolicyForm({
           />
           Require hardened sandboxes
         </label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {sandboxQuotaFields.map(({ name, label }) => (
-            <TextField
-              key={name}
-              name={name}
-              label={label}
-              type="number"
-              min={0}
-              max={1_000_000}
-              defaultValue={settings.sandboxConcurrency?.[name] ?? ''}
-              placeholder="Inherited"
-            />
-          ))}
-        </div>
         <RestrictList
           name="restrictRegistries"
           label="Limit custom image registries"

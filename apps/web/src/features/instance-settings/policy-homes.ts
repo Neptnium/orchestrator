@@ -36,8 +36,9 @@ const sandboxes = { path: SANDBOX_SETTINGS_PAGE_PATH, page: 'Sandboxes' };
  * Typed on every key of {@link OrganizationPolicy}: a new policy field does
  * not compile until it has a page, and a test opens each page and finds the
  * control. The fields still on Policies have no subject page yet: the
- * Sandboxes page edits the server's isolation, registries, Dockerfile builds
- * and running-at-once values, and the policy's own ones still apply on top.
+ * Sandboxes page edits the server's isolation, registries and Dockerfile
+ * builds, and the policy's own ones still apply on top. Running at once has
+ * one home, the Sandboxes page.
  */
 export const POLICY_FIELD_HOMES: Record<
   keyof OrganizationPolicy,
@@ -68,10 +69,13 @@ export const POLICY_FIELD_HOMES: Record<
     },
     { ...policies, name: 'Disk and process caps', control: 'Disk (GiB)' },
   ],
+  // Moved to Running at once (migration running-at-once): the policy no
+  // longer holds it.
   sandboxConcurrency: {
-    ...policies,
+    ...sandboxes,
     name: 'Sandboxes running at once',
-    control: 'Active sandboxes per user',
+    control: 'Sandboxes per person',
+    scope: 'form[aria-label="Running at once"]',
   },
   requireHardenedSandbox: {
     ...policies,

@@ -79,7 +79,7 @@ async function joined(role: 'admin' | 'member'): Promise<ApiClient> {
 
 const others: OrganizationPolicy = {
   requireRestrictedEgress: true,
-  sandboxConcurrency: { perUser: 3 },
+  allowDockerfileBuilds: false,
   approvalsToMerge: 1,
 };
 
@@ -133,7 +133,7 @@ describe('saving what may run', () => {
 
   it('keeps every change when two saves run at the same time', async () => {
     for (let round = 0; round < 5; round++) {
-      const perUser = round + 2;
+      const registries = [`r${String(round)}.example.test`];
       const allowedAgents = round % 2 === 0 ? (['fake'] as const) : (['codex'] as const);
       await Promise.all([
         test.api.json<PolicySettings>('PUT', agentsPath, { allowedAgents }),
@@ -141,10 +141,10 @@ describe('saving what may run', () => {
           .get(OrganizationPoliciesService)
           .replace(owner, organizationId, (policy) => ({
             ...policy,
-            sandboxConcurrency: { perUser },
+            allowedImageRegistries: registries,
           })),
       ]);
-      expect(await stored()).toEqual({ allowedAgents, sandboxConcurrency: { perUser } });
+      expect(await stored()).toEqual({ allowedAgents, allowedImageRegistries: registries });
     }
   });
 
@@ -182,7 +182,7 @@ describe('saving the public links rule', () => {
 
   it('keeps every change when two saves run at the same time', async () => {
     for (let round = 0; round < 5; round++) {
-      const perUser = round + 2;
+      const registries = [`r${String(round)}.example.test`];
       const block = round % 2 === 0;
       await Promise.all([
         test.api.json<PolicySettings>(
@@ -194,11 +194,11 @@ describe('saving the public links rule', () => {
           .get(OrganizationPoliciesService)
           .replace(owner, organizationId, (policy) => ({
             ...policy,
-            sandboxConcurrency: { perUser },
+            allowedImageRegistries: registries,
           })),
       ]);
       expect(await stored()).toEqual({
-        sandboxConcurrency: { perUser },
+        allowedImageRegistries: registries,
         ...(block ? { allowAnonymousArtifactLinks: false } : {}),
       });
     }

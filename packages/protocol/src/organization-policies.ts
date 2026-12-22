@@ -178,6 +178,10 @@ export const OrganizationPolicySchema = z.strictObject({
     )
     .optional(),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
+  /**
+   * Moved to Settings › Sandboxes › Running at once: a request may still
+   * send it empty (the former Policies form), a limit in it is refused.
+   */
   sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
   allowDockerfileBuilds: z.boolean().optional(),
@@ -192,13 +196,16 @@ export type OrganizationPolicy = z.infer<typeof OrganizationPolicySchema>;
 
 /**
  * Fields an earlier version kept in a policy, dropped when a stored one is
- * read: `allowedAgentExecutionModes` (the removed agent host mode) and
- * `teamApprovalsToMerge` (the removed approvals to merge per team), which a
- * server of the previous version can still write during a rolling upgrade.
+ * read: `allowedAgentExecutionModes` (the removed agent host mode),
+ * `teamApprovalsToMerge` (the removed approvals to merge per team) and
+ * `sandboxConcurrency` (moved to Settings › Sandboxes › Running at once,
+ * migration `running-at-once`), which a server of the previous version can
+ * still write during a rolling upgrade.
  */
 export const RETIRED_POLICY_FIELDS = [
   'allowedAgentExecutionModes',
   'teamApprovalsToMerge',
+  'sandboxConcurrency',
 ] as const;
 
 /**
