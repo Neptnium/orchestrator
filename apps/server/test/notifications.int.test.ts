@@ -762,6 +762,25 @@ describe('Web Push', () => {
       },
     );
 
+    it('reseals a key a server of the previous version stored after this one started', async () => {
+      // Rolling upgrade: the table was empty at start-up, then an old replica
+      // answered the first public-key request with its own key.
+      const retired = randomBytes(32);
+      const environmentKey = randomBytes(32).toString('base64');
+      await start(environmentKey, { ORCH_PUSH_ENCRYPTION_KEY: retired.toString('base64url') });
+      const publicKey = await storeLegacy(retired);
+      expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual({
+        publicKey,
+      });
+      const row = await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow();
+      expect(row.sealed_with).toBe('environment_key');
+      expect(
+        openVapid(row.public_key, row.private_key_ciphertext, derivedPushKey(environmentKey))
+          .publicKey,
+      ).toBe(publicKey);
+      expect(await db.selectFrom('push_subscriptions').select('id').execute()).toHaveLength(1);
+    });
+
     it('keeps Web Push off, and the stored key, without ORCH_ENVIRONMENT_KEY', async () => {
       const retired = randomBytes(32);
       await start();

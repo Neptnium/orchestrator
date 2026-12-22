@@ -52,15 +52,28 @@ export function decodeRetiredPushKey(text: string | null): Buffer | null {
 
 /**
  * The start-up warning of a server that still sets the retired variable.
+ *
+ * @remarks
+ * The variable may go only once no stored VAPID key is sealed with it: if it
+ * goes earlier, the next start with `ORCH_ENVIRONMENT_KEY` cannot reseal the
+ * key, replaces it, and every browser has to subscribe again.
  * @param config - Web Push settings.
+ * @param resealed - Whether no stored VAPID key is sealed with the retired
+ *   key any more (false while Web Push is off: nothing was resealed).
  * @returns The warning, or null when the variable is unset. It never holds a key.
  */
-export function retiredPushKeyWarning(config: PushConfig): string | null {
+export function retiredPushKeyWarning(config: PushConfig, resealed: boolean): string | null {
   if (config.retiredKey === null) return null;
+  if (!resealed) {
+    return (
+      `${RETIRED_PUSH_KEY_VARIABLE} is retired, but keep it for now: Web Push is off until ` +
+      'ORCH_ENVIRONMENT_KEY is set, and the first start with that key needs the old key once to ' +
+      'reseal the stored VAPID key. Removing it before then replaces the key, and every browser ' +
+      'has to subscribe to push notifications again.'
+    );
+  }
   return (
-    `${RETIRED_PUSH_KEY_VARIABLE} is no longer used: Web Push seals its key with a key derived ` +
-    'from ORCH_ENVIRONMENT_KEY. A VAPID key it sealed is resealed at start-up; remove the ' +
-    'variable from the secrets file once the server has started.' +
-    (config.sealingKey === null ? ' Web Push stays off until ORCH_ENVIRONMENT_KEY is set.' : '')
+    `${RETIRED_PUSH_KEY_VARIABLE} is no longer used: the stored VAPID key is sealed with a key ` +
+    'derived from ORCH_ENVIRONMENT_KEY. Remove the variable from the secrets file.'
   );
 }

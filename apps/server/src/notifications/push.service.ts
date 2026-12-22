@@ -63,10 +63,15 @@ export class PushService {
    * is set.
    */
   async start(): Promise<void> {
-    const warning = retiredPushKeyWarning(this.keys);
-    if (warning !== null) this.logger.warn(warning);
-    if (this.encryptionKey === null) return;
+    if (this.encryptionKey === null) {
+      const pending = retiredPushKeyWarning(this.keys, false);
+      if (pending !== null) this.logger.warn(pending);
+      return;
+    }
     await this.reseal(this.encryptionKey);
+    // No row sealed with the retired key is left: the variable can go.
+    const warning = retiredPushKeyWarning(this.keys, true);
+    if (warning !== null) this.logger.warn(warning);
     await this.jobs.work('notifications.push', async (data, job) => {
       const signal = await this.jobs.attemptSignal(this.db, job);
       await this.deliver(data, signal);
@@ -165,6 +170,12 @@ export class PushService {
     if (key === null) throw new ServiceUnavailableException('Web Push is disabled');
     const current = this.db.selectFrom('push_vapid_keys').selectAll().where('id', '=', 1);
     let row = await current.executeTakeFirst();
+    if (row?.sealed_with === 'push_encryption_key') {
+      // Stored by a server of the previous version after this one started
+      // (a rolling upgrade): reseal it now, as at start-up.
+      await this.reseal(key);
+      row = await current.executeTakeFirst();
+    }
     if (row === undefined) {
       const identity = generateVapid();
       const inserted = await this.db

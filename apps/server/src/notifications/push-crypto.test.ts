@@ -120,14 +120,17 @@ describe('Web Push cryptography', () => {
     expect(decodeRetiredPushKey('short')).toBeNull();
     expect(decodeRetiredPushKey(null)).toBeNull();
     expect(loadPushConfig(keys, '').retiredKey).toBeNull();
-    const warning = retiredPushKeyWarning(config);
-    expect(warning).toContain('ORCH_PUSH_ENCRYPTION_KEY is no longer used');
-    expect(warning).not.toContain(retired);
-    expect(warning).not.toContain('stays off');
-    expect(retiredPushKeyWarning(loadPushConfig(NO_ENVIRONMENT_KEYS, retired))).toContain(
-      'Web Push stays off until ORCH_ENVIRONMENT_KEY is set',
-    );
-    expect(retiredPushKeyWarning(loadPushConfig(keys, undefined))).toBeNull();
+    // Only once nothing is sealed with it any more may it go.
+    const done = retiredPushKeyWarning(config, true);
+    expect(done).toContain('ORCH_PUSH_ENCRYPTION_KEY is no longer used');
+    expect(done).toContain('Remove the variable');
+    expect(done).not.toContain(retired);
+    const pending = retiredPushKeyWarning(loadPushConfig(NO_ENVIRONMENT_KEYS, retired), false);
+    expect(pending).toContain('keep it for now');
+    expect(pending).not.toContain('Remove the variable');
+    expect(pending).not.toContain(retired);
+    expect(retiredPushKeyWarning(loadPushConfig(keys, undefined), true)).toBeNull();
+    expect(retiredPushKeyWarning(loadPushConfig(keys, undefined), false)).toBeNull();
   });
 });
 
