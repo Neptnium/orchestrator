@@ -13,6 +13,8 @@
  *
  * @packageDocumentation
  */
+// First: it sets how every schema below is run (see the module).
+export * from './schema-runtime.js';
 export * from './activity.js';
 export * from './agent-accounts.js';
 export * from './agent-errors.js';
@@ -83,6 +85,7 @@ export * from './timeline.js';
 export * from './usage.js';
 export * from './workspace.js';
 export * from './worker-reports.js';
+export * from './content-security-policy.js';
 export * from './rendered-markdown.js';
 export * from './issue-trackers.js';
 export * from './organization-policies.js';

@@ -45,5 +45,8 @@ export default defineConfig(({ command }) => ({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // Never a `data:` address for a small font or image: the application's
+    // Content-Security-Policy refuses them (`default-src 'self'`).
+    assetsInlineLimit: 0,
   },
 }));

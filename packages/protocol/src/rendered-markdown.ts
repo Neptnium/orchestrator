@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PROVIDER_IMAGE_SOURCES } from './content-security-policy.js';
 
 /** Most image addresses, and most references, kept for one Markdown body. */
 export const MAX_RENDERED_MARKDOWN_ENTRIES = 200;
@@ -7,27 +8,29 @@ export const MAX_RENDERED_MARKDOWN_ENTRIES = 200;
 export const MAX_RENDERED_IMAGE_URL_LENGTH = 4096;
 
 /**
- * Tells whether an address is served by GitHub's image proxy or one of its
- * upload stores: the only remote places an image of a provider document is
- * loaded from.
+ * Tells whether an address is one of {@link PROVIDER_IMAGE_SOURCES}: the
+ * only remote places an image of a provider document is loaded from, and
+ * the same list the application's Content-Security-Policy allows.
  *
  * @remarks
- * GitHub rewrites every third-party image of a body to its proxy
- * (`camo.githubusercontent.com`, the address is signed by GitHub) and serves
- * uploads from `*.githubusercontent.com` and `github.com/user-attachments/`.
+ * GitHub rewrites every third-party image of a body to its proxy (the
+ * address is signed by GitHub) and serves uploads from its own stores.
  * Nobody but GitHub sees what these hosts are asked, so an address written
  * by an agent cannot carry a secret to a third party through them, and the
  * reader's address never reaches the host of a third-party image.
  *
  * @param address - An absolute address.
- * @returns True for an HTTPS address on one of those hosts, without credentials.
+ * @returns True for an HTTPS address under one of the sources, without
+ *   credentials or port.
  */
 export function isProviderImageUrl(address: string): boolean {
   const url = URL.parse(address);
   if (url?.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.port !== '')
     return false;
-  if (url.hostname === 'github.com') return url.pathname.startsWith('/user-attachments/');
-  return url.hostname.endsWith('.githubusercontent.com');
+  return PROVIDER_IMAGE_SOURCES.some((source) => {
+    const allowed = new URL(source);
+    return url.hostname === allowed.hostname && url.pathname.startsWith(allowed.pathname);
+  });
 }
 
 /**

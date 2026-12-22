@@ -2,9 +2,7 @@ import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/co
 import {
   MAX_ISSUE_DOCUMENT_COMMENTS,
   MAX_ISSUE_DOCUMENT_TEXT,
-  MAX_RENDERED_MARKDOWN_ENTRIES,
   type IssueTrackerKind,
-  type RenderedMarkdown,
   type SessionDetail,
   type SessionIssueDocument,
   SessionIssueDocumentSchema,
@@ -12,6 +10,7 @@ import {
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { GitHostError } from '../git-host/git-host-provider.js';
+import { renderedField } from '../github/github-rendered-markdown.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { DocumentReadCache, rateLimitProblem } from '../pull-requests/document-read-cache.js';
 import {
@@ -36,28 +35,6 @@ function documentText(text: string): string {
   return clean.length > MAX_ISSUE_DOCUMENT_TEXT
     ? `${clean.slice(0, MAX_ISSUE_DOCUMENT_TEXT - 1)}…`
     : clean;
-}
-
-/**
- * Keeps what the tracker's rendering resolved, without any entry a known
- * secret appears in (a redacted address would no longer be the tracker's).
- *
- * @param rendered - Images and references of a body, when the tracker said.
- * @returns The field to spread into the document, empty without a rendering.
- */
-function renderedField(rendered: RenderedMarkdown | undefined): { rendered?: RenderedMarkdown } {
-  if (rendered === undefined) return {};
-  const clean = (text: string): boolean => secrets.redact(text) === text;
-  return {
-    rendered: {
-      images: rendered.images
-        .filter(({ source, url }) => clean(source) && clean(url))
-        .slice(0, MAX_RENDERED_MARKDOWN_ENTRIES),
-      links: rendered.links
-        .filter(({ text, url }) => clean(text) && clean(url))
-        .slice(0, MAX_RENDERED_MARKDOWN_ENTRIES),
-    },
-  };
 }
 
 /**

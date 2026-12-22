@@ -262,6 +262,65 @@ it('serves the linked issue and the pull request document to readers of the sess
   expect((await outsider.api.request('GET', otherIssue)).status).toBe(404);
 });
 
+it("carries what GitHub's own rendering resolved, asked with the full media type and never from the cache", async () => {
+  const web = GITHUB;
+  const proxied =
+    'https://camo.githubusercontent.com/8f4a/68747470733a2f2f706c616365686f6c642e636f2f31783170';
+  issue.bodyHtml = [
+    `<p>Match the <strong>widget</strong> name, as in <a class="issue-link js-issue-link" href="${REPO}/pull/7">#7</a>.</p>`,
+    `<p><a href="${proxied}"><img src="${proxied}" alt="shot" data-canonical-src="https://placehold.co/1x1"></a></p>`,
+    '<p><img src="https://evil.example/pixel.png" data-canonical-src="https://placehold.co/2x2"></p>',
+  ].join('\n');
+  const [comment] = issue.comments;
+  if (comment === undefined) throw new Error('Expected a comment');
+  comment.bodyHtml = `<p>Seen by <a class="user-mention notranslate" href="${web}/octocat">@octocat</a> too.</p>`;
+  try {
+    const session = await issueSessionWithPullRequest();
+    // Whichever pull request the session got: every one of the repository.
+    for (const pull of widgets.pulls) {
+      pull.bodyHtml = `<p>Closes <a class="issue-link js-issue-link" href="${REPO}/issues/42">#42</a>.</p>`;
+    }
+    const before = github.requests.length;
+
+    const read = await owner.json<SessionIssueDocument>('GET', `/api/sessions/${session.id}/issue`);
+    expect(read.rendered).toEqual({
+      // The image GitHub proxies; the one a rendering would serve from another host is dropped.
+      images: [{ source: 'https://placehold.co/1x1', url: proxied }],
+      links: [{ text: '#7', url: `${REPO}/pull/7` }],
+    });
+    expect(read.comments[0]?.rendered).toEqual({
+      images: [],
+      links: [{ text: '@octocat', url: `${web}/octocat` }],
+    });
+    const document = await owner.json<PullRequestDocument>(
+      'GET',
+      `/api/sessions/${session.id}/pull-request/document`,
+    );
+    expect(document.rendered).toEqual({
+      images: [],
+      links: [{ text: '#42', url: `${REPO}/issues/42` }],
+    });
+
+    const reads = github.requests
+      .slice(before)
+      .filter(
+        (request) =>
+          request.method === 'GET' &&
+          /\/(?:issues\/42(?:\/comments)?|pulls\/\d+)$/.test(request.path),
+      );
+    expect(reads.length).toBeGreaterThanOrEqual(3);
+    for (const request of reads) {
+      expect(request.headers.accept, request.path).toBe('application/vnd.github.full+json');
+      // A signed image address lasts five minutes: never an answer confirmed from the cache.
+      expect(request.headers['if-none-match'], request.path).toBeUndefined();
+    }
+  } finally {
+    delete issue.bodyHtml;
+    delete comment.bodyHtml;
+    for (const pull of widgets.pulls) delete pull.bodyHtml;
+  }
+});
+
 it('answers 404 for a session without an issue or a pull request, and when the issue is gone', async () => {
   const plain = await owner.json<SessionDetail>('POST', '/api/sessions', { name: 'plain' });
   expect((await owner.request('GET', `/api/sessions/${plain.id}/issue`)).status).toBe(404);

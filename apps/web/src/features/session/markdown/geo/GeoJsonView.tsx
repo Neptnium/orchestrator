@@ -1,3 +1,4 @@
+import { MAP_TILE_ORIGIN } from '@app/protocol';
 import * as L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useLayoutEffect, useRef } from 'react';
@@ -6,16 +7,64 @@ import type { RichViewProps } from '../RichBlock';
 import { parseGeoJson, type GeoFeature } from './geojson';
 
 /**
- * The one place map tiles come from: OpenStreetMap's standard tile layer.
- * A constant: nothing in a document can name another host. The map asks it
- * for the tiles around the geometry, so OpenStreetMap learns which area a
- * reader looks at (and the application's origin, as with any web map).
+ * Address of one map tile: OpenStreetMap's standard tile layer, the one
+ * place tiles come from (`MAP_TILE_ORIGIN`, which the application's policy
+ * allows). Nothing of a document reaches it but the three numbers of a tile
+ * the map computes from the geometry's place: OpenStreetMap learns which
+ * area a reader looks at (and the application's origin, as with any web map).
+ *
+ * @param zoom - Zoom level.
+ * @param column - Tile column, wrapped around the world.
+ * @param row - Tile row.
+ * @returns The address, or null outside the world.
  */
-export const MAP_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+export function mapTileUrl(zoom: number, column: number, row: number): string | null {
+  const side = 2 ** zoom;
+  if (
+    !Number.isInteger(zoom) ||
+    zoom < 0 ||
+    zoom > 19 ||
+    !Number.isInteger(row) ||
+    row < 0 ||
+    row >= side
+  )
+    return null;
+  if (!Number.isInteger(column)) return null;
+  const wrapped = ((column % side) + side) % side;
+  return `${MAP_TILE_ORIGIN}/${String(zoom)}/${String(wrapped)}/${String(row)}.png`;
+}
 
 /** Credit OpenStreetMap's licence asks for, shown on the map. */
 const MAP_ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors';
+
+/**
+ * The tile layer: an image per tile, and nothing else. (The library's own
+ * tile layer swaps a tile it drops for an inline `data:` image, which the
+ * application's policy refuses.)
+ */
+const TileImages = L.GridLayer.extend({
+  createTile(coords: L.Coords, done: L.DoneCallback): HTMLElement {
+    const tile = document.createElement('img');
+    tile.alt = '';
+    tile.setAttribute('role', 'presentation');
+    const url = mapTileUrl(coords.z, coords.x, coords.y);
+    if (url === null) {
+      done(undefined, tile);
+      return tile;
+    }
+    tile.onload = () => {
+      done(undefined, tile);
+    };
+    tile.onerror = () => {
+      // No tile (no network, or a policy without the tile host): the surface shows.
+      tile.style.visibility = 'hidden';
+      done(new Error('tile not loaded'), tile);
+    };
+    tile.src = url;
+    return tile;
+  },
+}) as new (options: L.GridLayerOptions) => L.GridLayer;
 
 // A feature's properties as a tooltip built from text nodes: no markup of the document's.
 function tooltipOf(feature: GeoFeature): HTMLElement | null {
@@ -37,7 +86,7 @@ function tooltipOf(feature: GeoFeature): HTMLElement | null {
  *
  * @remarks
  * The geometry is drawn as vectors by the application itself; only the
- * background tiles come from {@link MAP_TILE_URL}. When they cannot be
+ * background tiles come from the one tile host ({@link mapTileUrl}). When they cannot be
  * loaded (an installation without Internet access, or a
  * Content-Security-Policy that does not list the tile host), the geometry
  * shows on the plain surface colour. The wheel zooms only once the map has
@@ -65,11 +114,12 @@ export default function GeoJsonView({ source, onState }: RichViewProps) {
       map = L.map(element, {
         scrollWheelZoom: false,
         zoomAnimation: !still,
-        fadeAnimation: !still,
+        // Tiles appear as they load: no fade to wait for.
+        fadeAnimation: false,
         markerZoomAnimation: !still,
       });
       map.attributionControl.setPrefix(false);
-      L.tileLayer(MAP_TILE_URL, { attribution: MAP_ATTRIBUTION, maxZoom: 19 }).addTo(map);
+      new TileImages({ attribution: MAP_ATTRIBUTION, maxZoom: 19 }).addTo(map);
       const layer = L.geoJSON(data, {
         style: { color: stroke, weight: 2, fillOpacity: 0.2 },
         pointToLayer: (_feature, position) =>

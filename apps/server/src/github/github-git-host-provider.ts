@@ -38,6 +38,7 @@ import {
   type GitHubHttpOptions,
   type GitHubLogger,
 } from './github-http.js';
+import { GITHUB_FULL_MEDIA_TYPE } from './github-rendered-markdown.js';
 import { GitHubInstallationTokens, type GitHubPermissions } from './github-installation-tokens.js';
 import {
   CheckRunsPageSchema,
@@ -403,6 +404,7 @@ export class GitHubGitHostProvider implements GitHostProvider {
   ): Promise<PullRequestDetails> {
     const path = `/pulls/${checkedNumber(number)}`;
     const body = await this.read(repository, READ_PULL_REQUESTS, path, {}, options);
+    // `body_html` is in the answer only when the read asked for the rendering.
     return toPullRequestDetails(parseGitHub(PullRequestDetailsSchema, body, 'pull request'));
   }
 
@@ -960,6 +962,11 @@ export class GitHubGitHostProvider implements GitHostProvider {
         query,
         auth,
         signal: options?.signal,
+        // The body with GitHub's own rendering, never an answer confirmed
+        // from the cache: a signed image address lasts five minutes.
+        ...(options?.rendered === true
+          ? { accept: GITHUB_FULL_MEDIA_TYPE, conditional: false }
+          : {}),
       }),
     );
     options?.onValidator?.(response.etag);

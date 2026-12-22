@@ -4,6 +4,7 @@ import {
   MAX_RENDERED_MARKDOWN_ENTRIES,
   type RenderedMarkdown,
 } from '@app/protocol';
+import { secrets } from '../common/secrets.js';
 
 /**
  * Media type that makes GitHub answer an issue, a comment or a pull request
@@ -153,5 +154,30 @@ export function renderedMarkdownOf(
   return {
     images: Array.from(images, ([source, url]) => ({ source, url })),
     links: Array.from(links.values()),
+  };
+}
+
+/**
+ * Keeps what a host's rendering resolved, without any entry a known secret
+ * appears in (a redacted address would no longer be the host's), for the
+ * document that carries it to the application.
+ *
+ * @param rendered - Images and references of a body, when the host said.
+ * @returns The field to spread into the document; empty without a rendering.
+ */
+export function renderedField(rendered: RenderedMarkdown | undefined): {
+  rendered?: RenderedMarkdown;
+} {
+  if (rendered === undefined) return {};
+  const clean = (text: string): boolean => secrets.redact(text) === text;
+  return {
+    rendered: {
+      images: rendered.images
+        .filter(({ source, url }) => clean(source) && clean(url))
+        .slice(0, MAX_RENDERED_MARKDOWN_ENTRIES),
+      links: rendered.links
+        .filter(({ text, url }) => clean(text) && clean(url))
+        .slice(0, MAX_RENDERED_MARKDOWN_ENTRIES),
+    },
   };
 }

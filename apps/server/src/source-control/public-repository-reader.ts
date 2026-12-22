@@ -11,6 +11,7 @@ import {
 } from '../git-host/git-host-provider.js';
 import { githubIssues } from '../github/github-issues.js';
 import { GITHUB_ANONYMOUS_AUTH, GitHubHttp } from '../github/github-http.js';
+import { GITHUB_FULL_MEDIA_TYPE } from '../github/github-rendered-markdown.js';
 import {
   parseGitHub,
   PullRequestDetailsSchema as GitHubPullRequestSchema,
@@ -164,6 +165,9 @@ export class PublicRepositoryReader {
         const pull = await http.request({
           method: 'GET',
           path: base,
+          // With GitHub's own rendering of the description, for the view.
+          accept: GITHUB_FULL_MEDIA_TYPE,
+          conditional: false,
           auth: GITHUB_ANONYMOUS_AUTH,
           signal,
         });

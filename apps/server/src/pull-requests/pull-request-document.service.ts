@@ -10,6 +10,7 @@ import {
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { renderedField } from '../github/github-rendered-markdown.js';
 import {
   GitHostError,
   type PullRequestDetails,
@@ -103,7 +104,11 @@ export class PullRequestDocumentService {
             const repository = { owner: canonical.owner, name: canonical.name, id: canonical.id };
             const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
             const [pull, files] = await Promise.all([
-              provider.changeRequests.getPullRequest(repository, number, { signal }),
+              // With the host's own rendering: the view draws the description.
+              provider.changeRequests.getPullRequest(repository, number, {
+                signal,
+                rendered: true,
+              }),
               provider.listPullRequestFiles?.(repository, number, { signal }) ?? null,
             ]);
             return this.document(
@@ -234,6 +239,7 @@ export class PullRequestDocumentService {
         body.length > MAX_PULL_REQUEST_DOCUMENT_BODY
           ? `${body.slice(0, MAX_PULL_REQUEST_DOCUMENT_BODY - 1)}…`
           : body,
+      ...renderedField(pull.rendered),
       files: files?.slice(0, MAX_PULL_REQUEST_DOCUMENT_FILES) ?? null,
       filesTruncated: moreFiles || (files?.length ?? 0) > MAX_PULL_REQUEST_DOCUMENT_FILES,
       readAt: readAt.toISOString(),

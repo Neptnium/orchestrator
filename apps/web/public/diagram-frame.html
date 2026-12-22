@@ -1,0 +1,32 @@
+<!doctype html>
+<!--
+  The diagram frame: the one page of the application that is framed, by the
+  application only. The server gives it its own Content-Security-Policy
+  (packages/protocol/src/content-security-policy.ts): an opaque origin and no
+  network at all. Mermaid runs here, on text a message or a document wrote.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Diagram</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: transparent;
+      }
+      #diagram svg {
+        display: block;
+        width: 100%;
+        max-width: 100% !important;
+        height: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="diagram"></div>
+    <script src="/diagram-frame.js"></script>
+  </body>
+</html>

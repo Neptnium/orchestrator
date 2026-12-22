@@ -24,6 +24,7 @@ import { CONTENT_ID_PREFIX } from './sanitize';
 
 const FormulaView = lazy(() => import('./math/katex'));
 const GeoJsonView = lazy(() => import('./geo/GeoJsonView'));
+const MermaidView = lazy(() => import('./mermaid/MermaidView'));
 const StlView = lazy(() => import('./stl/StlView'));
 
 /**
@@ -37,6 +38,8 @@ export type MarkdownLayout = 'chat' | 'document' | 'compact';
 export const MAX_FORMULAS = 500;
 /** Most diagrams, maps and 3D models one text draws. */
 export const MAX_RICH_BLOCKS = 24;
+/** Longest Mermaid diagram drawn, in characters (the diagram frame checks it too). */
+export const MAX_DIAGRAM_SOURCE = 20_000;
 /** Longest GeoJSON and STL source drawn, in characters. */
 export const MAX_GEOMETRY_SOURCE = 400_000;
 
@@ -387,6 +390,18 @@ function renderCode(text: string, info: string, context: RenderContext): ReactNo
         info="latex"
         maxLength={MAX_FORMULA_LENGTH}
         View={FormulaView}
+      />
+    );
+  }
+  // In every profile: the diagram is drawn in a frame without origin or network.
+  if (kind === 'mermaid' && rich()) {
+    return (
+      <RichBlock
+        what="diagram"
+        source={text}
+        info="mermaid"
+        maxLength={MAX_DIAGRAM_SOURCE}
+        View={MermaidView}
       />
     );
   }
