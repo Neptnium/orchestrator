@@ -249,16 +249,16 @@ find that 3 in the project's settings, where its administrators can change
 it. Projects without a team number are untouched. The migration writes no
 audit event.
 
-During a rolling upgrade, a server of the previous version can no longer save
-a number for a team: that save fails, where it would otherwise succeed and be
-ignored. Set the project's number, on a server of this version. Its other
-policy saves work as before.
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). A server of the
+previous version can still try to save a number for a team, and the migration
+takes an exclusive lock on `organizations`. A single Compose or Helm server
+has nothing to do.
 
-A settings save made on a server of the previous version at the very moment
-the new server starts can fail once, or the new server can fail its first
-start and succeed at the next: the database stops one of the two rather than
-let them wait on each other, and nothing is lost either way. To avoid both,
-stop the servers of the previous version before starting the new one.
+If a server of the previous version runs all the same, no requirement is
+lost: its save of a team number fails instead of being stored and ignored,
+and a settings save made at the very moment of the migration can fail once,
+or make the new server fail its first start and succeed at the next.
 
 What changes afterwards: granting a team on a project no longer raises the
 approvals that project needs, and a team's number is no longer shown on the
@@ -283,18 +283,20 @@ was on (its default). Check these projects after the upgrade:
 - to let the agent merge on its own again, set the project's "Approvals to
   merge" to None, if the organization asks for none either.
 
-During a rolling upgrade, a server of the previous version can no longer
-switch a project to Auto with the switch on, or turn the switch on again, while
-the project asks for no approval to merge: that save fails, where it would
-otherwise store a requirement this version does not apply. Set "Approvals to
-merge" instead, on a server of this version. Its other saves of project
-settings work as before.
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). A server of the
+previous version reads a missing switch as on, and the migration takes an
+exclusive lock on `projects`. A single Compose or Helm server has nothing to
+do.
 
-As for the approvals per team above, a settings save made on a server of the
-previous version at the very moment the new server starts can fail once, or
-the new server can fail its first start and succeed at the next; nothing is
-lost either way. To avoid both, stop the servers of the previous version
-before starting the new one.
+If a server of the previous version runs all the same, it fails on the safe
+side. It cannot switch a project to Auto with the switch on, or turn the
+switch on again, while the project asks for no approval to merge: that save
+is refused, where it would otherwise store a requirement this version does
+not apply. On a project in Auto that asks for no approval, it can wait for a
+review this version does not ask for, and its saves of that project can be
+refused. While the migration waits for its lock, reads of projects on that
+server wait behind it.
 
 Projects whose agent merges are **Ask** or **Off**, and projects in Auto with
 the switch off, keep their number. A project switched to Auto later starts
