@@ -372,16 +372,31 @@ export const REFUSED_MESSAGE =
 export const NOT_VALID_MESSAGE =
   'environment variables not valid: they are ignored. A built-in value applies, or the setting saved in the app';
 
-function settingsOf(): Map<string, { area: string; page: string }> {
-  return new Map(
-    INSTALLATION_SETTING_KEYS.map((key) => {
-      const definition = installationSettingDefinition(key);
-      return [
-        definition.legacyVariable,
-        { area: definition.area, page: `Settings › ${definition.page}` },
-      ];
-    }),
-  );
+/**
+ * Tells a setting that replaced a variable from one born in the app, which has none.
+ * @param variable - The variable the registry gives for a setting, if any.
+ * @returns True when there is one.
+ */
+function replacedVariable(variable: string | null): variable is string {
+  return variable !== null;
+}
+
+/**
+ * Lists the settings that replaced an environment variable, by that
+ * variable, with the area and the page that hold each one.
+ *
+ * @remarks
+ * A setting that never had a variable is not listed: nothing in the
+ * environment can speak for it.
+ * @returns The area and the page (as the registry writes it) of each variable.
+ */
+export function settingsByLegacyVariable(): Map<string, { area: string; page: string }> {
+  const settings = new Map<string, { area: string; page: string }>();
+  for (const key of INSTALLATION_SETTING_KEYS) {
+    const { area, page, legacyVariable } = installationSettingDefinition(key);
+    if (replacedVariable(legacyVariable)) settings.set(legacyVariable, { area, page });
+  }
+  return settings;
 }
 
 /**
@@ -415,7 +430,7 @@ export function legacyEnvironmentNotices(
   imported: ReadonlySet<string> = new Set(),
 ): EnvironmentNotice[] {
   const { deprecated, invalid } = readLegacyEnvironment(env);
-  const settings = settingsOf();
+  const settings = settingsByLegacyVariable();
   const notices: EnvironmentNotice[] = [];
   if (deprecated.length > 0) {
     notices.push({
@@ -429,8 +444,9 @@ export function legacyEnvironmentNotices(
   for (const variable of invalid) {
     const setting = legacyVariableKind(variable) === 'setting' ? settings.get(variable) : undefined;
     if (setting === undefined) ignored.push({ variable });
-    else if (imported.has(setting.area)) ignored.push({ variable, page: setting.page });
-    else refused.push({ variable, page: setting.page });
+    else if (imported.has(setting.area)) {
+      ignored.push({ variable, page: `Settings › ${setting.page}` });
+    } else refused.push({ variable, page: `Settings › ${setting.page}` });
   }
   if (refused.length > 0) {
     notices.push({ level: 'error', message: REFUSED_MESSAGE, fields: { variables: refused } });

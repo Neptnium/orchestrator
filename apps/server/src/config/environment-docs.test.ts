@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { INSTALLATION_SETTING_KEYS, installationSettingDefinition } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { CONFIG_VARIABLE_NAMES } from './config.js';
-import { LEGACY_VARIABLE_NAMES, legacyVariableKind } from './legacy-environment.js';
+import {
+  LEGACY_VARIABLE_NAMES,
+  legacyVariableKind,
+  settingsByLegacyVariable,
+} from './legacy-environment.js';
 
 /*
  * The example files and the documentation of the environment are written by
@@ -25,10 +28,7 @@ const cleanup = section(read('docs/upgrade.md'), '## Environment cleanup');
 
 /** The settings an administrator changes in the app, by the variable each one replaced. */
 const settingPages = new Map(
-  INSTALLATION_SETTING_KEYS.map((key) => {
-    const definition = installationSettingDefinition(key);
-    return [definition.legacyVariable, definition.page] as const;
-  }),
+  [...settingsByLegacyVariable()].map(([variable, { page }]) => [variable, page] as const),
 );
 
 /** Names of the variables an example file assigns, active or commented out. */

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import {
   INSTALLATION_SETTING_KEYS,
-  installationSettingDefinition,
+  type InstallationSettingArea,
   MAX_BROWSER_FRAME_RATE,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
@@ -16,6 +16,7 @@ import {
   legacyVariableDefault,
   legacyVariableKind,
   NOT_VALID_MESSAGE,
+  settingsByLegacyVariable,
   readLegacyEnvironment,
   REFUSED_MESSAGE,
 } from './legacy-environment.js';
@@ -312,20 +313,21 @@ describe('variables that left the environment', () => {
     );
   });
 
-  it('covers every setting of an area read from the store', () => {
+  it('covers every setting of an area read from the store that replaced a variable', () => {
     const served = areasServedFromStore();
-    const settings = INSTALLATION_SETTING_KEYS.map(installationSettingDefinition).filter(
-      (definition) => served.has(definition.area),
+    // A setting born in the app has no variable, and nothing to read here.
+    const replaced = [...settingsByLegacyVariable()].filter(([, { area }]) =>
+      served.has(area as InstallationSettingArea),
     );
-    expect(settings.length).toBeGreaterThan(0);
-    for (const definition of settings) {
-      expect(LEGACY_VARIABLE_NAMES, definition.legacyVariable).toContain(definition.legacyVariable);
-      expect(legacyVariableKind(definition.legacyVariable as LegacyVariableName)).toBe('setting');
+    expect(replaced.length).toBeGreaterThan(0);
+    for (const [variable] of replaced) {
+      expect(LEGACY_VARIABLE_NAMES, variable).toContain(variable);
+      expect(legacyVariableKind(variable as LegacyVariableName)).toBe('setting');
     }
     // And no variable is called a setting without one.
-    const registered = new Set(
-      INSTALLATION_SETTING_KEYS.map((key) => installationSettingDefinition(key).legacyVariable),
-    );
+    const registered = settingsByLegacyVariable();
     expect(only('setting').filter((name) => !registered.has(name))).toEqual([]);
+    // Every registered key is either listed by its variable or has none.
+    expect(registered.size).toBeLessThanOrEqual(INSTALLATION_SETTING_KEYS.length);
   });
 });
