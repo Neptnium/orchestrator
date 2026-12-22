@@ -154,7 +154,7 @@ const SUBSCRIPTION: Scenario = {
 describe('the models of a Claude sign-in account', () => {
   it('keeps the version in each name and names the default after the model it runs', async () => {
     const { config } = await setUp(SUBSCRIPTION);
-    const models = await probe(config);
+    const { models, modelsIncomplete } = await probe(config);
     expect(
       models.filter(({ featured }) => featured !== false).map(({ id, label }) => [id, label]),
     ).toEqual([
@@ -168,11 +168,12 @@ describe('the models of a Claude sign-in account', () => {
     expect(opus).toMatchObject({ featured: true, supportedEfforts: ['high'] });
     expect(opus?.supportedOptions?.autoCompactWindows).toEqual(['200k', '500k', '1m']);
     expect(models.find(({ id }) => id === 'default')?.isDefault).toBe(true);
+    expect(modelsIncomplete).toBeUndefined();
   });
 
   it('lists the older versions Claude Code knows under "More models"', async () => {
     const { config, journal } = await setUp(SUBSCRIPTION);
-    const models = await probe(config);
+    const { models, modelsIncomplete } = await probe(config);
     expect(
       models.filter(({ featured }) => featured === false).map(({ id, label }) => [id, label]),
     ).toEqual([
@@ -185,17 +186,19 @@ describe('the models of a Claude sign-in account', () => {
       supportedEfforts: [],
     });
 
-    // One request without candidates, one with all of them, both before the
-    // probe's own session and the native CLI: one Claude Code at a time.
+    expect(modelsIncomplete).toBeUndefined();
+
+    // The picker's rows first, as before; then one request without
+    // candidates and one with all of them: one Claude Code at a time.
     const lines = await journal();
     expect(lines.map((line) => line.replace(/ \[.*$/, ''))).toEqual([
-      'adapter known models',
-      'adapter known models',
       'adapter session/new',
       'native list_models',
+      'adapter known models',
+      'adapter known models',
     ]);
-    expect(lines[0]).toBe('adapter known models []');
-    const asked = JSON.parse(lines[1]!.slice('adapter known models '.length)) as string[];
+    expect(lines[2]).toBe('adapter known models []');
+    const asked = JSON.parse(lines[3]!.slice('adapter known models '.length)) as string[];
     // Built from what Claude Code reported: same families, this major and the one before.
     expect(asked).toContain('claude-opus-5-4');
     expect(asked).toContain('claude-opus-4-0');
@@ -206,10 +209,10 @@ describe('the models of a Claude sign-in account', () => {
     expect(asked.length).toBeLessThanOrEqual(100);
   });
 
-  it('keeps the main list when the adapter refuses the extra request', async () => {
+  it('keeps the main list when the adapter refuses the extra request, and says the list is incomplete', async () => {
     const { config } = await setUp({ ...SUBSCRIPTION, builtIn: null });
     const warnings: string[] = [];
-    const models = await readProbeModels(
+    const { models, modelsIncomplete } = await readProbeModels(
       config,
       'CLAUDE_CONFIG_DIR',
       env,
@@ -224,18 +227,22 @@ describe('the models of a Claude sign-in account', () => {
       ['haiku', 'Haiku 5.5', true],
     ]);
     expect(warnings).toEqual(['Claude Code did not list its other models']);
+    // Not an answer: the server keeps the older versions it already had.
+    expect(modelsIncomplete).toBe(true);
   });
 
   it('adds nothing when Claude Code knows none of the candidates', async () => {
     const { config } = await setUp({ ...SUBSCRIPTION, known: {} });
-    const models = await probe(config);
+    const { models, modelsIncomplete } = await probe(config);
     expect(models.map(({ id }) => id)).toEqual(['default', 'opus', 'sonnet', 'haiku']);
+    // An answer: Claude Code knows no other version, and the server may forget the old ones.
+    expect(modelsIncomplete).toBeUndefined();
   });
 
   it('derives the version from the concrete model when only the native list answers', async () => {
     // An adapter that reports no model option: the native rows are all there is.
     const { config } = await setUp({ ...SUBSCRIPTION, rows: [], builtIn: null });
-    const models = await probe(config);
+    const { models } = await probe(config);
     expect(models.map(({ id, label }) => [id, label])).toEqual([
       ['default', 'Default (Opus 5.5)'],
       ['opus', 'Opus 5.5'],
@@ -244,8 +251,8 @@ describe('the models of a Claude sign-in account', () => {
     ]);
   });
 
-  it('reports the same names and older versions right after a sign-in', async () => {
-    const { config } = await setUp(SUBSCRIPTION);
+  it('reports the names at a sign-in and leaves the older versions to a refresh', async () => {
+    const { config, journal } = await setUp(SUBSCRIPTION);
     const { probe: _probe, ...signIn } = config;
     const metadata = await readLoginMetadata(
       { ...signIn, command: ['fake-cli'] },
@@ -259,10 +266,11 @@ describe('the models of a Claude sign-in account', () => {
       ['opus', 'Opus 5.5', true],
       ['sonnet', 'Sonnet 5.5', true],
       ['haiku', 'Haiku 5.5', true],
-      ['claude-opus-5-4', 'Opus 5.4', false],
-      ['claude-opus-4-8', 'Opus 4.8', false],
-      ['claude-sonnet-4-6', 'Sonnet 4.6', false],
     ]);
+    // A sign-in's success is reported once this returns: it never waits for
+    // the optional request. The server keeps what it knew and a refresh asks.
+    expect(metadata.modelsIncomplete).toBe(true);
+    expect(await journal()).toEqual(['adapter session/new', 'native list_models']);
   });
 });
 
@@ -441,7 +449,7 @@ describe('the models of a Codex sign-in account', () => {
         console.log(JSON.stringify({ id, result }));
       });
     `;
-    const models = await readProbeModels(
+    const { models, modelsIncomplete } = await readProbeModels(
       {
         serverUrl: 'http://127.0.0.1:9',
         loginId: 'login-fixture',
@@ -472,5 +480,6 @@ describe('the models of a Codex sign-in account', () => {
       ['gpt-5.5', 'gpt-5.5', true, false],
       ['gpt-5.2-codex', 'gpt-5.2-codex', false, false],
     ]);
+    expect(modelsIncomplete).toBeUndefined();
   });
 });

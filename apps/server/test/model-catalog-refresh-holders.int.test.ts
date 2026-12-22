@@ -121,11 +121,15 @@ function probeOf(accountId: string): Promise<string> {
   }, 'probe provisioning');
 }
 
-async function finishProbe(probeId: string, models: readonly object[] = [OLD]): Promise<void> {
+async function finishProbe(
+  probeId: string,
+  models: readonly object[] = [OLD],
+  incomplete = false,
+): Promise<void> {
   const result = await test.api.request(
     'POST',
     runnerAgentLoginResultPath(probeId),
-    { outcome: 'succeeded', models },
+    { outcome: 'succeeded', models, ...(incomplete ? { modelsIncomplete: true } : {}) },
     { Authorization: `Bearer ${test.provider.tokenOf(probeId)}`, ...RUNNER_EPOCH_HEADERS },
   );
   expect(result.status).toBe(204);
@@ -554,5 +558,124 @@ describe('what a refresh of a signed-in account stores', () => {
       ['claude-opus-5-4', 'Opus 5.4', false],
       ['claude-opus-4-8', 'Opus 4.8', false],
     ]);
+  });
+
+  it('keeps the older versions when a later refresh could not ask for them, and drops them on a real answer', async () => {
+    const accountId = await signedIn();
+    const byDefault = {
+      id: 'default',
+      label: 'Default (Opus 5.5)',
+      isDefault: true,
+      featured: true,
+    };
+    const picker = [byDefault, { id: 'opus', label: 'Opus 5.5', featured: true }];
+    const older = [{ id: 'claude-opus-4-8', label: 'Opus 4.8', featured: false }];
+    const ids = async () =>
+      (await test.api.json<DriverInfo[]>('GET', `/api/drivers?accountId=${accountId}`))
+        .find(({ id }) => id === 'claude-code')
+        ?.models.map(({ id }) => id);
+    /** Makes the stored catalog due for the periodic refresh, without touching its models. */
+    const due = async () => {
+      const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+      await test.db
+        .updateTable('agent_account_model_catalogs')
+        .set({ fetched_at: old, probed_at: old })
+        .where('account_id', '=', accountId)
+        .execute();
+      await test.db
+        .deleteFrom('agent_account_catalog_refreshes')
+        .where('account_id', '=', accountId)
+        .execute();
+    };
+    const settled = (expected: string[]) =>
+      waitFor(
+        async () => ((await ids())?.join() === expected.join() ? true : undefined),
+        `the catalog to list ${expected.join()}`,
+      );
+
+    await stale(accountId);
+    expect(await scan()).toBe(1);
+    await finishProbe(await probeOf(accountId), [...picker, ...older]);
+    await settled(['default', 'opus', 'claude-opus-4-8']);
+
+    // Claude Code could not be asked this time (timeout, refusal): the picker's
+    // rows are replaced, the older version the account had stays.
+    await due();
+    expect(await scan()).toBe(1);
+    await finishProbe(
+      await probeOf(accountId),
+      [byDefault, { id: 'sonnet', label: 'Sonnet 5.5', featured: true }],
+      true,
+    );
+    await settled(['default', 'sonnet', 'claude-opus-4-8']);
+    // It still counts as a refresh: the account is not probed again at once.
+    const status = await test.api.json<AgentCatalogRefresh>(
+      'GET',
+      agentCatalogRefreshPath(accountId),
+    );
+    expect(status).toMatchObject({ state: 'idle', error: null });
+    expect(Date.now() - Date.parse(status.fetchedAt ?? '')).toBeLessThan(60_000);
+    expect(await scan()).toBe(0);
+
+    // An answer without it: Claude Code no longer knows that version.
+    await due();
+    expect(await scan()).toBe(1);
+    await finishProbe(await probeOf(accountId), picker);
+    await settled(['default', 'opus']);
+  });
+
+  it('keeps the older versions at a sign-in, which leaves the account due: the next periodic pass asks', async () => {
+    const accountId = await signedIn();
+    const byDefault = { id: 'default', label: 'Default (Opus 5.5)', isDefault: true };
+    const ids = async () =>
+      (await test.api.json<DriverInfo[]>('GET', `/api/drivers?accountId=${accountId}`))
+        .find(({ id }) => id === 'claude-code')
+        ?.models.map(({ id }) => id);
+    await storeAccountCatalog(test.db, accountId, [
+      { ...byDefault, featured: true, supportedEfforts: [] },
+      { id: 'opus', label: 'Opus 5.5', isDefault: false, featured: true, supportedEfforts: [] },
+      {
+        id: 'claude-opus-4-8',
+        label: 'Opus 4.8',
+        isDefault: false,
+        featured: false,
+        supportedEfforts: [],
+      },
+    ]);
+    // Just refreshed: nothing to do for the periodic pass.
+    expect(await scan()).toBe(0);
+
+    // The owner signs the same account in again. A sign-in reports the
+    // picker's rows only: it never waits for the versions outside it.
+    const login = await test.api.json<AgentLogin>('POST', '/api/agent-accounts/logins', {
+      agent: 'claude-code',
+      accountId,
+    });
+    await test.server.app.get(AgentLoginsService).tick();
+    const result = await test.api.request(
+      'POST',
+      runnerAgentLoginResultPath(login.id),
+      { outcome: 'succeeded', models: [byDefault], modelsIncomplete: true },
+      { Authorization: `Bearer ${test.provider.tokenOf(login.id)}`, ...RUNNER_EPOCH_HEADERS },
+    );
+    expect(result.status).toBe(204);
+    expect(await ids()).toEqual(['default', 'claude-opus-4-8']);
+
+    // Once the sign-in's container is gone, the periodic pass probes the
+    // account without waiting a day, and the probe's answer is the whole list.
+    await waitFor(async () => {
+      await test.server.app.get(AgentLoginsService).tick();
+      return (await scan()) === 1 ? true : undefined;
+    }, 'the account to be due for a refresh');
+    await finishProbe(await probeOf(accountId), [
+      { ...byDefault, featured: true },
+      { id: 'claude-opus-5-4', label: 'Opus 5.4', featured: false },
+    ]);
+    await waitFor(
+      async () => ((await ids())?.join() === 'default,claude-opus-5-4' ? true : undefined),
+      'the probe result to be stored',
+    );
+    // Probed now: not due again.
+    expect(await scan()).toBe(0);
   });
 });

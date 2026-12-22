@@ -489,7 +489,7 @@ async function runProbe(
       AbortSignal.timeout(25_000 + CLAUDE_MORE_MODELS_TIMEOUT_MS),
       ...(signal === undefined ? [] : [signal]),
     ]);
-    const models = await readProbeModels(
+    const probed = await readProbeModels(
       runtime,
       recipe.homeVariable,
       env,
@@ -499,7 +499,7 @@ async function runProbe(
         log.warn(message, { loginId: config.loginId });
       },
     );
-    result = { outcome: 'succeeded', models };
+    result = { outcome: 'succeeded', ...probed };
   } catch (error) {
     if (error instanceof LoginClosed || signal?.aborted === true) return 'closed';
     const signedOut =
@@ -591,15 +591,7 @@ export async function runAgentLogin(
     log.info('Sign-in address shown', { loginId: config.loginId });
 
     const succeed = async (): Promise<RunnerAgentLoginResult> => {
-      const metadata = await readLoginMetadata(
-        config,
-        recipe.homeVariable,
-        env,
-        deadline,
-        (message) => {
-          log.warn(message, { loginId: config.loginId });
-        },
-      );
+      const metadata = await readLoginMetadata(config, recipe.homeVariable, env, deadline);
       const result: RunnerAgentLoginResult = { outcome: 'succeeded', ...metadata };
       await server.result(result);
       log.info('Sign-in succeeded', { loginId: config.loginId });

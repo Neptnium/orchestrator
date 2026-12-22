@@ -177,7 +177,11 @@ export class ModelCatalogRefreshService {
       where not account.removing and owner.disabled_at is null
         and coalesce(account.user_id, manager.user_id) is not null
         and (account.kind <> 'cli_login' or account.signed_in)
-        and (coalesce(catalog.probed_at, catalog.fetched_at) is null or coalesce(catalog.probed_at, catalog.fetched_at) <= now() - ${stale}::interval)
+        and (
+          (account.kind = 'cli_login' and catalog.probed_at is null)
+          or coalesce(catalog.probed_at, catalog.fetched_at) is null
+          or coalesce(catalog.probed_at, catalog.fetched_at) <= now() - ${stale}::interval
+        )
         and (refresh.request_id is null or refresh.requested_at <= now() - ${stale}::interval)
         and not exists (
           select 1 from organization_kill_switches k
@@ -324,7 +328,12 @@ export class ModelCatalogRefreshService {
         .select(['probed_at', 'fetched_at'])
         .where('account_id', '=', account.id)
         .executeTakeFirst();
-      const lastSuccess = catalog?.probed_at ?? catalog?.fetched_at;
+      // A signed-in account that was never probed is due: its sign-in did not
+      // ask for the versions outside the picker (see `storeAccountCatalog`).
+      const lastSuccess =
+        account.kind === 'cli_login'
+          ? catalog?.probed_at
+          : (catalog?.probed_at ?? catalog?.fetched_at);
       if (
         (lastSuccess != null && Date.now() - lastSuccess.getTime() < maxAge) ||
         (last !== undefined && age < maxAge)

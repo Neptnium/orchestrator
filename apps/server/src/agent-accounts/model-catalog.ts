@@ -206,18 +206,26 @@ const NEW_MODEL_AGE_MS = 3 * 24 * 60 * 60 * 1000;
  * @param db - Connection or transaction.
  * @param accountId - Account whose agent reported the models.
  * @param models - Validated models from the CLI or provider.
- * @param complete - True for account probes and sign-ins. Session reports retain
- * secondary rows from the account catalog that their local picker omits.
+ * @param complete - True for the whole list of an account probe or sign-in. False
+ * retains the secondary rows (`featured: false`) of the stored catalog that the
+ * new list omits: a session report, whose local picker has none, and a probe or
+ * sign-in that could not ask for them.
+ * @param refresh - What the list says of the account's last refresh. `dated`: a
+ * probe or a sign-in produced it now. `kept`: nothing (a session report). `due`:
+ * the list of a sign-in that did not ask for the secondary rows, so the next
+ * periodic pass probes the account. By default `dated` for a complete list,
+ * else `kept`.
  */
 export async function storeAccountCatalog(
   db: DbOrTx,
   accountId: string,
   models: readonly AgentModel[],
   complete = true,
+  refresh: 'dated' | 'kept' | 'due' = complete ? 'dated' : 'kept',
 ): Promise<void> {
   await sql`
     insert into agent_account_model_catalogs as catalog (account_id, models, fetched_at, probed_at)
-    select id, ${JSON.stringify(models)}::jsonb, now(), case when ${complete} then now() end
+    select id, ${JSON.stringify(models)}::jsonb, now(), case when ${refresh === 'dated'} then now() end
     from agent_accounts where id = ${accountId} and not removing
     on conflict (account_id) do update set
       models = excluded.models || case when ${complete} then '[]'::jsonb else coalesce((
@@ -235,7 +243,8 @@ export async function storeAccountCatalog(
         ) other
       ), '[]'::jsonb) end,
       fetched_at = excluded.fetched_at,
-      probed_at = coalesce(excluded.probed_at, catalog.probed_at),
+      probed_at = case when ${refresh === 'due'} then null
+        else coalesce(excluded.probed_at, catalog.probed_at) end,
       added_models = coalesce((
         select jsonb_object_agg(model->>'id', coalesce(
           catalog.added_models->(model->>'id'), to_jsonb(excluded.fetched_at)

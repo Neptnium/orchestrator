@@ -169,7 +169,10 @@ function codexIdentityCommand(account: unknown, models: unknown[] = []): string[
   return [process.execPath, '-e', fixture, JSON.stringify({ account, models })];
 }
 
-/** A fixture for the model options of a new, empty Claude ACP session. */
+/**
+ * A fixture for the model options of a new, empty Claude ACP session. It
+ * never answers the request for the versions outside the picker.
+ */
 function claudeModelCommand(): string[] {
   const fixture = `
     const { createInterface } = require('node:readline');
@@ -182,6 +185,8 @@ function claudeModelCommand(): string[] {
         result = { protocolVersion: params.protocolVersion };
       } else if (method === 'session/new' && initialized && params.mcpServers.length === 0) {
         result = JSON.parse(process.argv[1]);
+      } else if (method === '_providers/models') {
+        return;
       } else {
         process.exit(1);
       }
@@ -249,9 +254,11 @@ describe('sign-in mode', () => {
     server.code = { state: 'code', code: CODE };
     // Claude models take an auto-compact window (fast mode and Ultracode show once selected).
     const windows = { autoCompactWindows: ['200k', '500k', '1m'] };
+    // A sign-in does not ask for the versions outside the picker: a refresh does.
     const result = {
       outcome: 'succeeded',
       email: EMAIL,
+      modelsIncomplete: true,
       models: [
         {
           id: 'default',
@@ -276,6 +283,35 @@ describe('sign-in mode', () => {
     expect(sent(server)).not.toContain(CREDENTIAL);
     expect(sent(server)).not.toContain(NOISE);
     expect(sent(server)).not.toContain('Paste code here');
+  });
+
+  it('succeeds close to its deadline although the adapter never answers the optional request', async () => {
+    // The server ends a sign-in whose success was not reported in time: what
+    // the picker does not need must not be waited for. Here the request for
+    // the versions outside the picker would hang for 12 seconds, and the
+    // sign-in has 4 in all.
+    const { server, config } = await setUp('claude-code');
+    const identityCommand = [
+      process.execPath,
+      '-p',
+      'process.argv[1]',
+      JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: EMAIL }),
+    ];
+    const started = performance.now();
+    const run = runAgentLogin(
+      { ...config, identityCommand, modelCommand: claudeModelCommand() },
+      testLog,
+      { ...FAST, deadlineMs: 4000 },
+      cliEnv('claude'),
+    );
+    await expect.poll(() => server.prompts.length).toBe(1);
+    server.code = { state: 'code', code: CODE };
+    const result = await run;
+    expect(result).toMatchObject({ outcome: 'succeeded', email: EMAIL, modelsIncomplete: true });
+    if (result === 'closed' || result.outcome !== 'succeeded') throw new Error('Not signed in');
+    expect(result.models?.map(({ id }) => id)).toEqual(['default', 'sonnet']);
+    expect(server.results).toEqual([result]);
+    expect(performance.now() - started).toBeLessThan(4000);
   });
 
   it('reports a code the CLI refuses', async () => {

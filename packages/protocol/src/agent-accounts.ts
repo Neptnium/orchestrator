@@ -790,12 +790,22 @@ export const RunnerAgentLoginCodeResponseSchema = z.discriminatedUnion('state', 
 /** The answer to a sign-in runner asking for the code. */
 export type RunnerAgentLoginCodeResponse = z.infer<typeof RunnerAgentLoginCodeResponseSchema>;
 
-/** Schema of how a sign-in's CLI ended. */
+/**
+ * Schema of how a sign-in's CLI ended.
+ *
+ * @remarks
+ * `modelsIncomplete` is set when the runner could not ask the CLI for the
+ * models outside its picker (the request failed, or a sign-in had no time
+ * left for it): `models` then holds the picker's rows only, and the server
+ * keeps the `featured: false` models the account already had. Without it,
+ * `models` is the whole list and replaces the stored one.
+ */
 export const RunnerAgentLoginResultSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('succeeded'),
     email: AgentAccountEmailSchema.optional(),
     models: z.array(AgentModelSchema).min(1).max(MAX_AGENT_MODELS).optional(),
+    modelsIncomplete: z.literal(true).optional(),
   }),
   z.strictObject({ outcome: z.literal('failed'), failure: AgentLoginFailureCodeSchema }),
 ]);

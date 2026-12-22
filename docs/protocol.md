@@ -3223,16 +3223,6 @@ no token budget. Only the CLI receives the subscription credential.
 A Claude sign-in or subscription probe builds the account's list from three
 answers of Claude Code, in this order, one process at a time:
 
-- The adapter's sessionless `_providers/models` request gives the versions
-  outside Claude Code's picker (`featured: false`, **More models**). The runner
-  sends candidate ids built from the concrete ids Claude Code reported itself
-  (`claude-opus-5-5` gives the family `opus`): every version of the reported
-  major and of the one before, 100 ids at most. Claude Code names the ones in
-  the catalog built into its version, and the others are left out. The adapter
-  passes all candidates to one start of Claude Code, whatever their number. No
-  list of Claude versions is kept in code. A refusal or a timeout leaves the
-  rest of the list as it is, and the runner logs
-  `Claude Code did not list its other models`.
 - The adapter's `model` option of an empty ACP session gives the picker's rows.
   The `id` is the alias (`opus`). The `label` is the adapter's name, which
   carries the version (`Opus 5.5`). The `default` row is named after the model
@@ -3242,6 +3232,29 @@ answers of Claude Code, in this order, one process at a time:
   levels, and any row the adapter left out. It never renames a row the adapter
   reported: its own names are the bare aliases (`Opus`). For a row only it
   reports, the version is read in the row's `resolvedModel`.
+- Last, the adapter's sessionless `_providers/models` request gives the versions
+  outside Claude Code's picker (`featured: false`, **More models**). The runner
+  sends candidate ids built from the concrete ids Claude Code reported itself
+  (`claude-opus-5-5` gives the family `opus`): every version of the reported
+  major and of the one before, 100 ids at most. Claude Code names the ones in
+  the catalog built into its version, and the others are left out. The adapter
+  passes all candidates to one start of Claude Code, whatever their number. No
+  list of Claude versions is kept in code.
+
+The last request is optional and has 12 seconds. When it is refused, times out
+or answers another shape, the runner logs
+`Claude Code did not list its other models` and reports the rows above with
+`modelsIncomplete: true`: the server replaces the picker's rows and keeps the
+`featured: false` models the account already had, and the result still counts
+as a refresh. An answer that names no candidate is an answer: `modelsIncomplete`
+is absent and the stored `featured: false` models are removed.
+
+An interactive sign-in never makes the last request: its success is reported
+only once its list is read, and the server ends a sign-in that was not reported
+in time. Its list is always `modelsIncomplete`. The server keeps the
+`featured: false` models the account had and leaves the account due for a
+refresh: a signed-in account whose catalog no probe has dated is probed at the
+next periodic pass, whatever the catalog's age.
 
 The public Models API is never called with a subscription credential.
 Anthropic API keys use the paginated Models API. An account owner or an
@@ -5907,7 +5920,7 @@ stay inside the sandbox during sign-in, sessions and model refreshes.
    lookup errors.
 
    ```
-   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded", "email"?: "user@example.com", "models"?: AgentModel[] } | { "outcome": "failed", "failure": "…" }   → 204
+   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded", "email"?: "user@example.com", "models"?: AgentModel[], "modelsIncomplete"?: true } | { "outcome": "failed", "failure": "…" }   → 204
    ```
 
    Exit 0 is success: the account is signed in (`signed_in`,
@@ -5915,7 +5928,10 @@ stay inside the sandbox during sign-in, sessions and model refreshes.
    connected CLI account. A successful sign-in with no email, including one
    from an older runner, clears any prior identity on that account. The
    email is omitted from session account choices and from API key accounts.
-   The server replaces the account catalog and records its fetch time. A
+   The server replaces the account catalog and records its fetch time. With
+   `modelsIncomplete`, the runner could not ask for the models outside the
+   CLI's picker: the server keeps the `featured: false` models the account
+   already had. A
    successful reconnect without models clears the old catalog so it cannot
    describe a previous login.
    The same runner endpoints carry a catalog-only probe when

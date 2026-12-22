@@ -580,7 +580,14 @@ export class AgentLoginsService {
           row.account_id !== null &&
           result.models !== undefined
         ) {
-          await storeAccountCatalog(tx, row.account_id, result.models);
+          // An incomplete list keeps the account's older versions; it still dates the refresh.
+          await storeAccountCatalog(
+            tx,
+            row.account_id,
+            result.models,
+            result.modelsIncomplete !== true,
+            'dated',
+          );
           await this.finish(tx, { loginId: row.id }, 'succeeded');
         } else {
           await this.finish(
@@ -619,7 +626,15 @@ export class AgentLoginsService {
               .where('account_id', '=', account.id)
               .execute();
           } else {
-            await storeAccountCatalog(tx, account.id, result.models);
+            // A sign-in does not ask for the versions outside the picker: it keeps
+            // the ones the account had, and the next periodic refresh asks.
+            await storeAccountCatalog(
+              tx,
+              account.id,
+              result.models,
+              result.modelsIncomplete !== true,
+              result.modelsIncomplete === true ? 'due' : 'dated',
+            );
           }
         }
       }
