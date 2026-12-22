@@ -13,7 +13,7 @@
       "properties": {
         "fakeAgentEnabled": {
           "type": "boolean",
-          "description": "Offers the fake agent, for tests and demonstrations. Not set by default."
+          "description": "Offers the fake agent, for tests and demonstrations. Not set by default; when set, true or false, it wins over ORCH_FAKE_AGENT_ENABLED in server.existingSecret."
         },
         "image": {
           "type": "string"

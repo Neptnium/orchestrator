@@ -497,19 +497,25 @@ See [Several servers](docker.md#several-servers).
 
 ### Keys, model providers and secret providers
 
-| Variable                                    | Default              | Set in       | What it does                                                               |
-| ------------------------------------------- | -------------------- | ------------ | -------------------------------------------------------------------------- |
-| `ORCH_SECRETS_FILE`                         | `../../.env.secrets` | `.env`       | Path of the [secrets file](#secrets-file)                                  |
-| `ORCH_ENVIRONMENT_KEY`                      | unset                | secrets file | Key that encrypts the secrets stored in the database                       |
-| `ORCH_ENVIRONMENT_PREVIOUS_KEYS`            | unset                | secrets file | Former keys during a rotation, separated by commas                         |
-| `ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY`      | unset                | secrets file | Key of a routed Anthropic provider; also with a provider alias as a suffix |
-| `ORCH_MODEL_GATEWAY_OPENAI_API_KEY`         | unset                | secrets file | Key of a routed OpenAI provider                                            |
-| `ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT` | unset                | secrets file | Service account of Vertex AI                                               |
-| `ORCH_MODEL_GATEWAY_AZURE_API_KEY`          | unset                | secrets file | Key of Azure OpenAI                                                        |
-| `ORCH_MODEL_CATALOG_REFRESH_HOURS`          | `24`                 | secrets file | Hours between two refreshes of the models an agent account offers          |
+| Variable                                       | Default              | Set in       | What it does                                                                                                                   |
+| ---------------------------------------------- | -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `ORCH_SECRETS_FILE`                            | `../../.env.secrets` | `.env`       | Path of the [secrets file](#secrets-file)                                                                                      |
+| `ORCH_ENVIRONMENT_KEY`                         | unset                | secrets file | Key that encrypts the secrets stored in the database                                                                           |
+| `ORCH_ENVIRONMENT_PREVIOUS_KEYS`               | unset                | secrets file | Former keys during a rotation, separated by commas                                                                             |
+| `ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY_<ALIAS>` | unset                | secrets file | Key of an Anthropic provider whose Credential alias is `<ALIAS>`: `ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY_EU` for the alias `EU` |
+| `ORCH_MODEL_GATEWAY_OPENAI_API_KEY_<ALIAS>`    | unset                | secrets file | Key of an OpenAI provider whose Credential alias is `<ALIAS>`: `ORCH_MODEL_GATEWAY_OPENAI_API_KEY_EU` for the alias `EU`       |
+| `ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT`    | unset                | secrets file | Service account of Vertex AI, as a JSON document. With a Credential alias, the same name followed by `_<ALIAS>`                |
+| `ORCH_MODEL_GATEWAY_AZURE_API_KEY`             | unset                | secrets file | Key of Azure OpenAI. With a Credential alias, the same name followed by `_<ALIAS>`                                             |
+| `ORCH_MODEL_CATALOG_REFRESH_HOURS`             | `24`                 | secrets file | Hours between two refreshes of the models an agent account offers                                                              |
 
 The model providers are chosen in the app, under Settings › Agents and
-models; their keys stay here. See [Real agents](real-agents.md).
+models; their keys stay here. A provider's **Credential alias** on that
+page is the suffix of its variable: capital letters, digits and `_`, so the
+alias `EU` reads `ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY_EU`. The Anthropic
+and OpenAI names without a suffix are not read: a provider at another
+address than the server default needs an alias, and the default route uses
+the API keys people and the organization add in the app, under Settings ›
+Agent accounts. See [Real agents](real-agents.md).
 
 Project and organization variables can also be read from an external secret
 provider instead of the database. Its settings go in the secrets file:

@@ -40,9 +40,11 @@ const imported = await readImportMarks(config.databaseUrl);
 for (const notice of startUpNotices(process.env, config, imported)) {
   logger[notice.level](notice.message, notice.fields);
 }
-// The exception: a value that says where data goes or who may sign in, is
-// not valid, and has no stricter stand-in, while the environment still
-// decides it. The previous release refused it the same way.
+// The exception: a value that decides where data goes, who may sign in or
+// how sandboxes are isolated, is not valid, and has no default at least as
+// strict, while the environment still decides it. The previous release
+// refused it the same way. Stopping here, before the server runs its
+// imports, stores nothing: correcting the variable and starting again works.
 const refusals = startUpRefusals(process.env, imported);
 if (refusals.length > 0) throw new Error(`Invalid configuration: ${refusals.join('; ')}`);
 let tracing: TracingHandle | null = null;

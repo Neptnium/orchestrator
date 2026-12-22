@@ -130,27 +130,34 @@ the upgrade: an env file the previous release started with starts this one.
 - **A value that is not valid** is never applied, and in most cases no
   longer stops the server. For a setting that was not imported yet, the
   start logs an error, `environment variables refused`, with the variable,
-  the page where the setting is saved and what applies instead. Nothing is
-  imported for it, and the stricter value applies: the setting's default;
-  for model access, through the gateway only; for the allowed hosts, the
-  built-in list alone; for the isolation, hardened; for the registries and
-  Dockerfile builds, none. For a constant, or a setting imported at an
-  earlier start, the start logs the warning
+  the page where the setting is saved and what applies instead. That is
+  always the setting's default, where it is at least as strict as anything
+  the value could have asked: for the allowed hosts, the built-in list alone
+  when the value named it (`default`) or asked for everything (`*`); for
+  the registries and Dockerfile builds, none; for the largest sandbox, the
+  starting size. Nothing is stored for it. For a constant, or a setting
+  imported at an earlier start, the start logs the warning
   `environment variables not valid`: the built-in value or the saved setting
   applies.
-- **Three values still stop the server**, as they did before, while their
-  setting was not imported yet: no stricter value can stand in for them, and
-  they say where data goes or who may sign in. They are
-  `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`
-  when they are not an address (the vendor's own address would receive what
-  you meant for your gateway), `ORCH_SESSION_TTL_HOURS` when it is not a
-  whole number of hours (the default could keep people signed in longer),
-  and an `ORCH_EGRESS_ALLOWLIST` with a rule that is not one when the list
-  replaced the built-in list (it has neither the word `default` nor a bare
-  `*`; the built-in list could open hosts you had closed). The error names
-  the variable and the page. Correct the value or remove it. An installation
-  that runs today holds none of these values, and after the import the
-  variable is ignored whatever it says.
+- **Five kinds of values still stop the server**, as they did before, while
+  their setting was not imported yet. They decide where data goes, who may
+  sign in or how sandboxes are isolated, and their default could be more
+  open than what you asked:
+  - `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`
+    that are not an address: the vendor's own address would receive what
+    you meant for your gateway;
+  - `ORCH_MODEL_GATEWAY_ONLY` that is not `true` or `false`;
+  - `ORCH_SANDBOX_PROFILE` that is not `standard` or `hardened`;
+  - `ORCH_SESSION_TTL_HOURS` that is not a whole number of hours: the
+    default could keep people signed in longer;
+  - an `ORCH_EGRESS_ALLOWLIST` with a rule that is not one, when the list
+    replaced the built-in list (it has neither the word `default` nor a bare
+    `*`): the built-in list could open hosts you had closed.
+
+  The error names the variable, the values it accepts and the page. The
+  server stops before it imports anything, so correct the value or remove
+  it, and start again. An installation that runs today holds none of these
+  values, and after the import the variable is ignored whatever it says.
 
 Once a start logs none of these messages for a variable, remove it from
 `.env`. The new `.env.example` shows what remains.

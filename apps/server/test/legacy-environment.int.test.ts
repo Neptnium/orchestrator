@@ -426,74 +426,111 @@ describe('a wildcard allowlist left in the environment', () => {
   });
 });
 
-describe('a gateway address that is not valid', () => {
-  const env = () =>
-    previousRelease({
-      ORCH_MODEL_GATEWAY_ONLY: 'true',
-      // Meant: the operator's own gateway. Not an address the server can use.
-      ORCH_MODEL_GATEWAY_ANTHROPIC_URL: 'gateway.internal:8443',
+/** Whether the settings tables exist, and what they hold: nothing before a first start. */
+async function storedBeforeAnyStart(): Promise<{ migrated: boolean; marks: Set<string> }> {
+  const db = createDatabase(database.url, 1);
+  try {
+    const tables = await sql<{ present: boolean }>`
+      select to_regclass('installation_settings') is not null as present
+    `.execute(db);
+    return {
+      migrated: tables.rows[0]?.present === true,
+      marks: await readImportMarks(database.url),
+    };
+  } finally {
+    await db.destroy();
+  }
+}
+
+describe.each([
+  {
+    // The vendor's own address would receive what was meant for the gateway.
+    name: 'a gateway address',
+    variable: 'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
+    invalid: 'gateway.internal:8443',
+    valid: 'https://gateway.internal:8443/anthropic',
+    area: 'agents',
+    key: 'agents.anthropicBaseUrl',
+    imported: 'https://gateway.internal:8443/anthropic',
+    page: 'Settings › Agents and models › Providers',
+    expected: /expected an http\(s\) URL/,
+  },
+  {
+    // Direct access could be more open than what was asked.
+    name: 'model access',
+    variable: 'ORCH_MODEL_GATEWAY_ONLY',
+    invalid: 'yes',
+    valid: 'true',
+    area: 'agents',
+    key: 'agents.gatewayOnly',
+    imported: true,
+    page: 'Settings › Agents and models › Model access',
+    expected: /expected true or false/,
+  },
+  {
+    // Standard isolation could be weaker than what was asked; hardened
+    // isolation, once imported, could stop every later start.
+    name: 'the isolation of sandboxes',
+    variable: 'ORCH_SANDBOX_PROFILE',
+    invalid: 'hardend',
+    valid: 'hardened',
+    area: 'sandboxes',
+    key: 'sandboxes.isolation',
+    imported: 'hardened',
+    page: 'Settings › Sandboxes › Isolation',
+    expected: /expected standard or hardened/,
+  },
+] as const)(
+  '$name that is not valid',
+  ({ variable, invalid, valid, area, key, imported, page, expected }) => {
+    it('stops the start and stores nothing, starts once corrected, and is ignored after the import', async () => {
+      // 1. Before the area's import is recorded, main.ts refuses to start:
+      // no value could stand in without being more open than what was asked.
+      const wrong = previousRelease({ [variable]: invalid });
+      const refusals = startUpRefusals(wrong, await readImportMarks(database.url));
+      expect(refusals).toHaveLength(1);
+      expect(refusals[0]).toMatch(new RegExp(`^${variable}: `));
+      expect(refusals[0]).toMatch(expected);
+      expect(refusals[0]).toContain(page);
+      expect(refusals[0]).not.toContain(invalid);
+      // The server never ran: no import, no mark, nothing stored. The
+      // import stays pending.
+      expect(await storedBeforeAnyStart()).toEqual({ migrated: false, marks: new Set() });
+
+      // 2. The operator corrects the variable and starts again: the value
+      // is imported, as if the first start had never been tried.
+      const corrected = await start(previousRelease({ [variable]: valid }));
+      expect(corrected.refusals).toEqual([]);
+      expect(corrected.live).toBe(200);
+      expect(corrected.ready).toBe(200);
+      expect(corrected.marks.has(area)).toBe(false);
+      expect(corrected.stored[key]).toEqual({ value: imported, source: 'imported' });
+      expect(corrected.notices).toEqual([]);
+
+      // 3. After the import the variable no longer decides: the same value
+      // that is not valid starts the server, with a warning naming the page,
+      // and the setting keeps what was imported.
+      const later = await start(wrong);
+      expect(later.marks.has(area)).toBe(true);
+      expect(later.refusals).toEqual([]);
+      expect(later.live).toBe(200);
+      expect(later.notices).toEqual([
+        { level: 'warn', message: NOT_VALID_MESSAGE, fields: { variables: [{ variable, page }] } },
+      ]);
+      expect(later.stored[key]).toEqual({ value: imported, source: 'imported' });
+      expect(later.settings[key]).toEqual(imported);
     });
 
-  it('stops the start while the environment still decides where model traffic goes', async () => {
-    // Before the Agents area's import is recorded: falling back to the
-    // vendor's address would send it what was meant for the gateway. The
-    // start is refused, as the previous release refused it, by main.ts.
-    const first = env();
-    const marks = await readImportMarks(database.url);
-    expect(marks.has('agents')).toBe(false);
-    const refusals = startUpRefusals(first, marks);
-    expect(refusals).toEqual([
-      expect.stringMatching(
-        /^ORCH_MODEL_GATEWAY_ANTHROPIC_URL: expected an http\(s\) URL .*Settings › Agents and models › Providers/,
-      ),
-    ]);
-    expect(refusals.join(' ')).not.toContain('gateway.internal');
-    // No server ran: nothing was imported, for this setting or any other.
-    const db = createDatabase(database.url, 1);
-    try {
-      const tables = await sql<{ present: boolean }>`
-        select to_regclass('installation_settings') is not null as present
-      `.execute(db);
-      expect(tables.rows[0]?.present).toBe(false);
-    } finally {
-      await db.destroy();
-    }
-  });
-
-  it('is ignored once the Agents area was imported, whatever it says', async () => {
-    // A first start with a valid environment imports the area...
-    const valid = previousRelease({
-      ORCH_MODEL_GATEWAY_ONLY: 'true',
-      ORCH_MODEL_GATEWAY_ANTHROPIC_URL: 'https://gateway.internal:8443/anthropic',
+    it('starts when the variable is removed instead of corrected', async () => {
+      const wrong = previousRelease({ [variable]: invalid });
+      expect(startUpRefusals(wrong, await readImportMarks(database.url))).toHaveLength(1);
+      const { [variable]: _removed, ...removed } = wrong;
+      const started = await start(removed);
+      expect(started.refusals).toEqual([]);
+      expect(started.live).toBe(200);
+      // Nothing was ever stored for the setting: its default applies.
+      expect(started.stored).not.toHaveProperty(key);
+      expect(started.settings[key]).toEqual(defaultInstallationSettings()[key]);
     });
-    const imported = await start(valid);
-    expect(imported.refusals).toEqual([]);
-    expect(imported.settings['agents.anthropicBaseUrl']).toBe(
-      'https://gateway.internal:8443/anthropic',
-    );
-    // ...then the variable no longer decides: a value that is not valid is a
-    // warning naming the page, and model traffic keeps the address saved there.
-    const later = await start(env());
-    expect(later.marks.has('agents')).toBe(true);
-    expect(later.refusals).toEqual([]);
-    expect(later.live).toBe(200);
-    expect(later.notices).toEqual([
-      {
-        level: 'warn',
-        message: NOT_VALID_MESSAGE,
-        fields: {
-          variables: [
-            {
-              variable: 'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
-              page: 'Settings › Agents and models › Providers',
-            },
-          ],
-        },
-      },
-    ]);
-    expect(later.settings['agents.anthropicBaseUrl']).toBe(
-      'https://gateway.internal:8443/anthropic',
-    );
-    expect(later.settings['agents.gatewayOnly']).toBe(true);
-  });
-});
+  },
+);

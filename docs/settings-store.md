@@ -104,12 +104,14 @@ The values the import compares come from
 left the environment apart from the hosting configuration. A value that is
 not valid is never applied or imported: until the setting's area is
 imported the start logs an error (`environment variables refused`, naming
-the variable, its page and what applies instead) and the stricter value
-applies; afterwards the variable is ignored with a warning
-(`environment variables not valid`). Where no stricter value exists (a
-gateway address, the login lifetime, an allowlist that replaced the
+the variable, its page and what applies instead) and the setting's default
+applies, which is never stored; afterwards the variable is ignored with a
+warning (`environment variables not valid`). Where the default could be
+more open than what was asked (a gateway address, model access, the
+isolation of sandboxes, the login lifetime, an allowlist that replaced the
 built-in list) the start is refused until the area is imported, as it was
-before (`startUpRefusals`). The same file
+before (`startUpRefusals`): the server stops before the import, so nothing
+is stored and a corrected variable is read at the next start. The same file
 holds the limits that became constants (see
 [Upgrading](upgrade.md#environment-cleanup)).
 

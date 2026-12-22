@@ -222,7 +222,8 @@ const ConfigSchema = z.object({
   ANTHROPIC_API_KEY: optional(z.string()),
   OPENAI_API_KEY: optional(z.string()),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
-  ORCH_FAKE_AGENT_ENABLED: bool.optional(),
+  // Empty means not set: compose passes it through as the .env wrote it.
+  ORCH_FAKE_AGENT_ENABLED: optional(bool),
   ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
   ORCH_RUNNER_TLS_PORT: z.coerce.number().int().min(0).max(65535).default(3443),
   ORCH_RUNNER_CA_CERT: optional(z.string()),

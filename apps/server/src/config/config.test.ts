@@ -6,7 +6,7 @@ import { APP_SLUG, MAX_BROWSER_FRAME_RATE } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { LARGEST_BROWSER_FRAME_BYTES } from '../browser/frame-rate-limiter.js';
 import { DEFAULT_GITHUB_API_URL, loadConfig, retiredAgentHostVariables } from './config.js';
-import { legacyVariableDefault, REFUSED_MESSAGE } from './legacy-environment.js';
+import { legacyVariableDefault, REFUSED_MESSAGE, startUpRefusals } from './legacy-environment.js';
 import { HARDENED_UNGUARDED_MESSAGE, startUpNotices } from './start-up-notices.js';
 
 const base = {
@@ -44,6 +44,10 @@ describe('config', () => {
     expect(
       loadConfig({ ...base, NODE_ENV: 'development', ORCH_FAKE_AGENT_ENABLED: 'false' })
         .fakeAgentEnabled,
+    ).toBe(false);
+    // Compose passes the variable as the .env wrote it: an empty line means not set.
+    expect(
+      loadConfig({ ...base, NODE_ENV: 'production', ORCH_FAKE_AGENT_ENABLED: '' }).fakeAgentEnabled,
     ).toBe(false);
   });
 
@@ -169,26 +173,26 @@ describe('config', () => {
     expect(startUpNotices(docker, loadConfig(docker), new Set())).toEqual([]);
   });
 
-  it('never weakens the isolation for a profile that is not valid', () => {
+  it('refuses to start on a profile that is not valid, until the isolation was imported', () => {
+    // Standard isolation could be weaker than what was meant, and hardened
+    // isolation, once imported, would stop every later start on a host that
+    // cannot run it, whatever the variable says by then. So nothing stands
+    // in: the start is refused before anything is stored.
     const env = { ...base, ORCH_SANDBOX_PROFILE: 'hardend' };
-    expect(loadConfig(env).sandbox.profile).toBe('hardened');
-    expect(startUpNotices(env, loadConfig(env), new Set())).toEqual([
-      {
-        level: 'error',
-        message: REFUSED_MESSAGE,
-        fields: {
-          variables: [
-            {
-              variable: 'ORCH_SANDBOX_PROFILE',
-              page: 'Settings › Sandboxes › Isolation',
-              // The log says what the server runs with instead.
-              applies: 'hardened isolation',
-            },
-          ],
-        },
-      },
+    expect(loadConfig(env).sandbox.profile).toBe('standard');
+    expect(startUpRefusals(env)).toEqual([
+      'ORCH_SANDBOX_PROFILE: expected standard or hardened. ' +
+        'Correct it, or remove it and set Settings › Sandboxes › Isolation in the app',
     ]);
-    expect(loadConfig(base).sandbox.profile).toBe('standard');
+    expect(startUpNotices(env, loadConfig(env), new Set())).toEqual([]);
+    // Corrected or removed, the server starts.
+    expect(startUpRefusals({ ...base, ORCH_SANDBOX_PROFILE: 'hardened' })).toEqual([]);
+    expect(startUpRefusals(base)).toEqual([]);
+    // Once the Sandboxes area was imported its page decides: the variable is ignored.
+    expect(startUpRefusals(env, new Set(['sandboxes']))).toEqual([]);
+    expect(
+      startUpNotices(env, loadConfig(env), new Set(['sandboxes'])).map(({ level }) => level),
+    ).toEqual(['warn']);
   });
 
   it('starts when the sandbox size variables no longer agree', () => {

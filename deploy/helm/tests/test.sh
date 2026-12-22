@@ -71,9 +71,18 @@ for variable in ORCH_SANDBOX_ORPHAN_STOP_MINUTES ORCH_FAKE_AGENT_ENABLED; do
     fi
   done
 done
+# An explicit false is rendered too: the entry wins over the same name in
+# server.existingSecret, as it did when the chart always rendered it.
 helm template chart "$chart" --namespace chart-app --kube-version "$kube_version" \
   -f "$tests/external.yaml" --set server.fakeAgentEnabled=false > "$temp/fake-off.snap"
-diff -u "$tests/external.snap" "$temp/fake-off.snap"
+grep -A1 -F 'name: ORCH_FAKE_AGENT_ENABLED' "$temp/fake-off.snap" | grep -Fq 'value: "false"' || {
+  printf '%s\n' 'Expected server.fakeAgentEnabled=false to render ORCH_FAKE_AGENT_ENABLED=false.' >&2
+  exit 1
+}
+grep -A1 -F 'name: ORCH_FAKE_AGENT_ENABLED' "$temp/deprecated.snap" | grep -Fq 'value: "true"' || {
+  printf '%s\n' 'Expected server.fakeAgentEnabled=true to render ORCH_FAKE_AGENT_ENABLED=true.' >&2
+  exit 1
+}
 
 # Sandbox sizes and isolation are settings of the app now. The chart passes
 # what an older values file still sets, for the one-time import, and nothing

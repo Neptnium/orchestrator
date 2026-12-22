@@ -55,18 +55,18 @@ export interface LegacyVariable<Value> {
    */
   readonly builtIn?: (env: NodeJS.ProcessEnv) => Value;
   /**
-   * The value when the variable holds something that is not valid, for a
-   * setting whose default is the permissive side: the restrictive value,
-   * rather than a guess at what was meant. The default otherwise.
+   * What the server runs with when the value is refused, in words, for the
+   * log. It is always the setting's default, which is never stored: a
+   * stand-in that was imported would stay after the variable is corrected.
    */
-  readonly whenRefused?: Value;
-  /** What the server runs with when the value is refused, in words, for the log. */
   readonly applies?: string;
   /**
-   * Set for a variable that says where data goes or who may sign in, when
-   * no stricter value can stand in for one that is not valid: such a value
+   * Set for a variable that decides where data goes, who may sign in or
+   * how sandboxes are isolated, when its default is not at least as strict
+   * as anything a value could have asked: a value that is not valid then
    * stops the start while the environment still decides the setting, as it
-   * always did, instead of falling back to something more open.
+   * always did. Nothing is imported, so correcting or removing the
+   * variable and starting again works.
    */
   readonly stopsStart?: {
     /** Tells whether a value that is not valid has no stricter stand-in. */
@@ -87,7 +87,7 @@ function constant<Value>(
 function setting<Value>(
   value: NoInfer<Value>,
   schema: z.ZodType<Value>,
-  refusal: Pick<LegacyVariable<NoInfer<Value>>, 'whenRefused' | 'applies' | 'stopsStart'> = {},
+  refusal: Pick<LegacyVariable<NoInfer<Value>>, 'applies' | 'stopsStart'> = {},
 ): LegacyVariable<Value> {
   return { kind: 'setting', schema, value, ...refusal };
 }
@@ -255,10 +255,10 @@ export const LEGACY_VARIABLES = {
   ORCH_SANDBOX_PIDS_LIMIT: setting(512, integer(16)),
   ORCH_MAX_SANDBOXES: setting(5, integer(1)),
   ORCH_SANDBOX_IDLE_STOP_MINUTES: setting(0, z.coerce.number().min(0).max(525_600)),
-  // Not valid: hardened, the restrictive side (a host that cannot run it says so).
+  // Not valid: standard isolation could be weaker than what was asked, and
+  // hardened isolation, once imported, could stop every later start.
   ORCH_SANDBOX_PROFILE: setting<SandboxProfile>('standard', SandboxProfileSchema, {
-    whenRefused: 'hardened',
-    applies: 'hardened isolation',
+    stopsStart: { when: () => true, expected: 'standard or hardened' },
   }),
   // Not valid: no registry and no build, which are the defaults.
   ORCH_SANDBOX_ALLOWED_REGISTRIES: setting<string[]>([], registries, { applies: 'no registry' }),
@@ -289,9 +289,9 @@ export const LEGACY_VARIABLES = {
   ORCH_MODEL_USAGE_RETENTION_DAYS: setting(400, integer(1)),
   // Settings › Agents and models.
   // Not valid: agents go through the gateway, the restrictive side.
+  // Not valid: direct access could be more open than what was asked.
   ORCH_MODEL_GATEWAY_ONLY: setting(false, booleanVariable, {
-    whenRefused: true,
-    applies: 'model access through the gateway only',
+    stopsStart: { when: () => true, expected: 'true or false' },
   }),
   // Not valid: an address has no stricter stand-in, and the vendor's own
   // address would send there what was meant for the operator's gateway.
@@ -376,11 +376,10 @@ export function legacyVariableDefault<Name extends LegacyVariableName>(
  * @remarks
  * An empty value means "not set", as compose passes `NAME=` for a variable
  * it interpolates from nothing. A value its schema refuses is never
- * applied and is listed: a variable the server no longer needs must not
- * stop it. The value in effect is then the built-in one, the setting's
- * default, or the restrictive value where the default is the permissive
- * side (an allowlist stays the built-in list, model access goes through the
- * gateway).
+ * applied and is listed. The value in effect is then the built-in one or
+ * the setting's default, which the import never stores. Where that default
+ * could be more open than what was asked, the variable is also listed as
+ * stopping the start ({@link startUpRefusals}).
  * @param env - Environment, usually `process.env`.
  * @returns The values in effect and the variables to report.
  */
@@ -404,8 +403,8 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
       parsed.success &&
       (parsed.data as number) < 0.001;
     if (!parsed.success || tooSmall) {
-      // Never the value that was written, and never a guess: the safe side.
-      if (variable.whenRefused !== undefined) values[name] = variable.whenRefused;
+      // Never the value that was written, and never a guess: the built-in
+      // value or the setting's default stays, which the import never stores.
       invalid.push(name);
       if (variable.stopsStart?.when(raw) === true) stopping.push(name);
       continue;
@@ -440,7 +439,7 @@ export const DEPRECATED_MESSAGE =
 
 /** Message of the notice about values refused before their setting was imported. */
 export const REFUSED_MESSAGE =
-  'environment variables refused: their values are not valid. Nothing of them was applied or imported: the stricter value named for each applies until the setting is saved in the app';
+  'environment variables refused: their values are not valid. Nothing of them was applied or imported: the default named for each, which is at least as strict, applies until the setting is saved in the app';
 
 /** Message of the notice about values that are not valid and no longer matter. */
 export const NOT_VALID_MESSAGE =
@@ -541,21 +540,29 @@ export function legacyEnvironmentNotices(
 
 /**
  * Lists the values that must stop the start: not valid, for a setting the
- * environment still decides, and with no stricter value to stand in.
+ * environment still decides, and whose default could be more open than
+ * what was asked.
  *
  * @remarks
  * The one exception to "a variable that left the environment never stops
- * the server". It concerns where data goes and who may sign in: the address
- * the model gateway relays to (the vendor's own address would receive what
- * was meant for the operator's gateway), how long a login lasts, and an
- * allowlist that replaced the built-in list. The previous release refused
- * the same values at start-up, so no running installation holds one. Once
- * the setting's area is imported the variable is ignored whatever it says,
- * and {@link legacyEnvironmentNotices} reports it as a warning.
+ * the server". It concerns where data goes, who may sign in and how
+ * sandboxes are isolated: the address the model gateway relays to (the
+ * vendor's own address would receive what was meant for the operator's
+ * gateway), whether agents must go through the gateway, the isolation of
+ * sandboxes, how long a login lasts, and an allowlist that replaced the
+ * built-in list. The previous release refused the same values at start-up,
+ * so no running installation holds one.
+ *
+ * The start stops before the server runs its imports: nothing of the area
+ * is stored, so correcting or removing the variable and starting again
+ * works. A stand-in value is never imported for these, because an imported
+ * value stays whatever the variable says afterwards. Once the setting's
+ * area is imported the variable is ignored whatever it says, and
+ * {@link legacyEnvironmentNotices} reports it as a warning.
  * @param env - Environment, usually `process.env`.
  * @param imported - Areas whose import was recorded before this start.
  *   Without it every area counts as not imported, the strict side.
- * @returns One message per variable, naming it, what a valid value is and
+ * @returns One message per variable, naming it, the values it accepts and
  *   the page that holds the setting; never the value. Empty when the server
  *   may start.
  */

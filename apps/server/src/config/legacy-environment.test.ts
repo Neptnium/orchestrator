@@ -6,7 +6,7 @@ import {
   MAX_BROWSER_FRAME_RATE,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
-import { areasServedFromStore } from '../settings/areas/index.js';
+import { areasServedFromStore, environmentSettings } from '../settings/areas/index.js';
 import { loadConfig } from './config.js';
 import {
   AGENT_DEADLINE_VARIABLES,
@@ -149,23 +149,22 @@ describe('variables that left the environment', () => {
     expect(JSON.stringify(warnings)).not.toMatch(/250|"25"/);
   });
 
-  it('never applies a value that is not valid, and starts when a stricter value can stand in', () => {
+  it('never applies a value that is not valid, and starts when the default is at least as strict', () => {
     const env = {
       ...base,
       ORCH_MONITOR_INTERVAL_MS: '5',
       ORCH_AGENT_STOP_GRACE_MS: 'soon',
       ORCH_EGRESS_ALLOWLIST: 'default,not a host!',
       ORCH_AUDIT_RETENTION_DAYS: 'forever',
-      ORCH_SANDBOX_PROFILE: 'hardend',
+      ORCH_SANDBOX_ALLOWED_REGISTRIES: 'registry.example.com,not a registry!',
     };
     const config = loadConfig(env);
     const fresh = loadConfig(base);
-    expect(plain({ ...config, sandbox: { ...config.sandbox, profile: 'standard' } })).toEqual(
-      plain(fresh),
-    );
+    // Exactly the server of an environment without these variables.
+    expect(plain(config)).toEqual(plain(fresh));
     expect(config.sandbox.monitorIntervalMs).toBe(2000);
     expect(config.sandbox.runnerEnv).not.toHaveProperty('ORCH_AGENT_STOP_GRACE_MS');
-    expect(config.sandbox.profile).toBe('hardened');
+    expect([...config.sandbox.allowedRegistries]).toEqual([]);
     expect(startUpRefusals(env)).toEqual([]);
 
     // Before the import of their area the environment would still have
@@ -174,9 +173,9 @@ describe('variables that left the environment', () => {
     // constant's built-in value applies anyway.
     const settings = [
       {
-        variable: 'ORCH_SANDBOX_PROFILE',
-        page: 'Settings › Sandboxes › Isolation',
-        applies: 'hardened isolation',
+        variable: 'ORCH_SANDBOX_ALLOWED_REGISTRIES',
+        page: 'Settings › Sandboxes › Project images',
+        applies: 'no registry',
       },
       {
         variable: 'ORCH_EGRESS_ALLOWLIST',
@@ -213,7 +212,65 @@ describe('variables that left the environment', () => {
     const all = new Set(['sandboxes', 'network', 'data']);
     expect(legacyEnvironmentNotices(env, all).map(({ level }) => level)).toEqual(['warn']);
     // Names, pages and what applies only.
-    expect(JSON.stringify(legacyEnvironmentNotices(env))).not.toMatch(/forever|hardend|not a host/);
+    expect(JSON.stringify(legacyEnvironmentNotices(env))).not.toMatch(
+      /forever|not a registry|not a host/,
+    );
+  });
+
+  it('never hands the import a stand-in for a value that is not valid', () => {
+    // A value the import stored would stay after the variable is corrected.
+    // So a refused value either stops the start, or leaves exactly what an
+    // environment without the variable gives: the default, never stored.
+    const samples: Partial<Record<LegacyVariableName, string[]>> = {
+      ORCH_SANDBOX_CPUS: ['0', 'two'],
+      ORCH_SANDBOX_MEMORY_MB: ['1', '1.5'],
+      ORCH_SANDBOX_RESOURCE_MAX: ['4', '{"cpus":4}', 'not json'],
+      ORCH_SANDBOX_PIDS_LIMIT: ['4'],
+      ORCH_MAX_SANDBOXES: ['0'],
+      ORCH_SANDBOX_IDLE_STOP_MINUTES: ['-1'],
+      ORCH_SANDBOX_PROFILE: ['hardend', 'HARDENED'],
+      ORCH_SANDBOX_ALLOWED_REGISTRIES: ['registry.example.com,not a registry!'],
+      ORCH_SANDBOX_DOCKERFILE_BUILDS: ['yes'],
+      ORCH_SESSION_TTL_HOURS: ['0', '0.5'],
+      ORCH_EGRESS_ALLOWLIST: ['*', 'default,*', 'registry.internal,not a host!', '*.com'],
+      ORCH_SESSION_HISTORY_MAX_BYTES: ['1'],
+      ORCH_BLOB_MAX_SESSION_BYTES: ['0'],
+      ORCH_BLOB_MAX_STORE_BYTES: ['-1'],
+      ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES: ['x'],
+      ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: ['never'],
+      ORCH_AUDIT_RETENTION_DAYS: ['forever'],
+      ORCH_MODEL_USAGE_RETENTION_DAYS: ['0'],
+      ORCH_MODEL_GATEWAY_ONLY: ['yes', 'TRUE'],
+      ORCH_MODEL_GATEWAY_ANTHROPIC_URL: ['gateway.internal:8443'],
+      ORCH_MODEL_GATEWAY_OPENAI_URL: ['ftp://models.example'],
+    };
+    // Every variable that became a setting has a sample.
+    expect(Object.keys(samples).sort()).toEqual([...only('setting')].sort());
+    const defaults = environmentSettings(loadConfig(base));
+    const stopping: string[] = [];
+    for (const [variable, values] of Object.entries(samples)) {
+      for (const value of values) {
+        const env = { ...base, [variable]: value };
+        expect(readLegacyEnvironment(env).invalid, `${variable}=${value}`).toEqual([variable]);
+        // What the import would compare with the store: the defaults, so nothing to write.
+        expect(environmentSettings(loadConfig(env)), `${variable}=${value}`).toEqual(defaults);
+        if (startUpRefusals(env).length > 0) stopping.push(`${variable}=${value}`);
+      }
+    }
+    // The ones that decide where data goes, who may sign in or the
+    // isolation, and whose default could be more open than what was asked.
+    expect(stopping).toEqual([
+      'ORCH_SANDBOX_PROFILE=hardend',
+      'ORCH_SANDBOX_PROFILE=HARDENED',
+      'ORCH_SESSION_TTL_HOURS=0',
+      'ORCH_SESSION_TTL_HOURS=0.5',
+      'ORCH_EGRESS_ALLOWLIST=registry.internal,not a host!',
+      'ORCH_EGRESS_ALLOWLIST=*.com',
+      'ORCH_MODEL_GATEWAY_ONLY=yes',
+      'ORCH_MODEL_GATEWAY_ONLY=TRUE',
+      'ORCH_MODEL_GATEWAY_ANTHROPIC_URL=gateway.internal:8443',
+      'ORCH_MODEL_GATEWAY_OPENAI_URL=ftp://models.example',
+    ]);
   });
 
   it('keeps refusing to start where no stricter value exists, until the setting is imported', () => {
@@ -223,6 +280,11 @@ describe('variables that left the environment', () => {
       // The vendor's own address would receive what was meant for a gateway.
       ['ORCH_MODEL_GATEWAY_ANTHROPIC_URL', 'gateway.internal:8443', 'agents', 'Providers'],
       ['ORCH_MODEL_GATEWAY_OPENAI_URL', 'ftp://models.example', 'agents', 'Providers'],
+      // Direct access could be more open than what was asked.
+      ['ORCH_MODEL_GATEWAY_ONLY', 'yes', 'agents', 'Model access'],
+      // Standard isolation could be weaker than what was asked; hardened
+      // isolation, once imported, could stop every later start.
+      ['ORCH_SANDBOX_PROFILE', 'hardend', 'sandboxes', 'Isolation'],
       // The default (30 days) could be longer than what was asked.
       ['ORCH_SESSION_TTL_HOURS', '0.5', 'signIn', 'Stay signed in for'],
       // A list that replaced the built-in one may be narrower than it.
@@ -274,37 +336,18 @@ describe('variables that left the environment', () => {
     ).toEqual([]);
   });
 
-  it('falls back to the restrictive side when the default is the permissive one', () => {
-    // Model access: a value that is not valid cannot mean "direct access".
-    for (const value of ['yes', 'TRUE', 'on', 'flase']) {
-      const env = { ...base, ORCH_MODEL_GATEWAY_ONLY: value };
-      expect(loadConfig(env).modelGateway.only, value).toBe(true);
-      expect(startUpRefusals(env)).toEqual([]);
-      expect(legacyEnvironmentNotices(env)).toEqual([
-        {
-          level: 'error',
-          message: REFUSED_MESSAGE,
-          fields: {
-            variables: [
-              {
-                variable: 'ORCH_MODEL_GATEWAY_ONLY',
-                page: 'Settings › Agents and models › Model access',
-                applies: 'model access through the gateway only',
-              },
-            ],
-          },
-        },
-      ]);
-    }
-    expect(loadConfig(base).modelGateway.only).toBe(false);
-    expect(loadConfig({ ...base, ORCH_MODEL_GATEWAY_ONLY: 'false' }).modelGateway.only).toBe(false);
-    // Allowed hosts: a value that named the built-in list, or asked for
-    // everything, falls back to the built-in list alone, which is stricter.
+  it('falls back to the built-in list for an allowlist that named it or asked for everything', () => {
     for (const value of ['*', 'default,*', 'default,https://example.com/path', 'a.example,*']) {
       const env = { ...base, ORCH_EGRESS_ALLOWLIST: value };
       expect(loadConfig(env).egress.allowlist, value).toEqual(loadConfig(base).egress.allowlist);
       expect(startUpRefusals(env), value).toEqual([]);
     }
+    // The values the previous release accepted keep their meaning.
+    expect(loadConfig({ ...base, ORCH_MODEL_GATEWAY_ONLY: 'true' }).modelGateway.only).toBe(true);
+    expect(loadConfig({ ...base, ORCH_MODEL_GATEWAY_ONLY: '0' }).modelGateway.only).toBe(false);
+    expect(loadConfig({ ...base, ORCH_SANDBOX_PROFILE: 'hardened' }).sandbox.profile).toBe(
+      'hardened',
+    );
   });
 
   it('still gives the import the value of a variable that became a setting', () => {
