@@ -203,8 +203,9 @@ describe('start-up', () => {
       [undefined, undefined],
     ] as const) {
       const overrides = cpus === undefined ? undefined : { ORCH_SANDBOX_CPUS: cpus };
-      const server = await startTestServer(config(overrides), new StubSandboxProvider());
-      await server.close();
+      // The import each start runs, for an area not read from the store yet
+      // (the sandboxes area is: its own start would import it for good).
+      await importEnvironmentSettings(db, config(overrides), { served: new Set() });
       expect((await rows())['sandboxes.defaultCpus']?.value).toBe(expected);
     }
   });
@@ -235,11 +236,14 @@ describe('start-up', () => {
 describe('the import', () => {
   it('leaves a value saved in the app, whatever the environment says', async () => {
     const admin = await createAdmin();
-    await importEnvironmentSettings(db, config({ ORCH_SANDBOX_CPUS: '4' }));
+    // While the area is not read from the store: once it is, a differing
+    // variable is reported as ignored.
+    const mirroring = { served: new Set<InstallationSettingArea>() };
+    await importEnvironmentSettings(db, config({ ORCH_SANDBOX_CPUS: '4' }), mirroring);
     expect(await writeInstallationSetting(db, 'sandboxes.defaultCpus', 8, admin.id)).toBe(8);
     const environments: Record<string, string>[] = [{ ORCH_SANDBOX_CPUS: '6' }, {}];
     for (const overrides of environments) {
-      const result = await importEnvironmentSettings(db, config(overrides));
+      const result = await importEnvironmentSettings(db, config(overrides), mirroring);
       expect(result.ignored).toEqual([]);
       expect((await rows())['sandboxes.defaultCpus']).toEqual({
         value: 8,
