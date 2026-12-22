@@ -1,8 +1,10 @@
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useShellLayout } from '../../shell/layout';
+import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import {
+  findSettingsLocation,
   matchSettings,
   SETTINGS_GROUPS,
   useSettingsSections,
@@ -16,6 +18,7 @@ const NAV_ITEM =
 /**
  * The settings sidebar, placed in the navigation drawer on phones. It stays
  * on screen for every settings page, personal, organization or instance.
+ * A section with tabs stays current on each of them.
  * @returns The search, the available sections in their groups (Personal,
  * Organization, Instance) and the Back control.
  */
@@ -28,15 +31,13 @@ export function SettingsNav() {
     const { section, rows } = matchSettings(entry, query);
     return section || rows.length > 0;
   };
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
   const all = [...sections.personal, ...sections.organization];
-  // A section is current on its own page and on the pages under it (a member's
-  // page under Members), whatever the query string (`?member=` on Usage), but
-  // a parent of other sections (Account, Overview) only on its own page.
-  const exact = new Set(
-    all
-      .filter(({ path }) => all.some((other) => other.path.startsWith(`${path}/`)))
-      .map(({ path }) => path),
-  );
+  // A section is current on each of its pages (its tabs) and on the pages
+  // under them (a member's page under People), whatever the query string
+  // (`?member=` on Usage), but a parent of other pages (Account, General)
+  // only on its own page.
+  const current = findSettingsLocation(all, pathname)?.section;
   const visible = all.filter(matches);
   const groups = SETTINGS_GROUPS.map(({ id, label }) => ({
     label,
@@ -77,9 +78,9 @@ export function SettingsNav() {
               <Link
                 key={path}
                 to={path}
-                activeOptions={{ exact: exact.has(path), includeSearch: false }}
-                className={NAV_ITEM}
-                activeProps={{ className: 'bg-selected text-ink!' }}
+                activeOptions={{ exact: true, includeSearch: false }}
+                aria-current={current?.path === path ? 'page' : undefined}
+                className={cx(NAV_ITEM, current?.path === path && 'bg-selected text-ink!')}
                 onClick={() => {
                   setQuery('');
                 }}

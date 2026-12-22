@@ -1,3 +1,4 @@
+import { SOURCE_CONTROL_SETTINGS_PAGE_PATH } from '@app/protocol';
 import type { Shot, ShotGroup } from '../../../../scripts/shots';
 import { organizationAccount } from '../../../../test/fixtures/v2/organizations/data.ts';
 import { project } from '../../../../test/fixtures/v2/shared/project.ts';
@@ -74,11 +75,12 @@ export default [
       },
       {
         name: 'policies-approvals',
-        route: '/settings/organization/policies',
+        // The approvals to merge are on Source control, under Merge rules.
+        route: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
         mock: { organizationAccount: organizationAccount('owner', true), approvalsPolicy: true },
         fullPage: false,
         waitFor: 'input[name="approvalsToMerge"]',
-        // Brings the "Pull requests" section into view.
+        // Brings the "Merge rules" section into view.
         clicks: ['input[name="approvalsToMerge"]'],
       },
       {
