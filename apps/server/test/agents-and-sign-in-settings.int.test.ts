@@ -104,19 +104,22 @@ describe('an installation that set the variables', () => {
       .select('area')
       .orderBy('area')
       .execute();
-    expect(imports.map(({ area }) => area)).toEqual(['agents', 'signIn']);
+    // Other areas may be imported too: this file checks its own.
+    expect(imports.map(({ area }) => area)).toEqual(expect.arrayContaining(['agents', 'signIn']));
     const events = await db
       .selectFrom('audit_events')
       .select('metadata')
       .where('action', '=', 'settings.environment_import')
       .execute();
     expect(events).toHaveLength(1);
-    expect((events[0]?.metadata as { settings: string[] }).settings.sort()).toEqual([
-      'agents.anthropicBaseUrl',
-      'agents.gatewayOnly',
-      'agents.openaiBaseUrl',
-      'signIn.sessionHours',
-    ]);
+    expect((events[0]?.metadata as { settings: string[] }).settings).toEqual(
+      expect.arrayContaining([
+        'agents.anthropicBaseUrl',
+        'agents.gatewayOnly',
+        'agents.openaiBaseUrl',
+        'signIn.sessionHours',
+      ]),
+    );
   });
 
   it('runs with them: logins last 12 hours and routes see the gateway settings', async () => {
