@@ -456,6 +456,19 @@ describe.each([
     expected: /expected an http\(s\) URL/,
   },
   {
+    // A Secret key that is present but not filled in: the previous release
+    // refused it, and reading it as "not set" would mean the vendor's address.
+    name: 'a gateway address set to nothing',
+    variable: 'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
+    invalid: '',
+    valid: 'https://gateway.internal:8443/anthropic',
+    area: 'agents',
+    key: 'agents.anthropicBaseUrl',
+    imported: 'https://gateway.internal:8443/anthropic',
+    page: 'Settings › Agents and models › Providers',
+    expected: /expected an http\(s\) URL/,
+  },
+  {
     // Direct access could be more open than what was asked.
     name: 'model access',
     variable: 'ORCH_MODEL_GATEWAY_ONLY',
@@ -492,7 +505,7 @@ describe.each([
       expect(refusals[0]).toMatch(new RegExp(`^${variable}: `));
       expect(refusals[0]).toMatch(expected);
       expect(refusals[0]).toContain(page);
-      expect(refusals[0]).not.toContain(invalid);
+      if (invalid !== '') expect(refusals[0]).not.toContain(invalid);
       // The server never ran: no import, no mark, nothing stored. The
       // import stays pending.
       expect(await storedBeforeAnyStart()).toEqual({ migrated: false, marks: new Set() });

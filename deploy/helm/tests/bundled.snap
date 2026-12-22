@@ -183,12 +183,18 @@ spec:
               value: "https://app.example.com"
             - name: ORCH_COOKIE_SECURE
               value: "true"
+            - name: ORCH_FAKE_AGENT_ENABLED
+              value: "false"
             - name: ORCH_INSTANCE_ID
               value: "chart-4e3a289c"
             - name: ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN
               value: "none"
+            - name: ORCH_SANDBOX_ORPHAN_STOP_MINUTES
+              value: "0"
             - name: ORCH_SANDBOX_PROVIDER
               value: kubernetes
+            - name: ORCH_SANDBOX_PROFILE
+              value: "standard"
             - name: ORCH_KUBERNETES_NAMESPACE
               value: "chart-sandboxes"
             - name: ORCH_KUBERNETES_SERVER_NAMESPACE
@@ -209,6 +215,12 @@ spec:
               value: "registry.example.com/orch/sandbox:0.1.0"
             - name: ORCH_SANDBOX_AGENTS_IMAGE
               value: "registry.example.com/orch/sandbox-agents:0.1.0"
+            - name: ORCH_SANDBOX_CPUS
+              value: "2"
+            - name: ORCH_SANDBOX_MEMORY_MB
+              value: "2048"
+            - name: ORCH_MAX_SANDBOXES
+              value: "5"
           startupProbe:
             httpGet:
               path: /api/health/live

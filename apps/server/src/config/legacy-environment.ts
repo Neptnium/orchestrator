@@ -73,6 +73,12 @@ export interface LegacyVariable<Value> {
     readonly when: (raw: string) => boolean;
     /** What a valid value looks like, for the message. */
     readonly expected: string;
+    /**
+     * True when the previous release refused the variable set to nothing
+     * (a Secret key that is present but not filled in), instead of reading
+     * it as not set: it still is a value that is not valid.
+     */
+    readonly refusesEmpty?: true;
   };
 }
 
@@ -258,7 +264,7 @@ export const LEGACY_VARIABLES = {
   // Not valid: standard isolation could be weaker than what was asked, and
   // hardened isolation, once imported, could stop every later start.
   ORCH_SANDBOX_PROFILE: setting<SandboxProfile>('standard', SandboxProfileSchema, {
-    stopsStart: { when: () => true, expected: 'standard or hardened' },
+    stopsStart: { when: () => true, expected: 'standard or hardened', refusesEmpty: true },
   }),
   // Not valid: no registry and no build, which are the defaults.
   ORCH_SANDBOX_ALLOWED_REGISTRIES: setting<string[]>([], registries, { applies: 'no registry' }),
@@ -268,7 +274,11 @@ export const LEGACY_VARIABLES = {
   // Settings › Sign-in.
   // Not valid: the default could keep people signed in longer than was asked.
   ORCH_SESSION_TTL_HOURS: setting(24 * 30, integer(1), {
-    stopsStart: { when: () => true, expected: 'a whole number of hours, 1 or more' },
+    stopsStart: {
+      when: () => true,
+      expected: 'a whole number of hours, 1 or more',
+      refusesEmpty: true,
+    },
   }),
   // Settings › Network.
   // Not valid: the built-in list alone, unless it could be more open than what was asked.
@@ -291,15 +301,15 @@ export const LEGACY_VARIABLES = {
   // Not valid: agents go through the gateway, the restrictive side.
   // Not valid: direct access could be more open than what was asked.
   ORCH_MODEL_GATEWAY_ONLY: setting(false, booleanVariable, {
-    stopsStart: { when: () => true, expected: 'true or false' },
+    stopsStart: { when: () => true, expected: 'true or false', refusesEmpty: true },
   }),
   // Not valid: an address has no stricter stand-in, and the vendor's own
   // address would send there what was meant for the operator's gateway.
   ORCH_MODEL_GATEWAY_ANTHROPIC_URL: setting('https://api.anthropic.com', upstreamUrl, {
-    stopsStart: { when: () => true, expected: UPSTREAM_URL_EXPECTED },
+    stopsStart: { when: () => true, expected: UPSTREAM_URL_EXPECTED, refusesEmpty: true },
   }),
   ORCH_MODEL_GATEWAY_OPENAI_URL: setting('https://api.openai.com', upstreamUrl, {
-    stopsStart: { when: () => true, expected: UPSTREAM_URL_EXPECTED },
+    stopsStart: { when: () => true, expected: UPSTREAM_URL_EXPECTED, refusesEmpty: true },
   }),
 } as const;
 
@@ -375,7 +385,11 @@ export function legacyVariableDefault<Name extends LegacyVariableName>(
  *
  * @remarks
  * An empty value means "not set", as compose passes `NAME=` for a variable
- * it interpolates from nothing. A value its schema refuses is never
+ * it interpolates from nothing. The exception is a variable that stops the
+ * start and that the previous release refused when empty (a gateway
+ * address, model access, the isolation, the login lifetime): set to
+ * nothing, it is not valid. Compose gives these four their former default
+ * for an empty line of `.env`, as its file always did. A value its schema refuses is never
  * applied and is listed. The value in effect is then the built-in one or
  * the setting's default, which the import never stores. Where that default
  * could be more open than what was asked, the variable is also listed as
@@ -394,7 +408,10 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
     const builtIn = legacyVariableDefault(name, env);
     values[name] = builtIn;
     const raw = env[name];
-    if (raw === undefined || raw === '') continue;
+    if (raw === undefined) continue;
+    // Set to nothing means not set, except where the previous release
+    // refused it: there it is a value like another, and not a valid one.
+    if (raw === '' && variable.stopsStart?.refusesEmpty !== true) continue;
     const parsed = variable.schema.safeParse(raw);
     // Kubernetes counts CPU in millicores: less than one would be a pod of `0m`.
     const tooSmall =

@@ -302,12 +302,8 @@ services:
       ORCH_SANDBOX_PIDS_LIMIT:
       ORCH_MAX_SANDBOXES:
       ORCH_SANDBOX_IDLE_STOP_MINUTES:
-      ORCH_SANDBOX_PROFILE:
       ORCH_SANDBOX_ALLOWED_REGISTRIES:
       ORCH_SANDBOX_DOCKERFILE_BUILDS:
-      ORCH_MODEL_GATEWAY_ONLY:
-      ORCH_MODEL_GATEWAY_ANTHROPIC_URL:
-      ORCH_MODEL_GATEWAY_OPENAI_URL:
       ORCH_MODEL_USAGE_RETENTION_DAYS:
       ORCH_SESSION_HISTORY_MAX_BYTES:
       ORCH_BLOB_MAX_SESSION_BYTES:
@@ -315,6 +311,13 @@ services:
       ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES:
       ORCH_ATTACHMENT_REFERENCED_TTL_HOURS:
       ORCH_AUDIT_RETENTION_DAYS:
+      # Four of them keep the default this file always gave them, so that an
+      # empty line of .env still reads as that default: set to nothing, they
+      # would be a value that is not valid. A default is never imported.
+      ORCH_SANDBOX_PROFILE: ${ORCH_SANDBOX_PROFILE:-standard}
+      ORCH_MODEL_GATEWAY_ONLY: ${ORCH_MODEL_GATEWAY_ONLY:-false}
+      ORCH_MODEL_GATEWAY_ANTHROPIC_URL: ${ORCH_MODEL_GATEWAY_ANTHROPIC_URL:-https://api.anthropic.com}
+      ORCH_MODEL_GATEWAY_OPENAI_URL: ${ORCH_MODEL_GATEWAY_OPENAI_URL:-https://api.openai.com}
       # The fake agent, for tests and demonstrations: off unless set.
       ORCH_FAKE_AGENT_ENABLED:
       ORCH_FAKE_SPEED:

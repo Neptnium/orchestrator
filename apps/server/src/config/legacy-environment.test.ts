@@ -370,12 +370,50 @@ describe('variables that left the environment', () => {
     ]);
   });
 
-  it('reads an empty value as not set, as compose passes NAME= for nothing', () => {
+  it('reads an empty value as not set, except where the previous release refused it', () => {
     const empty = Object.fromEntries(LEGACY_VARIABLE_NAMES.map((name) => [name, '']));
     const legacy = readLegacyEnvironment(empty);
     expect(legacy.set.size).toBe(0);
-    expect(legacy.invalid).toEqual([]);
+    // Never applied: the values are those of an environment without the variables.
     expect(legacy.values).toEqual(readLegacyEnvironment({}).values);
+    // A Secret key that is present but not filled in is a value like
+    // another for these five: the previous release stopped at start-up for
+    // it (an address that is not one, a boolean, a profile, a number of
+    // hours), and reading it as "not set" would open what it was meant to
+    // close. The allowlist was read as the built-in list when empty, and
+    // still is.
+    const refused = [
+      'ORCH_SANDBOX_PROFILE',
+      'ORCH_SESSION_TTL_HOURS',
+      'ORCH_MODEL_GATEWAY_ONLY',
+      'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
+      'ORCH_MODEL_GATEWAY_OPENAI_URL',
+    ];
+    expect(legacy.invalid).toEqual(refused);
+    expect(legacy.stopping).toEqual(refused);
+    for (const variable of refused) {
+      const env = { ...base, [variable]: '' };
+      // Before the import: the start is refused, and nothing is stored.
+      expect(startUpRefusals(env), variable).toEqual([
+        expect.stringMatching(new RegExp(`^${variable}: expected `)),
+      ]);
+      expect(environmentSettings(loadConfig(env)), variable).toEqual(
+        environmentSettings(loadConfig(base)),
+      );
+      // After it: ignored like any other value, with the warning.
+      const area = settingsByLegacyVariable().get(variable)?.area ?? '';
+      expect(startUpRefusals(env, new Set([area])), variable).toEqual([]);
+      expect(
+        legacyEnvironmentNotices(env, new Set([area])).map(({ level }) => level),
+        variable,
+      ).toEqual(['warn']);
+    }
+    // The model route of a server whose address variable is empty is never
+    // decided by a start: it stops before the import.
+    expect(startUpRefusals({ ...base, ORCH_MODEL_GATEWAY_ANTHROPIC_URL: '' })[0]).toContain(
+      'Settings › Agents and models › Providers',
+    );
+    expect(startUpRefusals({ ...base, ORCH_EGRESS_ALLOWLIST: '' })).toEqual([]);
   });
 
   it('suspends an orphan Docker sandbox after 30 minutes, and never a Kubernetes pod', () => {

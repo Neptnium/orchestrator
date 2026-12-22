@@ -116,8 +116,11 @@ setting changed in the app.
 the upgrade: an env file the previous release started with starts this one.
 
 - **Compose** still passes these variables, now without a default: one
-  reaches the server only when your `.env` sets it. A variable you had put
-  in the secrets file is read as before.
+  reaches the server only when your `.env` sets it. Four keep the default
+  the compose file always gave them (`ORCH_SANDBOX_PROFILE`,
+  `ORCH_MODEL_GATEWAY_ONLY` and the two `ORCH_MODEL_GATEWAY_*_URL`), so that
+  an empty line of `.env` still reads as that default. A variable you had
+  put in the secrets file is read as before.
 - **A variable that became a setting** is imported once
   ([above](#settings-copied-from-the-environment)): the start-up log names
   it and the page that now holds it. After that it is ignored; if it still
@@ -154,6 +157,9 @@ the upgrade: an env file the previous release started with starts this one.
     replaced the built-in list (it has neither the word `default` nor a bare
     `*`): the built-in list could open hosts you had closed.
 
+  One of the first four set to nothing (a Secret key that is present but
+  not filled in) counts as a value that is not valid, as it did before;
+  compose gives them their former default for an empty line of `.env`.
   The error names the variable, the values it accepts and the page. The
   server stops before it imports anything, so correct the value or remove
   it, and start again. An installation that runs today holds none of these
@@ -257,11 +263,14 @@ Other changes to the example files and the deployment:
 - **Helm.** `server.fakeAgentEnabled`, `sandbox.orphanStopMinutes`,
   `sandbox.profile`, `sandbox.cpus`, `sandbox.memoryMiB`,
   `sandbox.resourceMax` and `sandbox.maxActive` left `values.yaml`. A values
-  file that sets them still installs. The fake agent is offered when the
-  first is `true`; the second is passed to the server as the deprecated
-  variable above; the sandbox values are passed once for the import into
-  Settings › Sandboxes, and `sandbox.profile=hardened` still requires
-  `sandbox.podPidsLimit`.
+  file that sets them still installs, and its values are passed to the
+  server: the sandbox values are imported once into Settings › Sandboxes,
+  and `sandbox.profile=hardened` still requires `sandbox.podPidsLimit`.
+  When your values file is silent, the chart still writes these entries
+  with their former defaults, as it always did, so that they keep taking
+  precedence over the same names in `server.existingSecret`: a key of that
+  Secret the chart used to mask does not start to apply. A default is never
+  imported.
 
 ## Projects adding their own hosts
 

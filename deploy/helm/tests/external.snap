@@ -95,6 +95,8 @@ spec:
               value: ""
             - name: ORCH_COOKIE_SECURE
               value: "false"
+            - name: ORCH_FAKE_AGENT_ENABLED
+              value: "false"
             - name: ORCH_INSTANCE_ID
               value: "chart-4e3a289c"
             - name: ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN
