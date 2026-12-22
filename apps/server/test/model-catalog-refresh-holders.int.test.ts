@@ -560,6 +560,105 @@ describe('what a refresh of a signed-in account stores', () => {
     ]);
   });
 
+  it('says what each model takes before any session, and keeps it when a session reports less', async () => {
+    const accountId = await signedIn();
+    await stale(accountId);
+    expect((await refresh(accountId)).status).toBe(202);
+    const windows = ['200k', '500k', '1m'];
+    // What the runner's probe reports: it selected every row in its own session.
+    const probed = [
+      {
+        id: 'default',
+        label: 'Default (Opus 5.6)',
+        isDefault: true,
+        featured: true,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        supportedOptions: { fastMode: true, ultracode: true, autoCompactWindows: windows },
+      },
+      {
+        id: 'sonnet',
+        label: 'Sonnet 5.6',
+        featured: true,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        supportedOptions: { fastMode: false, ultracode: true, autoCompactWindows: windows },
+      },
+      {
+        id: 'haiku',
+        label: 'Haiku 5.5',
+        featured: true,
+        supportedEfforts: ['low', 'medium', 'high'],
+        supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: [] },
+      },
+    ];
+    await finishProbe(await probeOf(accountId), probed);
+    const taken = async () =>
+      Object.fromEntries(
+        (
+          (await test.api.json<DriverInfo[]>('GET', `/api/drivers?accountId=${accountId}`)).find(
+            ({ id }) => id === 'claude-code',
+          )?.models ?? []
+        ).map(({ id, supportedEfforts, supportedOptions }) => [
+          id,
+          { supportedEfforts, supportedOptions },
+        ]),
+      );
+    const fromProbe = Object.fromEntries(
+      probed.map(({ id, supportedEfforts, supportedOptions }) => [
+        id,
+        { supportedEfforts, supportedOptions },
+      ]),
+    );
+    await waitFor(
+      async () => (Object.keys(await taken()).length === probed.length ? true : undefined),
+      'the probe result to be stored',
+    );
+    // The catalog a new chat reads, with no session and no sandbox.
+    expect(await taken()).toEqual(fromProbe);
+
+    // A session reports: it selected Sonnet only, and now Sonnet has a fast
+    // mode. It says nothing of the fast mode and Ultracode of the other rows.
+    await storeAccountCatalog(
+      test.db,
+      accountId,
+      [
+        {
+          id: 'default',
+          label: 'Default (Opus 5.6)',
+          isDefault: true,
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+          supportedOptions: { autoCompactWindows: ['200k', '500k', '1m'] },
+        },
+        {
+          id: 'sonnet',
+          label: 'Sonnet 5.6',
+          isDefault: false,
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+          supportedOptions: {
+            fastMode: true,
+            ultracode: true,
+            autoCompactWindows: ['200k', '500k', '1m'],
+          },
+        },
+        {
+          id: 'haiku',
+          label: 'Haiku 5.5',
+          isDefault: false,
+          supportedEfforts: ['low', 'medium', 'high'],
+          supportedOptions: { autoCompactWindows: [] },
+        },
+      ],
+      false,
+    );
+    expect(await taken()).toEqual({
+      ...fromProbe,
+      // What the session read wins; what it did not say is kept.
+      sonnet: {
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        supportedOptions: { fastMode: true, ultracode: true, autoCompactWindows: windows },
+      },
+    });
+  });
+
   it('keeps the older versions when a later refresh could not ask for them, and drops them on a real answer', async () => {
     const accountId = await signedIn();
     const byDefault = {

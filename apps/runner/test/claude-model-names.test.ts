@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { claudeModelName, initialClaudeModels } from '../src/drivers/claude-code-driver.js';
+import { claudeModelName, probeClaudeModels } from '../src/drivers/claude-code-driver.js';
 import type { AgentLoginConfig } from '../src/login/agent-login.js';
 import {
   claudeCandidateIds,
@@ -18,8 +18,22 @@ import { readLoginMetadata, readProbeModels } from '../src/login/login-metadata.
 
 /** What the fake commands answer. */
 interface Scenario {
-  /** Rows of the adapter's `model` option. */
-  rows: { value: string; name: string; description?: string }[];
+  /**
+   * Rows of the adapter's `model` option, with what the adapter offers once
+   * the row is the current model: its effort levels, fast mode, Ultracode.
+   * `refuses`: Claude Code refuses to select it.
+   */
+  rows: {
+    value: string;
+    name: string;
+    description?: string;
+    efforts?: string[];
+    fast?: boolean;
+    ultracode?: boolean;
+    refuses?: boolean;
+  }[];
+  /** Write each selection in the journal. */
+  noteSelections?: boolean;
   /** Rows of the native CLI's `list_models`. */
   native: { value: string; displayName: string; resolvedModel?: string; efforts?: string[] }[];
   /** Models Claude Code has itself; `null`: the adapter refuses the request. */
@@ -50,13 +64,53 @@ const FIXTURE = `
         return;
       }
       const answer = (result) => console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
-      if (method === 'initialize') return answer({ protocolVersion: params.protocolVersion });
+      // The options as adapter 0.119.2 builds them (session-config-options.js
+      // \`buildConfigOptions\`): the rows, each with its effort levels for a
+      // client that declared the AIR extension, then effort, fast mode and
+      // Ultracode of the CURRENT model only.
+      const toggle = (id) => ({
+        type: 'select', id, category: id === 'fast' ? 'speed' : 'model_config', name: id,
+        currentValue: 'off', options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }],
+      });
+      const optionsFor = (current) => {
+        const row = scenario.rows.find((candidate) => candidate.value === current);
+        if (row === undefined) return [];
+        return [
+          {
+            type: 'select', id: 'model', category: 'model', name: 'Model', currentValue: current,
+            options: scenario.rows.map(({ value, name, description, efforts }) => ({
+              value, name, ...(description === undefined ? {} : { description }),
+              ...(globalThis.air && efforts !== undefined && efforts.length > 0 ? { _meta: { jetbrains: {
+                air: { version: 1, reasoningEfforts: { values: efforts, recommended: efforts[0] } },
+              } } } : {}),
+            })),
+          },
+          ...(row.efforts === undefined || row.efforts.length === 0 ? [] : [{
+            type: 'select', id: 'effort', category: 'thought_level', name: 'Effort',
+            currentValue: 'default',
+            options: ['default', ...row.efforts].map((value) => ({ value, name: value })),
+          }]),
+          ...(row.fast === true ? [toggle('fast')] : []),
+          ...(row.ultracode === true ? [toggle('ultracode')] : []),
+        ];
+      };
+      if (method === 'initialize') {
+        globalThis.air = params.clientCapabilities?._meta?.jetbrains?.air !== undefined;
+        return answer({ protocolVersion: params.protocolVersion });
+      }
       if (method === 'session/new') {
         note('adapter session/new');
-        return answer({ sessionId: 'fixture', configOptions: scenario.rows.length === 0 ? [] : [{
-          type: 'select', id: 'model', category: 'model', name: 'Model',
-          currentValue: scenario.rows[0].value, options: scenario.rows,
-        }] });
+        return answer({ sessionId: 'fixture', configOptions: optionsFor(scenario.rows[0]?.value) });
+      }
+      if (method === 'session/set_config_option' && params.configId === 'model') {
+        if (scenario.noteSelections === true) note('adapter select ' + params.value);
+        const row = scenario.rows.find((candidate) => candidate.value === params.value);
+        if (row === undefined || row.refuses === true) {
+          return console.log(JSON.stringify({
+            jsonrpc: '2.0', id, error: { code: -32603, message: 'Internal error' },
+          }));
+        }
+        return answer({ configOptions: optionsFor(params.value) });
       }
       if (method === '_providers/models') {
         const candidates = params.candidateModels ?? [];
@@ -274,60 +328,217 @@ describe('the models of a Claude sign-in account', () => {
   });
 });
 
-describe('the name of the default row, in a session report too', () => {
-  const names = (rows: { value: string; name: string; description?: string }[]) =>
-    initialClaudeModels([
+/** A subscription account on Claude Code 2.1.355: what each row is offered once selected. */
+const WITH_OPTIONS: Scenario = {
+  noteSelections: true,
+  rows: [
+    {
+      value: 'default',
+      name: 'Default (recommended)',
+      description: 'Opus 5.6',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      fast: true,
+      ultracode: true,
+    },
+    {
+      value: 'opus',
+      name: 'Opus 5.6',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      fast: true,
+      ultracode: true,
+    },
+    {
+      value: 'sonnet',
+      name: 'Sonnet 5.6',
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+      ultracode: true,
+    },
+    { value: 'haiku', name: 'Haiku 5.5', efforts: ['low', 'medium', 'high'] },
+    // Claude Code refuses to select it for this account.
+    { value: 'restricted', name: 'Opus 5.6 (1M context)', efforts: ['high'], refuses: true },
+  ],
+  native: [
+    { value: 'default', displayName: 'Default (recommended)', resolvedModel: 'claude-opus-5-6' },
+    { value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-6' },
+    { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-6' },
+    { value: 'haiku', displayName: 'Haiku', resolvedModel: 'claude-haiku-5-5' },
+  ],
+  builtIn: [
+    { id: 'claude-opus-5-6', name: 'Opus 5.6' },
+    { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6' },
+    { id: 'claude-haiku-5-5', name: 'Haiku 5.5' },
+  ],
+  known: { 'claude-opus-5-5': { name: 'Opus 5.5' } },
+};
+
+describe('what each Claude model takes, read before any session exists', () => {
+  const windows = ['200k', '500k', '1m'];
+
+  it('selects every row in the probe session and reports its efforts, fast mode and Ultracode', async () => {
+    const { config, journal } = await setUp(WITH_OPTIONS);
+    const { models } = await probe(config);
+    const taken = Object.fromEntries(
+      models.map(({ id, supportedEfforts, supportedOptions }) => [
+        id,
+        { supportedEfforts, supportedOptions },
+      ]),
+    );
+    expect(taken).toEqual({
+      default: {
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        supportedOptions: { fastMode: true, ultracode: true, autoCompactWindows: windows },
+      },
+      opus: {
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        supportedOptions: { fastMode: true, ultracode: true, autoCompactWindows: windows },
+      },
+      sonnet: {
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        supportedOptions: { fastMode: false, ultracode: true, autoCompactWindows: windows },
+      },
+      // Known to take none: said, not left out.
+      haiku: {
+        supportedEfforts: ['low', 'medium', 'high'],
+        supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: [] },
+      },
+      // Not selectable: its efforts come from its row; its fast mode and
+      // Ultracode stay unknown (the driver's table applies).
+      restricted: { supportedEfforts: ['high'], supportedOptions: { autoCompactWindows: windows } },
+      // Outside the picker: the adapter offers such a model neither toggle.
+      'claude-opus-5-5': {
+        supportedEfforts: [],
+        supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: windows },
+      },
+    });
+    // One selection per other row, then back to the row the session started
+    // on; no prompt (the fixture exits on any other request).
+    expect((await journal()).filter((line) => line.startsWith('adapter se'))).toEqual([
+      'adapter session/new',
+      'adapter select opus',
+      'adapter select sonnet',
+      'adapter select haiku',
+      'adapter select restricted',
+      'adapter select default',
+    ]);
+  });
+
+  it('keeps the rows it read when the time for selecting runs out', async () => {
+    const rows = ['default', 'opus', 'sonnet'].map((value) => ({ value, name: value }));
+    const options = (current: string, fast: boolean) => [
       {
-        type: 'select',
+        type: 'select' as const,
         id: 'model',
         category: 'model',
         name: 'Model',
-        currentValue: 'default',
+        currentValue: current,
         options: rows,
       },
-    ]).map(({ label }) => label);
+      ...(fast
+        ? [
+            {
+              type: 'select' as const,
+              id: 'fast',
+              category: 'speed',
+              name: 'Fast mode',
+              currentValue: 'off',
+              options: [
+                { value: 'off', name: 'Off' },
+                { value: 'on', name: 'On' },
+              ],
+            },
+          ]
+        : []),
+    ];
+    const deadline = new AbortController();
+    const selected: string[] = [];
+    const models = await probeClaudeModels(
+      options('default', false),
+      (_configId, value) => {
+        selected.push(value);
+        // The time is up once the first selection answered.
+        deadline.abort();
+        return Promise.resolve(options(value, true));
+      },
+      deadline.signal,
+    );
+    expect(selected).toEqual(['opus']);
+    expect(models.map(({ id, supportedOptions }) => [id, supportedOptions])).toEqual([
+      ['default', { fastMode: false, ultracode: false, autoCompactWindows: windows }],
+      ['opus', { fastMode: true, ultracode: false, autoCompactWindows: windows }],
+      // Not reached: nothing said of its fast mode and Ultracode.
+      ['sonnet', { autoCompactWindows: windows }],
+    ]);
+  });
+});
 
-  it("names the listed row it runs, with that row's version", () => {
+describe('the name of the default row, in a session report too', () => {
+  const names = async (rows: { value: string; name: string; description?: string }[]) =>
+    (
+      await probeClaudeModels(
+        [
+          {
+            type: 'select',
+            id: 'model',
+            category: 'model',
+            name: 'Model',
+            currentValue: 'default',
+            options: rows,
+          },
+        ],
+        () => Promise.reject(new Error('No row is selected for a name')),
+        AbortSignal.abort(),
+      )
+    ).map(({ label }) => label);
+
+  it("names the listed row it runs, with that row's version", async () => {
     expect(
-      names([
+      await names([
         { value: 'default', name: 'Default (recommended)', description: 'Opus' },
         { value: 'opus', name: 'Opus 5.5' },
         { value: 'sonnet', name: 'Sonnet 5.5' },
       ]),
     ).toEqual(['Default (Opus 5.5)', 'Opus 5.5', 'Sonnet 5.5']);
-    expect(
-      names([
-        { value: 'default', name: 'Default (recommended)', description: 'Sonnet 5.5' },
-        { value: 'sonnet', name: 'Sonnet 5.5' },
-      ])[0],
-    ).toBe('Default (Sonnet 5.5)');
+    const [versioned] = await names([
+      { value: 'default', name: 'Default (recommended)', description: 'Sonnet 5.5' },
+      { value: 'sonnet', name: 'Sonnet 5.5' },
+    ]);
+    expect(versioned).toBe('Default (Sonnet 5.5)');
   });
 
-  it('reads the version in a concrete model id when no row is the target', () => {
+  it('takes the versioned name adapter 0.119.2 writes (it wrote the bare family before)', async () => {
+    // session-model.js `buildModelConfigOption`: `versionedModelDisplayName(defaultTarget)`.
     expect(
-      names([
-        { value: 'default', name: 'Default (recommended)', description: 'claude-opus-5-5' },
-        { value: 'sonnet', name: 'Sonnet 5.5' },
-      ])[0],
-    ).toBe('Default (Opus 5.5)');
+      await names([
+        { value: 'default', name: 'Default (recommended)', description: 'Opus 5.6' },
+        { value: 'opus', name: 'Opus 5.6' },
+        { value: 'sonnet', name: 'Sonnet 5.6' },
+        { value: 'haiku', name: 'Haiku 5.5' },
+      ]),
+    ).toEqual(['Default (Opus 5.6)', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5']);
   });
 
-  it("keeps Claude Code's own name when the description does not say what it runs", () => {
+  it('reads the version in a concrete model id when no row is the target', async () => {
+    const [name] = await names([
+      { value: 'default', name: 'Default (recommended)', description: 'claude-opus-5-5' },
+      { value: 'sonnet', name: 'Sonnet 5.5' },
+    ]);
+    expect(name).toBe('Default (Opus 5.5)');
+  });
+
+  it("keeps Claude Code's own name when the description does not say what it runs", async () => {
     // Free text, no description, and a name two rows could be.
-    expect(
-      names([
-        { value: 'default', name: 'Default (recommended)', description: 'Use the default model' },
-        { value: 'opus', name: 'Opus 5.5' },
-      ])[0],
-    ).toBe('Default (recommended)');
-    expect(names([{ value: 'default', name: 'Default' }])[0]).toBe('Default');
-    expect(
-      names([
-        { value: 'default', name: 'Default (recommended)', description: 'Opus' },
-        { value: 'opus', name: 'Opus 5.5' },
-        { value: 'opus-next', name: 'Opus 5.6' },
-      ])[0],
-    ).toBe('Default (recommended)');
+    const [freeText] = await names([
+      { value: 'default', name: 'Default (recommended)', description: 'Use the default model' },
+      { value: 'opus', name: 'Opus 5.5' },
+    ]);
+    expect(freeText).toBe('Default (recommended)');
+    expect(await names([{ value: 'default', name: 'Default' }])).toEqual(['Default']);
+    const [ambiguous] = await names([
+      { value: 'default', name: 'Default (recommended)', description: 'Opus' },
+      { value: 'opus', name: 'Opus 5.5' },
+      { value: 'opus-next', name: 'Opus 5.6' },
+    ]);
+    expect(ambiguous).toBe('Default (recommended)');
   });
 
   it('reads a family and a version in a concrete id, and nothing in another id', () => {

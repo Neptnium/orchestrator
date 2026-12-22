@@ -2,6 +2,7 @@ import {
   AGENT_AUTH_EXPIRED,
   AGENT_DRIVER_DEFINITIONS,
   agentOptionsProblem,
+  refusedAgentOptions,
   DEFAULT_PLAN_ID,
   type AgentModel,
   type AgentOptions,
@@ -26,17 +27,24 @@ import {
   FAKE_ORCHESTRATOR_FLOW_MARKER,
   runFakeOrchestratorTurn,
 } from '../orchestrator/fake-flow.js';
-import type {
-  AgentDriver,
-  AgentSession,
-  AgentModelCatalog,
-  AgentSettings,
-  DriverSessionContext,
-  TurnContext,
-  TurnResult,
+import {
+  AgentOptionsRefusedError,
+  type AgentDriver,
+  type AgentSession,
+  type AgentModelCatalog,
+  type AgentSettings,
+  type DriverSessionContext,
+  type TurnContext,
+  type TurnResult,
 } from './agent-driver.js';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Prompt that makes the fake agent answer with the model, the effort and the
+ * agent options its last `configure` left in effect, as JSON.
+ */
+export const FAKE_OPTIONS_PROMPT = '[fake:options]';
 
 /** Number of chunks the first assistant message is streamed in. */
 const CHUNKS_PER_MESSAGE = 8;
@@ -180,6 +188,8 @@ const DEFAULT_FAKE_MODEL: AgentModel = {
   label: 'Fake Default',
   isDefault: true,
   supportedEfforts: ['low', 'medium'],
+  // Known to take none, so an option asked for on it is refused.
+  supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: [] },
 };
 
 const FAKE_MODELS: AgentModel[] = [
@@ -203,6 +213,8 @@ class FakeAgentSession implements AgentSession {
   private model = DEFAULT_FAKE_MODEL;
   /** Agent options in effect, as the last successful `configure` set them. */
   agentOptions: AgentOptions = {};
+  /** Effort in effect, as the last successful `configure` set it. */
+  private effort: AgentSettings['effort'] = null;
   /**
    * Creates a session.
    *
@@ -236,8 +248,13 @@ class FakeAgentSession implements AgentSession {
       return Promise.reject(new Error('The scripted model or effort is unavailable'));
     }
     const problem = agentOptionsProblem('fake', next, agentOptions);
-    if (problem !== null) return Promise.reject(new Error(problem));
+    if (problem !== null) {
+      return Promise.reject(
+        new AgentOptionsRefusedError(refusedAgentOptions('fake', next, agentOptions), problem),
+      );
+    }
     this.model = next;
+    this.effort = effort;
     this.agentOptions = agentOptions ?? {};
     return Promise.resolve();
   }
@@ -250,6 +267,19 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    if (turn.text.trim() === FAKE_OPTIONS_PROMPT) {
+      // What the last `configure` left in effect, for tests of the first configuration.
+      const text = JSON.stringify({
+        model: this.model.id,
+        effort: this.effort,
+        agentOptions: this.agentOptions,
+      });
+      turn.emit({
+        type: 'assistant.delta',
+        payload: { turnId: turn.turnId, messageId: `${turn.turnId}-options`, text },
+      });
+      return { stopReason: 'end_turn', usage: null };
+    }
     if (turn.text.trim() === '[fake:refuse-fast]') {
       // Accepted at configure, refused later, as Claude Code does.
       if (this.agentOptions.fastMode === true) {

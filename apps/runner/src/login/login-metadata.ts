@@ -20,7 +20,8 @@ import {
   CLAUDE_ACP_COMMAND,
   CLAUDE_CONTAINER_ENV,
   claudeModelName,
-  initialClaudeModels,
+  CLAUDE_ROW_EFFORTS_CAPABILITY,
+  probeClaudeModels,
   secondaryClaudeModel,
 } from '../drivers/claude-code-driver.js';
 import { CODEX_COMMAND, listCodexModels } from '../drivers/codex-driver.js';
@@ -42,6 +43,18 @@ const MODEL_LOOKUP_TIMEOUT_MS = 10_000;
  * this time to its own deadline, so that the extra never costs it the list.
  */
 export const CLAUDE_MORE_MODELS_TIMEOUT_MS = 12_000;
+
+/**
+ * How long a probe may spend selecting Claude Code's models one by one, to
+ * read the fast mode and Ultracode of each (`probeClaudeModels`).
+ *
+ * @remarks
+ * A selection is a control request to a Claude Code that already runs, a few
+ * of them per row. Past this time the rows not read yet stay without options
+ * and the catalog keeps what it knew of them, else offers the driver's
+ * table. A model probe adds this time to its own deadline.
+ */
+export const CLAUDE_MODEL_OPTIONS_TIMEOUT_MS = 8_000;
 
 /** Says, without any CLI output, that an optional lookup gave nothing. */
 export type LoginMetadataWarning = (message: string) => void;
@@ -146,21 +159,45 @@ async function claudeModels(
     const { input, output } = process.streams();
     const peer = acp.client({ name: CLIENT_INFO.name }).connect(acp.ndJsonStream(input, output));
     try {
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(MODEL_LOOKUP_TIMEOUT_MS)]);
-      deadline.throwIfAborted();
-      using _abort = addAbortListener(deadline, () => {
+      const opening = AbortSignal.any([signal, AbortSignal.timeout(MODEL_LOOKUP_TIMEOUT_MS)]);
+      opening.throwIfAborted();
+      // Open an empty ACP session to read its options. No prompt or project is attached.
+      const open = async (): Promise<acp.NewSessionResponse> => {
+        using _abort = addAbortListener(opening, () => {
+          peer.close();
+        });
+        await peer.agent.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          // Each model row then names its effort levels.
+          clientCapabilities: { _meta: CLAUDE_ROW_EFFORTS_CAPABILITY },
+          clientInfo: CLIENT_INFO,
+        });
+        return await peer.agent.request<acp.NewSessionResponse>(acp.methods.agent.session.new, {
+          cwd,
+          mcpServers: [],
+        });
+      };
+      const session = await open();
+      // Then select each row in that session, for its fast mode and Ultracode:
+      // a time of its own, so a slow selection costs options, never the list.
+      const selecting = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(CLAUDE_MODEL_OPTIONS_TIMEOUT_MS),
+      ]);
+      using _stop = addAbortListener(selecting, () => {
         peer.close();
       });
-      await peer.agent.request(acp.methods.agent.initialize, {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientInfo: CLIENT_INFO,
-      });
-      // Open an empty ACP session to read its options. No prompt or project is attached.
-      const session = await peer.agent.request<acp.NewSessionResponse>(
-        acp.methods.agent.session.new,
-        { cwd, mcpServers: [] },
+      return await probeClaudeModels(
+        session.configOptions ?? [],
+        async (configId, value) =>
+          (
+            await peer.agent.request<acp.SetSessionConfigOptionResponse>(
+              acp.methods.agent.session.setConfigOption,
+              { sessionId: session.sessionId, configId, value },
+            )
+          ).configOptions,
+        selecting,
       );
-      return initialClaudeModels(session.configOptions ?? []);
     } finally {
       peer.close();
       await process.stop();

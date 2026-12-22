@@ -59,9 +59,11 @@ export const AgentModelSchema = z.object({
   /** Effort levels the model accepts, in `AGENT_EFFORTS` order; empty when it has none. */
   supportedEfforts: z.array(AgentEffortSchema).max(AGENT_EFFORTS.length).default([]),
   /**
-   * Agent options the model accepts (see {@link AgentModelOptionsSchema});
-   * absent: none, or not known yet (a driver may learn them only once the
-   * model was selected).
+   * What the driver knows of the agent options the model accepts (see
+   * {@link AgentModelOptionsSchema}). An option it does not name, or no
+   * object at all, is not known yet: the driver's own table then applies
+   * ({@link modelOptions}), so a catalog that was never read from the agent
+   * still offers the options.
    */
   supportedOptions: z.lazy(() => AgentModelOptionsSchema).optional(),
 });
@@ -312,24 +314,37 @@ export const AgentOptionsPatchSchema = z
 export type AgentOptionsPatch = z.infer<typeof AgentOptionsPatchSchema>;
 
 /**
- * Schema of the agent options a model accepts, as its catalog entry
- * advertises them.
+ * Schema of what a catalog entry says of the agent options its model accepts.
  *
  * @remarks
- * Absent fields: not accepted. A picker shows only what the selected model
- * accepts, and the server refuses to turn on anything else.
+ * Each field is what the driver learned from the agent: `true` or a list when
+ * the model takes the option, `false` or an empty list when it is known not
+ * to. An absent field is not known yet (a model a session never selected, a
+ * list read from a vendor's API, an entry stored by an older version) and
+ * the driver's table decides: see {@link modelOptions}, the one rule of every
+ * picker and every check.
  */
 export const AgentModelOptionsSchema = z.object({
-  /** True when the model has a fast mode. */
+  /** Whether the model has a fast mode; absent: not known. */
   fastMode: z.boolean().optional(),
-  /** True when the model takes Ultracode. */
+  /** Whether the model takes Ultracode; absent: not known. */
   ultracode: z.boolean().optional(),
-  /** Auto-compact windows the model takes; absent or empty: only "Auto". */
+  /** Auto-compact windows the model takes; empty: only "Auto"; absent: not known. */
   autoCompactWindows: z.array(AutoCompactWindowSchema).max(AUTO_COMPACT_WINDOWS.length).optional(),
 });
 
-/** Agent options a model accepts, see {@link AgentModelOptionsSchema}. */
+/** What a catalog entry says of a model's agent options, see {@link AgentModelOptionsSchema}. */
 export type AgentModelOptions = z.infer<typeof AgentModelOptionsSchema>;
+
+/** The agent options to offer for a model, every field decided ({@link modelOptions}). */
+export interface OfferedModelOptions {
+  /** Whether to offer fast mode. */
+  fastMode: boolean;
+  /** Whether to offer Ultracode. */
+  ultracode: boolean;
+  /** Auto-compact windows to offer next to "Auto"; empty: only "Auto". */
+  autoCompactWindows: AutoCompactWindow[];
+}
 
 /**
  * Agent options each driver can apply at all, whatever the model.
@@ -350,6 +365,86 @@ export const AGENT_DRIVER_OPTIONS: Readonly<Record<AgentDriverId, readonly Agent
   opencode: [],
   aider: [],
 };
+
+/**
+ * The agent options to offer for a model: what its catalog entry says, and
+ * the driver's table for what the entry does not say.
+ *
+ * @remarks
+ * The one rule of every picker and every check, before and after a sandbox
+ * starts. A driver that cannot apply an option at all
+ * ({@link AGENT_DRIVER_OPTIONS}) never offers it. For the others, an entry
+ * read from the agent (a sign-in or refresh probe, a running session) says
+ * whether the model takes each option. Where it does not say (an account
+ * that was never probed, a list read from a vendor's API, a model no probe
+ * could select), the option is offered: the runner then drops what the
+ * started agent refuses, with a notice naming it.
+ *
+ * @param driver - The driver.
+ * @param model - The model's catalog entry, when the catalog lists it.
+ * @returns The options to offer.
+ */
+export function modelOptions(
+  driver: AgentDriverId,
+  model: Pick<AgentModel, 'supportedOptions'> | undefined,
+): OfferedModelOptions {
+  const applies = AGENT_DRIVER_OPTIONS[driver];
+  const known = model?.supportedOptions ?? {};
+  return {
+    fastMode: applies.includes('fastMode') && known.fastMode !== false,
+    ultracode: applies.includes('ultracode') && known.ultracode !== false,
+    autoCompactWindows: applies.includes('autoCompactWindow')
+      ? [...(known.autoCompactWindows ?? AUTO_COMPACT_WINDOWS)]
+      : [],
+  };
+}
+
+/**
+ * Completes what one catalog entry says of a model's options with another
+ * entry of the same model: each field the first does not name is taken from
+ * the second.
+ *
+ * @remarks
+ * A running session knows the models it selected; the account's catalog (its
+ * sign-in or refresh probe) knows every model. A picker shows the session's
+ * own answer, completed by the account's.
+ *
+ * @param known - The entry that wins, for example a session's report.
+ * @param other - The entry that completes it, for example the account's.
+ * @returns Both, or undefined when neither says anything.
+ */
+export function completeModelOptions(
+  known: AgentModelOptions | undefined,
+  other: AgentModelOptions | undefined,
+): AgentModelOptions | undefined {
+  if (known === undefined || other === undefined) return known ?? other;
+  return { ...other, ...known };
+}
+
+/**
+ * Keeps only the agent options a model takes ({@link modelOptions}), so a
+ * model change never carries an option the new model refuses.
+ *
+ * @param driver - The driver.
+ * @param model - The new model's catalog entry, when the catalog lists it.
+ * @param options - Options in effect.
+ * @returns The options the model takes, normalized.
+ */
+export function agentOptionsForModel(
+  driver: AgentDriverId,
+  model: Pick<AgentModel, 'supportedOptions'> | undefined,
+  options: AgentOptions | null | undefined,
+): AgentOptions {
+  const offered = modelOptions(driver, model);
+  const kept: AgentOptions = {};
+  if (options?.fastMode === true && offered.fastMode) kept.fastMode = true;
+  if (options?.ultracode === true && offered.ultracode) kept.ultracode = true;
+  const window = options?.autoCompactWindow;
+  if (window !== undefined && offered.autoCompactWindows.includes(window)) {
+    kept.autoCompactWindow = window;
+  }
+  return kept;
+}
 
 /**
  * Keeps only the options that are on.
@@ -397,14 +492,36 @@ export const AGENT_OPTION_LABELS: Readonly<Record<AgentOptionName, string>> = {
 };
 
 /**
+ * Names the options that are on but that the driver or the model does not
+ * accept: what {@link agentOptionsProblem} words for the first of them.
+ *
+ * @param driver - The session's driver.
+ * @param model - The catalog entry of the selected model, when known.
+ * @param options - Options the session asks for.
+ * @returns The refused options, in {@link AGENT_OPTION_NAMES} order.
+ */
+export function refusedAgentOptions(
+  driver: AgentDriverId,
+  model: AgentModel | undefined,
+  options: AgentOptions | null | undefined,
+): AgentOptionName[] {
+  const requested = normalizeAgentOptions(options);
+  const kept = agentOptionsForModel(driver, model, requested);
+  return AGENT_OPTION_NAMES.filter(
+    (name) => requested[name] !== undefined && kept[name] === undefined,
+  );
+}
+
+/**
  * Finds the first option that is on but that the driver or model does not
  * accept.
  *
  * @remarks
  * Options that are off never fail, so a session can always go back to the
  * defaults. When `model` is undefined (the catalog does not list it, or the
- * driver has not reported one yet) only the driver is checked: the runner
- * then refuses what the agent does not take, with an `agent.error`.
+ * driver has not reported one yet), or its entry does not say what it takes,
+ * only the driver is checked ({@link modelOptions}): the runner then drops
+ * what the agent does not take, with an `agent.error`.
  *
  * @param driver - The session's driver.
  * @param model - The catalog entry of the selected model, when known.
@@ -424,12 +541,12 @@ export function agentOptionsProblem(
       return `${driverLabel} has no ${AGENT_OPTION_LABELS[name].toLowerCase()}`;
     }
     if (model === undefined) continue;
-    const supported = model.supportedOptions;
+    const offered = modelOptions(driver, model);
     const window = requested.autoCompactWindow;
     const refused =
       name === 'autoCompactWindow'
-        ? window !== undefined && !(supported?.autoCompactWindows ?? []).includes(window)
-        : supported?.[name] !== true;
+        ? window !== undefined && !offered.autoCompactWindows.includes(window)
+        : !offered[name];
     if (refused) {
       const value =
         name === 'autoCompactWindow' && window !== undefined

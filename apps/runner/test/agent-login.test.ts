@@ -185,6 +185,18 @@ function claudeModelCommand(): string[] {
         result = { protocolVersion: params.protocolVersion };
       } else if (method === 'session/new' && initialized && params.mcpServers.length === 0) {
         result = JSON.parse(process.argv[1]);
+      } else if (method === 'session/set_config_option' && params.configId === 'model') {
+        // The adapter lists fast mode and Ultracode for the current model only:
+        // here the default model has both, and no effort level.
+        const [model, effort] = JSON.parse(process.argv[1]).configOptions;
+        const toggle = (id) => ({
+          type: 'select', id, category: id === 'fast' ? 'speed' : 'model_config', name: id,
+          currentValue: 'off', options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }],
+        });
+        result = { configOptions: [
+          { ...model, currentValue: params.value },
+          ...(params.value === 'default' ? [toggle('fast'), toggle('ultracode')] : [effort]),
+        ] };
       } else if (method === '_providers/models') {
         return;
       } else {
@@ -252,7 +264,8 @@ describe('sign-in mode', () => {
       userCode: null,
     });
     server.code = { state: 'code', code: CODE };
-    // Claude models take an auto-compact window (fast mode and Ultracode show once selected).
+    // The sign-in selects each row in its own session, so the account's
+    // catalog says what every model takes before any session exists.
     const windows = { autoCompactWindows: ['200k', '500k', '1m'] };
     // A sign-in does not ask for the versions outside the picker: a refresh does.
     const result = {
@@ -265,14 +278,14 @@ describe('sign-in mode', () => {
           label: 'Default model',
           isDefault: true,
           supportedEfforts: [],
-          supportedOptions: windows,
+          supportedOptions: { fastMode: true, ultracode: true, ...windows },
         },
         {
           id: 'sonnet',
           label: 'Claude Sonnet',
           isDefault: false,
           supportedEfforts: ['high'],
-          supportedOptions: windows,
+          supportedOptions: { fastMode: false, ultracode: false, ...windows },
         },
       ],
     };
@@ -517,6 +530,8 @@ describe('sign-in mode', () => {
           isDefault: false,
           featured: false,
           supportedEfforts: ['high'],
+          // `model/list` says it for every model: no `priority` tier here.
+          supportedOptions: { fastMode: false },
         },
         {
           id: 'codex-fixture',
@@ -524,6 +539,7 @@ describe('sign-in mode', () => {
           featured: true,
           isDefault: true,
           supportedEfforts: ['high'],
+          supportedOptions: { fastMode: false },
         },
       ],
     };

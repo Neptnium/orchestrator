@@ -4,7 +4,11 @@ import {
   AGENT_DRIVER_LABELS,
   AGENT_DRIVER_OPTIONS,
   AGENT_OPTION_NAMES,
+  agentOptionsForModel,
   agentOptionsProblem,
+  completeModelOptions,
+  modelOptions,
+  refusedAgentOptions,
   AgentOptionsPatchSchema,
   AgentOptionsSchema,
   applyAgentOptionsPatch,
@@ -253,7 +257,14 @@ describe('agent options', () => {
       autoCompactWindows: ['200k', '500k', '1m'],
     },
   });
-  const haiku = AgentModelSchema.parse({ id: 'haiku', label: 'Haiku 4.5' });
+  // Known to take none, as a probe or a session that selected it says it.
+  const haiku = AgentModelSchema.parse({
+    id: 'haiku',
+    label: 'Haiku 4.5',
+    supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: [] },
+  });
+  // Listed, but nothing was read from the agent about it.
+  const unread = AgentModelSchema.parse({ id: 'sonnet', label: 'Sonnet 5.6' });
 
   it('keeps only options that are on, and patches them', () => {
     expect(normalizeAgentOptions({ fastMode: false, ultracode: true })).toEqual({
@@ -300,6 +311,69 @@ describe('agent options', () => {
     expect(AGENT_DRIVER_OPTIONS['claude-code']).toEqual(AGENT_OPTION_NAMES);
   });
 
+  it("offers the driver's table for what a catalog entry does not say", () => {
+    const all = { fastMode: true, ultracode: true, autoCompactWindows: ['200k', '500k', '1m'] };
+    // No entry (an account that was never probed) and an entry that says
+    // nothing: everything Claude Code can apply, rather than nothing.
+    expect(modelOptions('claude-code', undefined)).toEqual(all);
+    expect(modelOptions('claude-code', unread)).toEqual(all);
+    expect(agentOptionsProblem('claude-code', unread, { fastMode: true })).toBeNull();
+    // What the entry says wins, field by field: an entry stored by an older
+    // version names the windows only, and the two switches stay offered.
+    expect(
+      modelOptions('claude-code', { supportedOptions: { autoCompactWindows: ['200k'] } }),
+    ).toEqual({ fastMode: true, ultracode: true, autoCompactWindows: ['200k'] });
+    expect(modelOptions('claude-code', haiku)).toEqual({
+      fastMode: false,
+      ultracode: false,
+      autoCompactWindows: [],
+    });
+    // Never more than the driver applies, whatever an entry claims.
+    expect(modelOptions('codex', undefined)).toEqual({
+      fastMode: true,
+      ultracode: false,
+      autoCompactWindows: [],
+    });
+    expect(modelOptions('codex', opus)).toEqual(modelOptions('codex', undefined));
+    expect(modelOptions('codex', { supportedOptions: { fastMode: false } }).fastMode).toBe(false);
+    expect(modelOptions('gemini-cli', opus)).toEqual({
+      fastMode: false,
+      ultracode: false,
+      autoCompactWindows: [],
+    });
+  });
+
+  it('drops on a model change the options the new model does not take, and names them', () => {
+    const on = { fastMode: true, ultracode: true, autoCompactWindow: '500k' as const };
+    expect(agentOptionsForModel('claude-code', opus, on)).toEqual(on);
+    expect(agentOptionsForModel('claude-code', haiku, on)).toEqual({});
+    expect(agentOptionsForModel('claude-code', unread, on)).toEqual(on);
+    expect(agentOptionsForModel('codex', undefined, on)).toEqual({ fastMode: true });
+    expect(refusedAgentOptions('claude-code', haiku, on)).toEqual([
+      'fastMode',
+      'ultracode',
+      'autoCompactWindow',
+    ]);
+    expect(refusedAgentOptions('codex', undefined, on)).toEqual(['ultracode', 'autoCompactWindow']);
+    expect(refusedAgentOptions('claude-code', opus, on)).toEqual([]);
+    // Off is never refused.
+    expect(refusedAgentOptions('claude-code', haiku, { fastMode: false })).toEqual([]);
+  });
+
+  it("completes a session's answer with the account's, field by field", () => {
+    const session = { autoCompactWindows: ['200k' as const] };
+    const account = { fastMode: true, ultracode: false, autoCompactWindows: [] };
+    expect(completeModelOptions(session, account)).toEqual({
+      fastMode: true,
+      ultracode: false,
+      autoCompactWindows: ['200k'],
+    });
+    expect(completeModelOptions({ fastMode: false }, account).fastMode).toBe(false);
+    expect(completeModelOptions(undefined, account)).toBe(account);
+    expect(completeModelOptions(session, undefined)).toBe(session);
+    expect(completeModelOptions(undefined, undefined)).toBeUndefined();
+  });
+
   it('travels on create, config, attach, configure and the configured event', () => {
     expect(CreateSessionRequestSchema.parse({ name: 'x' }).agentOptions).toBeUndefined();
     expect(
@@ -340,7 +414,7 @@ describe('agent options', () => {
   });
 
   it('parses catalogs without supportedOptions (older runners and stored catalogs)', () => {
-    expect(haiku.supportedOptions).toBeUndefined();
+    expect(unread.supportedOptions).toBeUndefined();
     expect(opus.supportedOptions?.autoCompactWindows).toEqual(['200k', '500k', '1m']);
   });
 });
