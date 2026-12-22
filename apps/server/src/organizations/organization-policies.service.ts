@@ -109,6 +109,8 @@ export class OrganizationPoliciesService {
    * An {@link PolicyUpdater} instead of a policy changes some fields only:
    * it gets the stored policy inside this transaction, after the policy
    * locks are taken, so a change made meanwhile on another page is kept.
+   * Its result is checked against the resource ceiling only when it changes
+   * the tiers.
    * @param user - Authenticated editor.
    * @param organizationId - Organization to change, or null for the alias.
    * @param policy - Full replacement, or an updater of the stored policy.
@@ -165,7 +167,15 @@ export class OrganizationPoliciesService {
       ) {
         throw refuseTeams();
       }
-      this.requireTiers(next, stored);
+      // An updater that leaves the tiers as stored is not refused for them: a
+      // tier saved under a higher ceiling stays readable (and clamped), and
+      // must not block a change of other fields.
+      if (
+        typeof policy !== 'function' ||
+        JSON.stringify(next.sandboxResources) !== JSON.stringify(stored.sandboxResources)
+      ) {
+        this.requireTiers(next, stored);
+      }
       let replacement: OrganizationPolicy = alias
         ? {
             ...next,

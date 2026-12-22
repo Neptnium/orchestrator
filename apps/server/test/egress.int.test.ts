@@ -561,6 +561,36 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
     }
   });
 
+  it('save the network rules of a policy whose tier the ceiling no longer allows', async () => {
+    const account = await test.api.json<Me>('GET', '/api/auth/me');
+    const organizationId = account.currentOrganization?.id ?? '';
+    const policyPath = `/api/organizations/${organizationId}/policies`;
+    // Saved under a higher ceiling (ORCH_SANDBOX_RESOURCE_MAX was lowered since).
+    const stored = { sandboxResources: { default: { cpus: 64 } } };
+    try {
+      await db()
+        .updateTable('organizations')
+        .set({ policy: JSON.stringify(stored) })
+        .where('id', '=', organizationId)
+        .execute();
+      // A full replacement is still checked against the ceiling.
+      expect((await test.api.request('PUT', policyPath, stored)).status).toBe(400);
+      const saved = PolicySettingsSchema.parse(
+        await test.api.json('PUT', organizationNetworkPolicyPath(organizationId), {
+          requireRestrictedEgress: true,
+          allowedExtraHosts: null,
+          allowedMcpServers: null,
+        }),
+      );
+      expect(saved.policy).toEqual({
+        sandboxResources: { default: { cpus: 64 } },
+        requireRestrictedEgress: true,
+      });
+    } finally {
+      await test.api.json('PUT', policyPath, {});
+    }
+  });
+
   it("change only the policy's network rules, whatever else it holds", async () => {
     const account = await test.api.json<Me>('GET', '/api/auth/me');
     const organizationId = account.currentOrganization?.id ?? '';
