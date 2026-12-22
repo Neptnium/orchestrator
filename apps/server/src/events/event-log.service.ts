@@ -27,6 +27,7 @@ import { AutomationEventsService } from '../automations/automation-events.servic
 import { BLOB_STORE, BlobLimitError, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { readSessionHistoryBytes } from '../data-lifecycle/installation-data.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { EnvironmentService } from '../environment/environment.service.js';
@@ -357,7 +358,7 @@ export class EventLogService {
           return { ...nothing, upToSeq: session.last_seq, closedReason: null, conflictSeq };
         }
         let lastSeq = session.last_seq;
-        const historyLimit = BigInt(this.config.history.maxSessionBytes);
+        const historyLimit = BigInt(await readSessionHistoryBytes(tx));
         let historyBytes = BigInt(session.history_bytes);
         let projection: SessionProjection | null = null;
         const usageEvents: Extract<SessionEvent, { type: 'usage.updated' }>[] = [];

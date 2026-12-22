@@ -134,10 +134,17 @@ export async function recordModelRequest(db: DbOrTx, record: ModelRequestRecord)
 }
 
 /**
- * Deletes usage rows older than the retention, a batch at a time.
+ * Deletes usage rows older than the installation's default retention, a
+ * batch at a time.
+ *
+ * @remarks
+ * A row whose organization sets its own usage period is left to that period
+ * (`DataRetentionWorker`): the default only fills a period left to inherit,
+ * so it never deletes a row earlier than the organization's period does.
  *
  * @param db - Connection.
- * @param retentionDays - Rows that started longer ago than this go.
+ * @param retentionDays - The installation's default: rows that started
+ *   longer ago than this go, unless their organization sets its own period.
  * @param batch - Rows per statement.
  * @returns How many rows were deleted.
  */
@@ -150,8 +157,10 @@ export async function pruneModelRequests(
   for (;;) {
     const result = await sql`
       delete from usage_model_requests where id in (
-        select id from usage_model_requests
-        where started_at < now() - make_interval(days => ${retentionDays})
+        select u.id from usage_model_requests u
+        left join organizations o on o.id = u.organization_id
+        where u.started_at < now() - make_interval(days => ${retentionDays})
+          and o.retention ->> 'usage' is null
         limit ${batch}
       )`.execute(db);
     const count = Number(result.numAffectedRows ?? 0n);

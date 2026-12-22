@@ -12,7 +12,10 @@ export const DATA_DELETION_GRACE_DAYS = 7;
 
 const retentionDays = z.number().int().min(1).max(36500).nullable();
 
-/** Organization retention periods in days. Null inherits the instance policy. */
+/**
+ * Organization retention periods in days. Null inherits the installation's
+ * default (Settings › Data › Retention); no installation value caps a period.
+ */
 export const DataRetentionSchema = z
   .object({
     sessions: retentionDays,
@@ -41,7 +44,22 @@ export type DataExport = z.infer<typeof DataExportSchema>;
 export const DataSettingsSchema = z.object({
   deleteAt: TimestampSchema.nullable(),
   retention: DataRetentionSchema.nullable(),
-  auditMaximumDays: retentionDays,
+  /**
+   * The installation's retention defaults an empty organization period
+   * inherits, zero keeping the data; absent on the personal page.
+   */
+  retentionDefaults: z
+    .object({
+      attachmentHours: z.number().int().min(0),
+      auditDays: z.number().int().min(0),
+      usageDays: z.number().int().min(1),
+    })
+    .optional(),
+  /**
+   * Deprecated, always null: the installation no longer caps the audit
+   * period. Kept one release for pages loaded before the upgrade.
+   */
+  auditMaximumDays: retentionDays.optional(),
   exports: z.array(DataExportSchema),
 });
 

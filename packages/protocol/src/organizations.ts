@@ -2350,6 +2350,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('DELETE', '/api/sso/providers/:id', 'instance', 'instance.sso.manage'),
   route('GET', '/api/settings/policy-defaults', 'instance', 'instance.policies.read'),
   route('PUT', '/api/settings/policy-defaults', 'instance', 'instance.policies.manage'),
+  route('GET', '/api/settings/data', 'instance', 'instance.policies.read', 'new'),
+  route('PUT', '/api/settings/data', 'instance', 'instance.policies.manage', 'new'),
   route('GET', '/api/settings/model-routing', 'instance', 'instance.model_routing.read'),
   route('PUT', '/api/settings/model-routing', 'instance', 'instance.model_routing.manage'),
   route('GET', '/api/settings/network', 'instance', 'instance.policies.read'),

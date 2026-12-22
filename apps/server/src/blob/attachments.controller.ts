@@ -34,6 +34,7 @@ import { BodylessMutation, CurrentUser, RawMutation } from '../auth/auth.guard.j
 import { secrets } from '../common/secrets.js';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { readDataSettings } from '../data-lifecycle/installation-data.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { attachmentBlobKey, attachmentBlobPrefix } from './attachment-blob.js';
 import { BLOB_STORE, type BlobStore } from './blob-store.js';
@@ -264,8 +265,9 @@ export class AttachmentsController {
   }
 
   private async assertQuota(db: DbOrTx, ownerId: string, size: number): Promise<void> {
-    const { maxUserCount, maxUserBytes, maxUserTotalCount, maxUserTotalBytes } =
-      this.config.attachments;
+    const { maxUserCount, maxUserBytes, maxUserTotalCount } = this.config.attachments;
+    // Data › Storage limits › Attachments per person.
+    const maxUserTotalBytes = (await readDataSettings(db))['data.attachmentBytesPerUser'];
     // The draft quota counts uploads no prompt used yet; used ones stay with
     // the session history, and only the total caps bound them (files and
     // bytes: an empty file weighs nothing but still takes a directory).

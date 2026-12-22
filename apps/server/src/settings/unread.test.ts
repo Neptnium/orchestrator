@@ -32,6 +32,7 @@ describe('the settings store', () => {
   // imports here and sets `servedFromStore` in the area's file.
   it('is only filled at start-up and typed in the schema: no reader yet', () => {
     expect(importsOfSettings()).toEqual([
+      'data-lifecycle/installation-data.ts -> ../settings/installation-settings-store.js',
       'db/schema.ts -> ../settings/installation-settings-store.js',
       'egress/installation-egress-rules.ts -> ../settings/installation-settings-store.js',
       'egress/network-settings.controller.ts -> ../settings/areas/network.js',
