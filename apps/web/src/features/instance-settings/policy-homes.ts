@@ -140,5 +140,5 @@ export function movedPolicySettings(): { path: string; page: string; names: stri
  */
 export function policyFieldHomes(field: keyof OrganizationPolicy): readonly PolicyFieldHome[] {
   const home = POLICY_FIELD_HOMES[field];
-  return Array.isArray(home) ? home : [home as PolicyFieldHome];
+  return 'path' in home ? [home] : home;
 }
