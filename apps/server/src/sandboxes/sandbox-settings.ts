@@ -118,8 +118,15 @@ interface EffectiveSandboxSettings {
  * @returns The values and their origins.
  */
 async function readEffective(db: DbOrTx, config: AppConfig): Promise<EffectiveSandboxSettings> {
-  const snapshot = await readInstallationSettings(db);
+  // The mark first, then the rows. The import writes its rows and the mark
+  // in one transaction: a mark seen here means the rows read next hold the
+  // imported values; without it, a row is either the environment's copy (the
+  // environment decides) or, if the import committed in between, `imported`
+  // (the row decides). Rows first could see "no row" and then the mark, and
+  // apply the registry default. This holds in the caller's read-committed
+  // transaction too.
   const imported = (await readImportedAreas(db)).has('sandboxes');
+  const snapshot = await readInstallationSettings(db);
   const environment = environmentSettings(config);
   const values = { ...snapshot.values };
   const origins = {} as Record<SandboxSettingKey, SandboxSettingOrigin>;
