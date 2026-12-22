@@ -18,6 +18,7 @@ export type SourceControlChangeRequestOperations = Pick<
   | 'findPullRequestsByHead'
   | 'getPullRequest'
   | 'createPullRequest'
+  | 'updatePullRequest'
   | 'listPullRequestCommits'
   | 'mergePullRequest'
   | 'readMergeMethods'
@@ -133,6 +134,9 @@ export function gitSourceControlProvider(
           ...(git.readCommitAuthor === undefined
             ? {}
             : { readCommitAuthor: git.readCommitAuthor.bind(git) }),
+          ...(git.updatePullRequest === undefined
+            ? {}
+            : { updatePullRequest: git.updatePullRequest.bind(git) }),
         }
       : null,
     checks: has('checks')

@@ -502,7 +502,11 @@ describe('buildBoard', () => {
       expect.objectContaining({
         sessionId: reviewed.id,
         driver: 'codex',
-        pullRequest: { number: 94, url: 'https://github.com/octocat/Hello-World/pull/94' },
+        pullRequest: {
+          number: 94,
+          url: 'https://github.com/octocat/Hello-World/pull/94',
+          state: 'open',
+        },
         state: 'approved',
       }),
     ]);

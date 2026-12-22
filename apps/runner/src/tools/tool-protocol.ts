@@ -109,6 +109,33 @@ export interface ToolProgress {
   progress: 'recorded' | 'permission';
 }
 
+/**
+ * The runner's answer on standard error when a provider CLI asked for a
+ * credential and the server refused it: `refused <code> [<reason>]`, the
+ * server's refusal code and reason (no secret, no provider text).
+ *
+ * @param code - The server's refusal code (`GitCredentialErrorCode`).
+ * @param reason - Its reason, when the server gave one.
+ * @returns The line, with its newline.
+ */
+export function cliCredentialRefusal(code: string, reason?: string): string {
+  return `refused ${code}${reason === undefined ? '' : ` ${reason}`}\n`;
+}
+
+/**
+ * Reads {@link cliCredentialRefusal}'s line.
+ *
+ * @param stderr - What the runner answered on standard error.
+ * @returns The code and reason, or null when the answer is no refusal line.
+ */
+export function parseCliCredentialRefusal(
+  stderr: string,
+): { code: string; reason?: string } | null {
+  const match = /^refused ([a-z_]+)(?: ([a-z_]+))?\n?$/.exec(stderr.trim());
+  if (match === null || match[1] === undefined) return null;
+  return match[2] === undefined ? { code: match[1] } : { code: match[1], reason: match[2] };
+}
+
 /** A request of a tool to the runner. */
 export type ToolRequest =
   | {
@@ -150,6 +177,29 @@ export type ToolRequest =
       body: string;
       /** Whether to open it as a draft. */
       draft: boolean;
+    }
+  | {
+      /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /**
+       * Changes the session's own pull request (`gh pr edit`, `gh pr ready`,
+       * `glab mr update`): the server refuses any other one.
+       */
+      tool: 'pull-request-edit';
+      /** Session that asks. */
+      sessionId: string;
+      /** The pull request the command named; absent: the session's own. */
+      number?: number;
+      /** The URL it was named by, checked by the server against the session's own. */
+      url?: string;
+      /** The repository `--repo` named, checked by the server against the session's own. */
+      repository?: string;
+      /** New title. */
+      title?: string;
+      /** New description (Markdown). */
+      body?: string;
+      /** True: back to draft; false: ready for review. */
+      draft?: boolean;
     }
   | {
       /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */

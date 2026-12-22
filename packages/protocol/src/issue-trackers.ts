@@ -155,8 +155,11 @@ export type TrackerIssueComment = z.infer<typeof TrackerIssueCommentSchema>;
  * labels, assignees and first comments.
  */
 export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
-  /** Tracker kind, for the provider link's label. */
-  provider: IssueTrackerProviderSchema,
+  /**
+   * Tracker kind, for the provider link's label; `gitlab` for an issue of a
+   * public GitLab project read without a connection.
+   */
+  provider: z.enum([...IssueTrackerProviderSchema.options, 'gitlab']),
   /** Plain text or Markdown description, cut at {@link MAX_ISSUE_DOCUMENT_TEXT}. */
   body: z.string().max(MAX_ISSUE_DOCUMENT_TEXT),
   /** Label names. */
@@ -173,6 +176,19 @@ export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
   comments: z.array(TrackerIssueCommentSchema).max(MAX_ISSUE_DOCUMENT_COMMENTS),
   /** Comments the tracker has in all; null when it does not say. */
   commentCount: z.int().min(0).nullable(),
+  /**
+   * How a closed GitHub or GitLab issue was closed, for its icon and colour:
+   * `completed` (purple) or `not_planned` (grey). Optional: absent when open,
+   * for other trackers and from older servers.
+   */
+  closedAs: z.enum(['completed', 'not_planned']).optional(),
+  /**
+   * True when no source control connection serves the repository and the
+   * server read it anonymously, as anyone may read a public repository: the
+   * view is read-only (no comment, review or merge). Absent otherwise, and
+   * from older servers.
+   */
+  publicRead: z.literal(true).optional(),
   /** When the server read it from the tracker (reads are cached briefly). */
   readAt: TimestampSchema,
 });

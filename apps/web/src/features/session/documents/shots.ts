@@ -27,6 +27,34 @@ export default [
     order: 46,
     shots: [
       {
+        // The four pull request states and the three issue states (dark).
+        name: 'gh1-status-dark',
+        route: bauble,
+        fullPage: false,
+        mock: { documentStates: true },
+        storage: { 'shell.sidePanelOpen': 'false' },
+        waitFor: 'a[aria-label^="Merged pull request #13"] >> visible=true',
+      },
+      {
+        // The four pull request states and the three issue states (light).
+        name: 'gh1-status-light',
+        route: bauble,
+        fullPage: false,
+        mock: { documentStates: true },
+        storage: { 'shell.sidePanelOpen': 'false' },
+        waitFor: 'a[aria-label^="Merged pull request #13"] >> visible=true',
+        initScript: () => {
+          // Before the page's scripts, <html> may not exist yet.
+          document.addEventListener(
+            'DOMContentLoaded',
+            () => {
+              document.documentElement.setAttribute('data-theme', 'light');
+            },
+            { once: true },
+          );
+        },
+      },
+      {
         name: 'document-beamvoice-pr-chip',
         route: bauble,
         viewports: ['desktop'],

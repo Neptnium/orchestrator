@@ -903,6 +903,13 @@ export const PullRequestDocumentSchema = z.object({
   readAt: TimestampSchema,
   /** Live summary for a repository PR that is not tracked by the session. */
   detail: PullRequestDetailSchema.optional(),
+  /**
+   * True when no source control connection serves the repository and the
+   * server read it anonymously, as anyone may read a public repository: the
+   * view is read-only (no comment, review or merge). Absent otherwise, and
+   * from older servers.
+   */
+  publicRead: z.literal(true).optional(),
 });
 
 /** Description and changed files of a session's pull request. */

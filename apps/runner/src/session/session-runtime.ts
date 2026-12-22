@@ -86,7 +86,12 @@ import {
 } from '../git/repository.js';
 import { agentToolEnvironment, credentialHelperCommand, type ToolPaths } from '../tools/install.js';
 import { ReviewTurns } from '../reviews/review-turns.js';
-import { TOOL_EXIT_PENDING, TOOL_EXIT_USAGE, type ToolResponse } from '../tools/tool-protocol.js';
+import {
+  cliCredentialRefusal,
+  TOOL_EXIT_PENDING,
+  TOOL_EXIT_USAGE,
+  type ToolResponse,
+} from '../tools/tool-protocol.js';
 import {
   boundEventPayload,
   EventTooLargeError,
@@ -135,7 +140,12 @@ export interface SessionGitDeps {
 
 /** How a pull request the agent asked for was answered. */
 type PullRequestOutcome =
-  | { kind: 'linked'; payload: EventPayload<'pull_request.linked'> }
+  | {
+      kind: 'linked';
+      payload: EventPayload<'pull_request.linked'>;
+      /** Web page of the pull request, when the server sent it (not in the event). */
+      url?: string;
+    }
   | { kind: 'failed'; payload: EventPayload<'pull_request.failed'> }
   | { kind: 'stopped' };
 
@@ -746,6 +756,7 @@ export class SessionRuntime {
                   headRef: command.headRef,
                   baseRef: command.baseRef,
                 },
+                ...(command.url === undefined ? {} : { url: command.url }),
               }
             : {
                 kind: 'failed',
@@ -1899,9 +1910,15 @@ export class SessionRuntime {
   ): Promise<ToolResponse> {
     const none: ToolResponse = { exitCode: 0, stdout: '', stderr: '' };
     if (this.credentialHelperPaused() || (cli !== undefined && action !== 'get')) return none;
-    const stdout = (await this.broker(repositoryId, cli)?.answer(action, input)) ?? '';
+    const broker = this.broker(repositoryId, cli);
+    const stdout = (await broker?.answer(action, input)) ?? '';
     // The session may have stopped while the server answered.
-    return this.credentialHelperPaused() ? none : { ...none, stdout };
+    if (this.credentialHelperPaused()) return none;
+    // A provider CLI says why it has no credential: the server's code only.
+    const code = cli !== undefined && stdout === '' ? broker?.refusalCode : undefined;
+    return code === undefined
+      ? { ...none, stdout }
+      : { ...none, stderr: cliCredentialRefusal(code, broker?.denialReason) };
   }
 
   private credentialHelperPaused(): boolean {
@@ -2010,12 +2027,13 @@ export class SessionRuntime {
         );
       case 'linked': {
         const { number, draft, origin, headRef, baseRef } = outcome.payload;
+        const { url } = outcome;
         const what = origin === 'detected' ? 'was already open and is linked' : 'is open';
         return {
           exitCode: 0,
           stdout:
             `Pull request #${String(number)}${draft ? ' (draft)' : ''} ${what}: ` +
-            `${outcome.payload.title}\n${headRef} → ${baseRef}\n`,
+            `${outcome.payload.title}\n${headRef} → ${baseRef}\n${url === undefined ? '' : `${url}\n`}`,
           stderr: '',
         };
       }

@@ -7,6 +7,7 @@ import {
   type CombinedStatus,
   type GitHostCallOptions,
   GitHostError,
+  GitHostPartialUpdate,
   GitHostMergeRefusal,
   type GitHostProvider,
   type MergeOutcome,
@@ -19,6 +20,7 @@ import {
   type PullRequestCommit,
   type PullRequestDetails,
   type PullRequestHeadQuery,
+  type PullRequestUpdate,
   type Repository,
   type RepositoryCredential,
   type RepositoryCredentialRequest,
@@ -475,6 +477,131 @@ export class GitHubGitHostProvider implements GitHostProvider {
       }),
     );
     return toPullRequestDetails(parseGitHub(PullRequestDetailsSchema, answer.body, 'pull request'));
+  }
+
+  /**
+   * Changes a pull request's title and description
+   * (`PATCH /repos/{owner}/{repo}/pulls/{number}`) and its draft state
+   * (GraphQL `convertPullRequestToDraft` / `markPullRequestReadyForReview`:
+   * the REST API cannot), with the installation's write access to pull
+   * requests.
+   *
+   * @remarks
+   * The draft state changes only on a host whose GraphQL endpoint sits next
+   * to its REST one (github.com, GHE.com); GitHub Enterprise Server answers
+   * `validation` with a message saying to change it on GitHub.
+   *
+   * @param repository - The repository.
+   * @param number - Pull request number.
+   * @param input - What changes.
+   * @param options - Abort signal.
+   * @returns The pull request as it is now.
+   * @throws GitHostError `validation` for an empty title or a draft change
+   *   this host does not take; the host's errors otherwise.
+   */
+  async updatePullRequest(
+    repository: RepositoryRef,
+    number: number,
+    input: PullRequestUpdate,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestDetails> {
+    if (input.title?.trim() === '') {
+      throw new GitHostError('validation', 'A pull request needs a title');
+    }
+    // Whether the draft state can change here, before anything is written.
+    const draftOnGraphql = new URL(this.apiUrl).pathname.replace(/\/+$/, '') === '';
+    let pull: PullRequestDetails | null = null;
+    if (input.draft !== undefined && !draftOnGraphql) {
+      pull = await this.getPullRequest(repository, number, options);
+      if (pull.draft !== input.draft) {
+        throw new GitHostError(
+          'validation',
+          'This GitHub host does not let the app change the draft state: change it on GitHub',
+        );
+      }
+    }
+    const writesText = input.title !== undefined || input.body !== undefined;
+    if (writesText) {
+      const answer = await this.call(repository, WRITE_PULL_REQUESTS, options, (auth, path) =>
+        this.http.request({
+          method: 'PATCH',
+          path: `${path}/pulls/${String(number)}`,
+          body: { title: input.title, body: input.body },
+          auth,
+          signal: options?.signal,
+        }),
+      );
+      pull = toPullRequestDetails(
+        parseGitHub(PullRequestDetailsSchema, answer.body, 'pull request'),
+      );
+    }
+    if (input.draft === undefined) return pull ?? this.getPullRequest(repository, number, options);
+    const current = pull ?? (await this.getPullRequest(repository, number, options));
+    if (current.draft === input.draft) return current;
+    const checked = checkedRepository(repository);
+    const changeDraft = () =>
+      this.call(repository, WRITE_PULL_REQUESTS, options, async (auth) => {
+        const found = await this.graphql(
+          auth,
+          'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }',
+          { owner: checked.owner, name: checked.name, number },
+          options?.signal,
+        );
+        const id = (found as { repository?: { pullRequest?: { id?: unknown } | null } | null })
+          .repository?.pullRequest?.id;
+        if (typeof id !== 'string') throw new GitHostError('not_found', 'Pull request not found');
+        const mutation = input.draft
+          ? 'convertPullRequestToDraft'
+          : 'markPullRequestReadyForReview';
+        await this.graphql(
+          auth,
+          `mutation($id: ID!) { ${mutation}(input: { pullRequestId: $id }) { pullRequest { id } } }`,
+          { id },
+          options?.signal,
+        );
+      });
+    try {
+      await changeDraft();
+    } catch (error) {
+      // The text is already written: say so instead of "nothing changed".
+      if (writesText && error instanceof GitHostError) throw new GitHostPartialUpdate(error);
+      throw error;
+    }
+    return this.getPullRequest(repository, number, options);
+  }
+
+  /**
+   * One GraphQL call (`POST /graphql`).
+   *
+   * @param auth - The installation token.
+   * @param query - The query or mutation.
+   * @param variables - Its variables.
+   * @param signal - Aborts the call.
+   * @returns The answer's `data`.
+   * @throws GitHostError `validation` when GitHub answers errors.
+   */
+  private async graphql(
+    auth: GitHubAuth,
+    query: string,
+    variables: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+  ): Promise<unknown> {
+    const answer = await this.http.request({
+      method: 'POST',
+      path: '/graphql',
+      body: { query, variables },
+      auth,
+      signal,
+    });
+    const body = answer.body as { data?: unknown; errors?: { message?: unknown }[] } | null;
+    const error = body?.errors?.[0];
+    if (error !== undefined) {
+      throw new GitHostError(
+        'validation',
+        typeof error.message === 'string' ? error.message : 'GitHub refused the change',
+      );
+    }
+    return body?.data ?? {};
   }
 
   /**

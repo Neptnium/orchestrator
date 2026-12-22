@@ -15,6 +15,10 @@ import { pullRequestQuery } from '../panels/info/queries';
 import { lookupPullRequest } from '../../../lib/pull-request-lookup';
 import { PullRequestChip } from '../../../ui/PullRequestChip';
 import { RepositoryDocumentChip } from '../../../ui/RepositoryDocumentChip';
+import { cx } from '../../../ui/cx';
+import { ISSUE_STATE_LOOK, issueStateOf } from '../../../ui/document-state';
+import { Icon } from '../../../ui/Icon';
+import { TONE_TEXT_CLASS } from '../../../ui/tone';
 
 /** The current timeline's session, repository, and readable project. */
 export const ChatRepositoryLinks = createContext<{
@@ -97,7 +101,12 @@ function SessionPullRequest({
 }
 
 type IssueLinkIdentity =
-  | { provider: 'github'; ref: string; origin: string; repository: LinkIdentity['repository'] }
+  | {
+      provider: 'github' | 'gitlab';
+      ref: string;
+      origin: string;
+      repository: LinkIdentity['repository'];
+    }
   | { provider: 'jira' | 'linear'; ref: string };
 
 /**
@@ -109,6 +118,13 @@ export function issueLinkOf(href: string): IssueLinkIdentity | null {
   const url = URL.parse(href);
   if (url === null || !/^https?:$/.test(url.protocol) || url.username !== '' || url.password !== '')
     return null;
+  const gitlab = /^(\/[^/]+(?:\/[^/]+)+)\/-\/issues\/([1-9]\d{0,14})\/?$/.exec(url.pathname);
+  if (gitlab?.[1] !== undefined && gitlab[2] !== undefined) {
+    const repository = sourceControlRepositoryOf('gitlab', url.host, url.origin + gitlab[1]);
+    return repository === null
+      ? null
+      : { provider: 'gitlab', ref: gitlab[2], origin: url.origin, repository };
+  }
   const github = /^(\/[^/]+\/[^/]+)\/issues\/([1-9]\d{0,14})\/?$/.exec(url.pathname);
   if (github?.[1] !== undefined && github[2] !== undefined) {
     const repository = sourceControlRepositoryOf('github', url.host, url.origin + github[1]);
@@ -183,12 +199,14 @@ function SessionIssueLink({
   const inRepository =
     projectId !== null &&
     repoUrl !== null &&
-    link.provider === 'github' &&
+    (link.provider === 'github' || link.provider === 'gitlab') &&
     repositoryDocumentMatches(link, repoUrl);
+  const repositoryIssue = link.provider === 'github' || link.provider === 'gitlab';
+  // The issue view's own query: one cached read serves the chip, the tab and the view.
   const other = useQuery(
     sessionIssueQuery(
       sessionId,
-      projectId !== null && ownIssue === undefined && (inRepository || link.provider !== 'github'),
+      projectId !== null && ownIssue === undefined && (inRepository || !repositoryIssue),
       link.ref,
     ),
   );
@@ -211,7 +229,7 @@ function SessionIssueLink({
   );
 }
 
-const ISSUE_HOST = { github: 'GitHub', jira: 'Jira', linear: 'Linear' } as const;
+const ISSUE_HOST = { github: 'GitHub', gitlab: 'GitLab', jira: 'Jira', linear: 'Linear' } as const;
 
 function IssueChip({
   href,
@@ -225,13 +243,17 @@ function IssueChip({
   onOpen: () => void;
 }) {
   const host = ISSUE_HOST[link.provider];
-  const key = link.provider === 'github' ? `#${link.ref}` : link.ref;
-  const repository =
-    link.provider === 'github' ? `${link.repository.owner}/${link.repository.name}` : host;
+  const inRepository = link.provider === 'github' || link.provider === 'gitlab';
+  const key = inRepository ? `#${link.ref}` : link.ref;
+  const repository = inRepository ? `${link.repository.owner}/${link.repository.name}` : host;
+  const state = issue === undefined ? null : issueStateOf(issue);
+  const look = state === null ? null : ISSUE_STATE_LOOK[state];
+  // Like a pull request chip: the title once read, the repository until then.
+  const name = issue?.title ?? repository;
   return (
     <RepositoryDocumentChip
       href={href}
-      label={`Issue ${key} ${repository}`}
+      label={`${look === null ? 'Issue' : `${look.label} issue`} ${key} ${name}`}
       previewLabel={`Issue ${key}`}
       externalLabel="Open issue"
       hostLabel={host}
@@ -242,7 +264,11 @@ function IssueChip({
             <p className="m-0 flex-1 text-ui font-semibold text-ink [overflow-wrap:anywhere]">
               {issue?.title ?? `Issue ${key}`}
             </p>
-            {issue?.status != null && <span className="shrink-0">{issue.status}</span>}
+            {look !== null ? (
+              <span className={cx('shrink-0', TONE_TEXT_CLASS[look.tone])}>{look.label}</span>
+            ) : (
+              issue?.status != null && <span className="shrink-0">{issue.status}</span>
+            )}
           </div>
           <p className="m-0 text-ink-3 [overflow-wrap:anywhere]">
             {repository} · {key}
@@ -250,9 +276,13 @@ function IssueChip({
         </div>
       }
     >
-      <IssueGlyph size={13} className="shrink-0 text-ink-3" />
+      {look === null ? (
+        <IssueGlyph size={13} className="shrink-0 text-ink-3" />
+      ) : (
+        <Icon name={look.icon} size={13} className={cx('shrink-0', TONE_TEXT_CLASS[look.tone])} />
+      )}
       <span className="num shrink-0">{key}</span>
-      <span className="clip">{repository}</span>
+      <span className="clip">{name}</span>
     </RepositoryDocumentChip>
   );
 }

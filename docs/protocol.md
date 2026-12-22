@@ -3958,6 +3958,23 @@ reads, honors the provider's `Retry-After` (429), and
 answer 404 when the session has none or the provider lost it, 502/504 when
 the provider fails or does not answer.
 
+When no source control connection serves the session's repository (none on
+its host, none granted, or none installed on it), both routes read the
+public page without any credential (`PublicRepositoryReader`), on
+github.com, gitlab.com and the hosts of the installation's own connections
+only, and mark the document `publicRead: true` (optional; absent otherwise
+and from older servers): the view is read-only, without merge, review or
+comment. No user's or organization's credential is used, so a private
+repository stays hidden: the answer is 404 "not found, or the repository is
+private: connect the repository in Settings › Source control". The host's
+anonymous rate limit is a 429 that says when to try again. The file list of
+a public GitHub pull request follows its pages up to
+`MAX_PULL_REQUEST_DOCUMENT_FILES`, and `filesTruncated` says when there are
+more. An issue of a
+public GitLab project has `provider: 'gitlab'` (the document only), no
+comments (their count only), and a public merge request no file list. A
+failed read logs a warning with the provider's error kind, never its text.
+
 Pull request delivery reads the stored PR projection and writes its URL,
 state and check status to a comment on the originating issue. The server
 stores the provider comment id and the last delivered value in Postgres.
@@ -6189,6 +6206,65 @@ same codes are the `code` of `session.fail_pull_request` and
 | `rate_limited`           | 429  | the git host's rate limit                                                |
 | `host_unavailable`       | 502  | the git host failed or did not answer                                    |
 | `internal`               | 500  | anything else                                                            |
+
+The command's `session.link_pull_request` carries the pull request's `url`
+(optional: an older server does not send it, an older runner ignores it);
+`orch-pr` and `gh pr create` print it.
+
+### The agent edits its pull request
+
+`PATCH /api/runner/sessions/:sessionId/pull-request` (runner token,
+`RunnerPullRequestEdit`, `packages/protocol/src/pull-request-edit.ts`):
+`title`, `body` and `draft` (at least one), and optionally what the command
+named: `number`, `url` and `repository` (`--repo` / `-R`). Only the session's
+own pull request changes (the one it opened or that is linked to it):
+another `number`, a `url` that is not its page, or a `repository` that is not
+the session's (the same number in another repository) is refused
+(`not_own`), on the server whatever the wrapper did. An edit counts against the session's budget of git host calls,
+the one opening a pull request uses (10 in any 10 minutes): past it,
+`rate_limited` with the time to try again, before any call to the host. The rules are those of
+opening one: a worker session of a project, through a connection on the
+repository's host with its write access, not when the review policy refuses
+the session's pull requests (`forbidden`). GitHub changes the title and
+description with REST and the draft state with GraphQL (not on GitHub
+Enterprise Server: a draft change there is refused before anything is
+written); when the draft change fails after the text was written, the
+answer says so (`partial`, "The title and description were changed, but
+not the draft state"; the CLI prints "The pull request was changed in
+part"; the audit event is a failure with `partial: true`); GitLab with
+`PUT /projects/:id/merge_requests/:iid`, the draft state being the title's
+`Draft:` prefix. The answer is `RunnerPullRequestEditOutcome`: `edited`
+with the number, URL, title and draft state, or `refused` with `code`
+(`no_pull_request`, `not_own`, `forbidden`, `closed`, `unsupported`,
+`rate_limited`, `partial`, `host_error`) and `message`. Every attempt is audited
+(`pull_request.edit`), and the stored copy is refreshed from the host.
+Labels, reviewers, assignees, the base branch, closing and merging are not
+editable this way.
+
+### Provider CLIs in the sandbox
+
+`gh` and `glab` run through the runner's wrapper with a temporary read
+credential for one repository, asked for each command (`git-credential`
+tool request with `cli`). The repository is the one `--repo` / `-R` names
+when it is one of the session's checkouts; else the checkout that holds
+the current directory; else the session's only checkout; otherwise the
+command fails and lists the checkouts (several repositories are cloned side
+by side under the workspace root, each with its `orch.repositoryId`). A
+repository that is not the session's is refused without asking: the session
+has no credential for it, and the message says to read a public one without
+a credential (`curl` on the provider's API, egress rules permitting) or to
+link its URL. When the server refuses the credential, the runner answers
+the wrapper `refused <code> [<reason>]` on standard error (the code only,
+never the server's text), and the wrapper says which: no connection, not
+granted, the GitHub App not installed, unreachable, rate limited.
+
+The sandbox never holds a write token. `gh pr create` and `glab mr create`
+send the request `orch-pr` sends (title, description, draft); `gh pr edit`,
+`gh pr ready` and `glab mr update` send the edit above. Options the app's
+flow cannot honour (`--base`, `--head`, `--label`, `--reviewer`, `--repo`,
+`--fill`, …) are refused by name. `gh pr merge` and `glab mr merge` point to
+`orch-merge`; other write subcommands (`issue comment`, `pr close`, …) and
+`api` calls other than `GET` are refused with one sentence.
 
 ## Pull request
 

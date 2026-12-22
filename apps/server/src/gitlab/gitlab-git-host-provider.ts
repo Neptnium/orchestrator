@@ -31,6 +31,7 @@ import {
   type PullRequestCommit,
   type PullRequestDetails,
   type PullRequestHeadQuery,
+  type PullRequestUpdate,
   type Repository,
   type RepositoryCredential,
   type RepositoryCredentialRequest,
@@ -70,6 +71,8 @@ import {
   VersionSchema,
 } from './gitlab-schemas.js';
 
+/** The prefixes GitLab reads as a draft merge request. */
+const DRAFT_PREFIX = /^\s*(?:\[draft\]|\(draft\)|draft:|draft\s+-|wip:)\s*/i;
 /**
  * Username git presents with a project access token over HTTPS: GitLab
  * accepts any non-blank one and only checks the token.
@@ -573,6 +576,50 @@ export class GitLabGitHostProvider implements GitHostProvider {
         target_branch: checkedRef(input.base),
         title,
         description: input.body,
+      },
+    );
+    return this.details(
+      repository,
+      parseGitLab(MergeRequestSchema, body, 'merge request'),
+      options,
+    );
+  }
+
+  /**
+   * Changes a merge request's title, description and draft state
+   * (`PUT /projects/:id/merge_requests/:iid`). GitLab keeps the draft state
+   * in the title's `Draft:` prefix: the current title is read first, so a new
+   * title keeps the state unless the change says otherwise.
+   *
+   * @param repository - The project.
+   * @param number - The merge request's `iid`.
+   * @param input - What changes.
+   * @param options - Abort signal.
+   * @returns The merge request as it is now.
+   * @throws GitHostError `validation` for an empty title; the host's errors otherwise.
+   */
+  async updatePullRequest(
+    repository: RepositoryRef,
+    number: number,
+    input: PullRequestUpdate,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestDetails> {
+    if (input.title?.trim() === '') {
+      throw new GitHostError('validation', 'A merge request needs a title');
+    }
+    let title: string | undefined;
+    if (input.title !== undefined || input.draft !== undefined) {
+      const current = await this.getPullRequest(repository, number, options);
+      const bare = (input.title ?? current.title).replace(DRAFT_PREFIX, '');
+      title = (input.draft ?? current.draft) ? `Draft: ${bare}` : bare;
+    }
+    const body = await this.write(
+      'PUT',
+      `/projects/${projectPath(repository)}/merge_requests/${String(number)}`,
+      options?.signal,
+      {
+        ...(title === undefined ? {} : { title }),
+        ...(input.body === undefined ? {} : { description: input.body }),
       },
     );
     return this.details(

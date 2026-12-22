@@ -438,6 +438,32 @@ Code: `apps/server/src/pull-requests/`.
 | GitHub's rate limit; more than 10 requests of a session's agent in 10 minutes | `rate_limited`                   |
 | GitHub failed or did not answer                                               | `host_unavailable`               |
 
+### From the sandbox: `gh`
+
+`gh` in a session has a temporary read credential for one of the session's
+repositories, asked for each command. From the workspace root of a session
+with several repositories, pass `--repo <owner>/<repo>` (or `cd` into the
+repository's folder); without it the command lists the checkouts. A
+repository that is not the session's gets no credential, and every refusal
+says why: no connection, not granted, the App not installed on the
+repository. `gh pr create` opens the session's pull request through the
+app, as `orch-pr` does, and `gh pr edit` / `gh pr ready` change its title,
+description or draft state (`PATCH /api/runner/sessions/:sessionId/pull-request`:
+the session's own pull request only, audited as `pull_request.edit`;
+GitHub Enterprise Server cannot change the draft state this way). `gh pr
+merge` points to `orch-merge`; other writes are refused: the sandbox never
+holds a write token. See [protocol.md](protocol.md), "Provider CLIs in the
+sandbox".
+
+### Public repositories no App serves
+
+The pull request and issue views of a session read a public repository no
+connection serves without any credential, on github.com and the hosts of
+the installation's connections, read-only (no merge button). A private one
+is "not found, or private: connect the repository in Settings › Source
+control". GitHub allows 60 such reads an hour per server address: past
+that, the view says when to try again.
+
 ## Merging pull requests
 
 The merge button of a session, an approved merge request, and the agent's

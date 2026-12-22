@@ -42,6 +42,7 @@ export * from './events.js';
 export * from './frames.js';
 export * from './git.js';
 export * from './merge-requests.js';
+export * from './pull-request-edit.js';
 export * from './naming.js';
 export * from './notifications.js';
 export * from './orchestrator.js';

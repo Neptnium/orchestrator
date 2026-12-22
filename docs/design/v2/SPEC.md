@@ -219,6 +219,11 @@ stroke-linejoin="round" aria-hidden="true"`. Use these paths (Lucide shapes):
 - review (check-circle) `<circle cx="12" cy="12" r="9"></circle><path d="m8.5 12 2.5 2.5 4.5-5"></path>`
 - branch `<circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path>`
 - pull request `<circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path>`
+- pull-request-draft `<circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M18 6V5M18 11v-1M6 9v12"></path>`
+- pull-request-closed `<circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="18" r="3"></circle><path d="M6 9v12M21 3l-6 6M21 9l-6-6M18 11.5V15"></path>`
+- merge `<circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M6 21V9a9 9 0 0 0 9 9"></path>`
+- issue-open `<circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="1"></circle>` · issue-closed `<circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path>` · issue-skipped `<circle cx="12" cy="12" r="10"></circle><path d="M9 15l6-6"></path>`
+- Pull requests, merge requests and issues show their state by shape and status colour, never colour alone (`ui/document-state.ts`): pull request open (green, pull request), draft (ink-3, pull-request-draft), merged (violet, merge), closed (red, pull-request-closed); issue open (green, issue-open), completed (violet, issue-closed), not planned (ink-3, issue-skipped). An unknown state keeps the neutral icon in ink-3. The accessible name starts with the state ("Merged pull request #13 …").
 - chevron-down `<path d="m6 9 6 6 6-6"></path>` · chevron-right `<path d="m9 6 6 6-6 6"></path>` · chevron-up `<path d="m6 15 6-6 6 6"></path>`
 - x `<path d="M6 6l12 12M18 6 6 18"></path>`
 - pin `<path d="M12 17v5M9 3h6l-1 6 4 4H6l4-4z"></path>`
@@ -352,7 +357,7 @@ At phone width the nav stacks above (flex-wrap); that is acceptable for a comp.
 Empty columns keep their headers with no placeholder, including during a search.
 
 `background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden` (+ hover: border `rgba(255,255,255,.14)`).
-Body `padding: 14px 16px; display: flex; flex-direction: column; gap: 10px`: title row (agent badge 22px + title 14px/20px 600 ink, 2 lines max), branch row (branch icon 14px + mono 12.5px ink-3), optional PR row (pull-request icon in green `#45d08f` + "#94" 14px 500 ink).
+Body `padding: 14px 16px; display: flex; flex-direction: column; gap: 10px`: title row (agent badge 22px + title 14px/20px 600 ink, 2 lines max), branch row (branch icon 14px + mono 12.5px ink-3), optional PR row (the pull request's state icon and colour, see Icons, + "#94" 14px 500 ink).
 Footer `border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px`: status (spinner or nothing + label in the state colour, 500) and time on the right (ink-3, `num`).
 Column header: `display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,.07)`: 8px dot + stage name 14px 500 in the stage colour + count right 13px ink-3. Columns are separated by vertical hairlines; 4 equal columns; cards stack with 10px gap, column padding 12px.
 

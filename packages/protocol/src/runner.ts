@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PullRequestUrlSchema } from './board.js';
 import {
   PreviewAbortMessageSchema,
   PreviewAckMessageSchema,
@@ -429,6 +430,11 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     headRef: GitRefTextSchema,
     /** Base branch, as the git host reports it. */
     baseRef: GitRefTextSchema,
+    /**
+     * Web page of the pull request, printed by the agent's command. Absent
+     * from older servers: the command then prints the number only.
+     */
+    url: PullRequestUrlSchema.optional(),
   }),
   /**
    * Tells the runner that the pull request its agent asked for could not be

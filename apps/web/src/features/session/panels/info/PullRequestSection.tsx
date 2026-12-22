@@ -21,6 +21,7 @@ import type { PullRequestLookup } from './api';
 import { counted } from './format';
 import type { InfoLayout } from './layout';
 import { PanelSection } from './PanelSection';
+import { PULL_REQUEST_STATE_LOOK } from '../../../../ui/document-state';
 import { pullRequestStatusRows, type StatusRow } from './pull-request-view';
 
 /** Id of the Review tab, which "View review details" opens when it is registered. */
@@ -194,7 +195,11 @@ function PullRequestCard({ pr, detail, branch, layout, sessionId }: PullRequestC
           </h3>
         )}
         <div className="flex items-center gap-2 text-ui">
-          <Icon name="pull-request" size={14} className="flex-none text-ink-2" />
+          <Icon
+            name={PULL_REQUEST_STATE_LOOK[pr.state].icon}
+            size={14}
+            className={cx('flex-none', TONE_TEXT_CLASS[PULL_REQUEST_STATE_LOOK[pr.state].tone])}
+          />
           <a
             href={pr.url}
             target="_blank"
@@ -204,7 +209,7 @@ function PullRequestCard({ pr, detail, branch, layout, sessionId }: PullRequestC
             PR #{pr.number}
             <Icon name="external" size={12} />
           </a>
-          <Pill>{pr.state}</Pill>
+          <Pill>{PULL_REQUEST_STATE_LOOK[pr.state].label}</Pill>
           <button
             type="button"
             onClick={openView}

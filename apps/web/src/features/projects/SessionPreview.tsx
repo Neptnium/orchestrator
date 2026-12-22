@@ -6,6 +6,8 @@ import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { agoLabel, sessionDisplayState } from './session-state';
+import { PullRequestStateIcon } from '../../ui/PullRequestStateIcon';
+import { PULL_REQUEST_STATE_LOOK } from '../../ui/document-state';
 
 /** Props of {@link SessionPreview}. */
 export interface SessionPreviewProps {
@@ -48,9 +50,12 @@ export function SessionPreview({ session, now }: SessionPreviewProps) {
       )}
       {session.pullRequest !== null && (
         <div className="flex items-center gap-2">
-          <Icon name="pull-request" size={14} className="flex-none text-green" />
+          <PullRequestStateIcon state={session.pullRequest.state} size={14} />
           <span className="text-ui font-medium text-ink">
-            <span className="sr-only">Pull request </span>#{session.pullRequest.number}
+            <span className="sr-only">
+              {PULL_REQUEST_STATE_LOOK[session.pullRequest.state].label} pull request{' '}
+            </span>
+            #{session.pullRequest.number}
           </span>
         </div>
       )}

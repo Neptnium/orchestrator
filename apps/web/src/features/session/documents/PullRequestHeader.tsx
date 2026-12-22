@@ -1,17 +1,10 @@
-import type { PullRequestDetail, PullRequestState } from '@app/protocol';
+import type { PullRequestDetail } from '@app/protocol';
 import type { ReactNode } from 'react';
 import { formatRelativeTime } from '../../../lib/format';
 import { cx } from '../../../ui/cx';
+import { PULL_REQUEST_STATE_LOOK as STATES } from '../../../ui/document-state';
 import { Icon } from '../../../ui/Icon';
-import { TONE_TEXT_CLASS, type StatusTone } from '../../../ui/tone';
-
-/** Label and tone of each pull request state. */
-const STATES: Readonly<Record<PullRequestState, { label: string; tone: StatusTone }>> = {
-  draft: { label: 'Draft', tone: 'idle' },
-  open: { label: 'Open', tone: 'green' },
-  merged: { label: 'Merged', tone: 'violet' },
-  closed: { label: 'Closed', tone: 'red' },
-};
+import { TONE_TEXT_CLASS } from '../../../ui/tone';
 
 /** Props of {@link PullRequestHeader}. */
 export interface PullRequestHeaderProps {
@@ -45,7 +38,7 @@ export function PullRequestHeader({ pr, actions }: PullRequestHeaderProps) {
             TONE_TEXT_CLASS[state.tone],
           )}
         >
-          <Icon name="pull-request" size={12} />
+          <Icon name={state.icon} size={12} />
           {state.label}
         </span>
         <span className="clip min-w-0 text-secondary text-ink-3">

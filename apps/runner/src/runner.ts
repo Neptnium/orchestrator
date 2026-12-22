@@ -3,6 +3,7 @@ import { runResourceTool } from './resources/resource-tool.js';
 import { ResourceUsageReporter } from './resources/cgroup-usage.js';
 import { runMemoryTool } from './tools/memory-tool.js';
 import { runMergeTool } from './tools/merge-tool.js';
+import { runPullRequestEditTool } from './tools/pull-request-edit-tool.js';
 import { runContextTool } from './tools/context-tool.js';
 import {
   isCompatibleProtocol,
@@ -562,6 +563,16 @@ export class Runner {
             ? {}
             : { expectedHeadSha: request.expectedHeadSha }),
         },
+        signal,
+      );
+    }
+    if (request.tool === 'pull-request-edit') {
+      const { serverUrl, runnerToken } = this.options.config;
+      const { v: _version, tool: _tool, sessionId, ...edit } = request;
+      return runPullRequestEditTool(
+        { serverUrl: serverHttpUrl(serverUrl), token: runnerToken },
+        sessionId,
+        edit,
         signal,
       );
     }

@@ -231,7 +231,15 @@ describe('board page', () => {
         .querySelector('a:not([data-board-card])')
         ?.getAttribute('href'),
     ).toBe(`/sessions/${starTrails}/pull/96`);
-    expect(textOf(workerCard('star-trails'), 'aria-describedby')).toContain('Pull request #96');
+    expect(textOf(workerCard('star-trails'), 'aria-describedby')).toContain(
+      'Open pull request #96',
+    );
+    // The pull request's state, by shape and colour, as everywhere else.
+    const prIcon = cardBody(workerCard('star-trails')).querySelector(
+      'a:not([data-board-card]) svg[data-icon]',
+    );
+    expect(prIcon?.getAttribute('data-icon')).toBe('pull-request');
+    expect(prIcon?.getAttribute('class')).toContain('text-green');
     expect(textOf(workerCard('elf-run'), 'aria-describedby')).toContain('Claude Code');
     // One "+ Task": the projects feature's top-bar action for project pages.
     await waitFor(() =>

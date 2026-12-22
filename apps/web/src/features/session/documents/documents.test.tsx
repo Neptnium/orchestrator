@@ -235,6 +235,28 @@ describe('center pane documents', () => {
     expect(view.querySelector('h2')?.textContent).not.toBe('');
   });
 
+  it('shows a public pull request read without a connection read-only, and says why', async () => {
+    await renderApp({
+      route: `${sessionPath('christmas-bauble')}/pull/94`,
+      mock: { documentPullRequest: 'public' },
+    });
+    const view = await waitFor(() =>
+      document.querySelector<HTMLElement>('section[aria-label="Pull request #94"]'),
+    );
+    await waitFor(() => hasText('Read from the public repository', view));
+    expect(view.querySelector('[role="group"][aria-label="Merge"]')).toBeNull();
+    expect(hasText('Settings › Source control', view)).toBe(true);
+  });
+
+  it('keeps the merge control when a connection serves the repository', async () => {
+    await renderApp({ route: `${sessionPath('christmas-bauble')}/pull/94` });
+    const view = await waitFor(() =>
+      document.querySelector<HTMLElement>('section[aria-label="Pull request #94"]'),
+    );
+    await waitFor(() => hasText('Limite les soumissions du challenge', view));
+    expect(hasText('Read from the public repository', view)).toBe(false);
+  });
+
   it('falls back to the workspace changes when the host cannot list the files', async () => {
     await renderApp({
       route: `${sessionPath('christmas-bauble')}/pull/94`,
@@ -420,8 +442,9 @@ describe('center pane documents', () => {
     cleanup();
 
     await renderApp({ route: `${sessionPath('sleigh-bus')}/issues/41` });
-    await waitFor(() =>
-      hasText('The issue is unavailable in this repository or its linked tracker.'),
+    await waitFor(() => hasText('the repository is private and not connected'));
+    expect(document.querySelector('a[href="/settings/source-control"]')?.textContent).toBe(
+      'Settings › Source control',
     );
   });
 

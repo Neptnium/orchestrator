@@ -204,6 +204,9 @@ import { PullRequestDocumentController } from './pull-requests/pull-request-docu
 import { PullRequestDocumentService } from './pull-requests/pull-request-document.service.js';
 import { PullRequestsController } from './pull-requests/pull-requests.controller.js';
 import { MergeController, RunnerMergeController } from './pull-requests/merge.controller.js';
+import { RunnerPullRequestEditController } from './pull-requests/pull-request-edit.controller.js';
+import { PullRequestEditService } from './pull-requests/pull-request-edit.service.js';
+import { PublicRepositoryReader } from './source-control/public-repository-reader.js';
 import { MergeService } from './pull-requests/merge.service.js';
 import {
   findLinkedPullRequest,
@@ -336,6 +339,7 @@ export class AppModule {
         PullRequestDocumentController,
         MergeController,
         RunnerMergeController,
+        RunnerPullRequestEditController,
         GitHubWebhookController,
         EnvironmentController,
         OrganizationSecretsController,
@@ -512,6 +516,8 @@ export class AppModule {
         PullRequestsService,
         PullRequestDocumentService,
         MergeService,
+        PullRequestEditService,
+        PublicRepositoryReader,
         SessionActivityService,
         PullRequestSyncService,
         ServerInstances,

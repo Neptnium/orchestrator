@@ -55,6 +55,18 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
   }),
   z.object({
     v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('pull-request-edit'),
+    sessionId: IdSchema,
+    number: z.int().min(1).optional(),
+    url: z.string().max(2000).optional(),
+    repository: z.string().max(500).optional(),
+    // Generous bounds: the server checks the protocol's limits and says which one.
+    title: z.string().max(100_000).optional(),
+    body: z.string().max(MAX_TOOL_REQUEST_BYTES).optional(),
+    draft: z.boolean().optional(),
+  }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
     tool: z.literal('submit-review'),
     sessionId: IdSchema,
     // The session parses the document and says what is wrong with it.
