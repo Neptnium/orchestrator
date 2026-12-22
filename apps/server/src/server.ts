@@ -41,7 +41,7 @@ import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { SessionHandoffService } from './sessions/session-handoff.service.js';
 import { runEnvironmentImport } from './settings/environment-import.js';
-import { readSandboxSettings } from './sandboxes/sandbox-settings.js';
+import { readSandboxSettingsAtStart } from './sandboxes/sandbox-settings.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { ChatDeliveryService } from './notifications/chat-delivery.service.js';
@@ -239,7 +239,8 @@ export async function startServer(
   await runEnvironmentImport(db, config, logger.child('settings'));
   try {
     // The isolation is a setting (Settings › Sandboxes): checked once the store holds it.
-    await sandboxProvider.checkPrerequisites?.((await readSandboxSettings(db)).profile);
+    const { profile } = await readSandboxSettingsAtStart(db, config, logger.child('sandboxes'));
+    await sandboxProvider.checkPrerequisites?.(profile);
   } catch (error) {
     await runnerTls.close(tlsServer).catch(() => undefined);
     await app.close().catch(() => undefined);

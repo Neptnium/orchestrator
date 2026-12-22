@@ -1,0 +1,792 @@
+import {
+  ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+  type OrganizationPolicy,
+  type PolicySettings,
+  SANDBOX_RESOURCE_TIERS,
+  SANDBOX_TIER_RESOURCES,
+  type SandboxComputeTier,
+  type SandboxResourceLimits,
+  type SandboxResourceTier,
+  type SandboxSettingKey,
+  type SandboxSettingsUpdate,
+  type SandboxSettingsView,
+  SandboxIdleMinutesSchema,
+  SandboxRegistrySchema,
+} from '@app/protocol';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { type ReactNode, type SubmitEvent, useId, useState } from 'react';
+import { errorMessage } from '../../lib/http';
+import { Button } from '../../ui/Button';
+import { InheritedField } from '../../ui/InheritedField';
+import { Pill } from '../../ui/Pill';
+import { Select } from '../../ui/Select';
+import { SettingsRow } from '../../ui/SettingsRow';
+import { Spinner } from '../../ui/Spinner';
+import { Textarea } from '../../ui/Textarea';
+import { TextField } from '../../ui/TextField';
+import { Toggle } from '../../ui/Toggle';
+import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
+import { SettingsGroup } from '../instance-settings/SettingsGroup';
+import { useCurrentOrganization, useOrganizationAccess } from '../organizations/access';
+import {
+  policyQuery,
+  sandboxSettingsKeys,
+  sandboxSettingsQuery,
+  savePolicy,
+  saveSandboxSettings,
+} from './api';
+import {
+  checkCeiling,
+  fromFieldText,
+  originText,
+  shownAmount,
+  shownSize,
+  type SizeResource,
+  toFieldText,
+} from './size';
+
+/** What each tier means, in the words of the page. */
+const TIERS: Record<SandboxResourceTier, { label: string; inherited: string }> = {
+  default: { label: 'A new sandbox starts with', inherited: 'Server starting size' },
+  autoApproveMax: {
+    label: 'An agent may grow it without asking, up to',
+    inherited: 'Server default',
+  },
+  approvalMax: { label: 'With a person’s approval, up to', inherited: 'Server limit' },
+};
+
+const RESOURCE_LABELS: Record<SizeResource, { label: string; step: string }> = {
+  cpus: { label: 'CPU (vCPU)', step: '0.001' },
+  memoryBytes: { label: 'Memory (GiB)', step: 'any' },
+};
+
+/** Id of the largest sandbox's CPU field, which "Raise the server limit" focuses. */
+const CEILING_FIELD_ID = 'sandbox-settings-ceiling-cpus';
+
+/**
+ * Settings › Sandboxes: everything about sandbox compute on one page. The
+ * size tiers of the organization's policy sit next to the largest sandbox
+ * the server allows, so a refused value names the limit and how to raise it.
+ * The instance administrator edits the server's limits; organization
+ * administrators read them.
+ *
+ * @returns The page.
+ */
+export function SandboxSettingsPage() {
+  const settings = useQuery(sandboxSettingsQuery());
+  return (
+    <InstanceSettingsLayout
+      title="Sandboxes"
+      description={
+        <>
+          How big sandboxes are, how many run at once, when they stop, and what they may run. The
+          live list is on{' '}
+          <Link to={ADMIN_SANDBOXES_SETTINGS_PAGE_PATH} className="text-accent underline">
+            Running sandboxes
+          </Link>
+          .
+        </>
+      }
+    >
+      {settings.isPending ? (
+        <Spinner label="Loading sandbox settings" />
+      ) : settings.isError ? (
+        <div className="flex flex-col items-start gap-2">
+          <p role="alert" className="m-0 text-red">
+            {errorMessage(settings.error)}
+          </p>
+          <Button
+            onClick={() => {
+              void settings.refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <SandboxSettingsContent view={settings.data} />
+      )}
+    </InstanceSettingsLayout>
+  );
+}
+
+function SandboxSettingsContent({ view }: { view: SandboxSettingsView }) {
+  const organization = useCurrentOrganization();
+  return (
+    <div className="flex flex-col gap-6">
+      {organization == null ? (
+        <SettingsGroup title="Size">
+          <p className="m-0 py-3 text-ink-2">
+            Join an organization to set the size of its sandboxes. The server limit is{' '}
+            {shownSize(view.ceiling)}.
+          </p>
+        </SettingsGroup>
+      ) : (
+        <SizeCard organizationId={organization.id} view={view} />
+      )}
+      <ServerLimitsCard view={view} />
+      <ServerCard
+        title="Running at once"
+        view={view}
+        keys={['sandboxes.maxRunning']}
+        render={(field) => field.number('sandboxes.maxRunning', 'Sandboxes running at once', '1')}
+      />
+      <ServerCard
+        title="Stop when idle"
+        view={view}
+        keys={['sandboxes.idleStopMinutes']}
+        render={(field) =>
+          field.number(
+            'sandboxes.idleStopMinutes',
+            'Suspend a sandbox idle for (minutes)',
+            '1',
+            '0 never suspends. A suspended sandbox keeps its files and wakes on the next prompt.',
+          )
+        }
+      />
+      <ServerCard
+        title="Isolation"
+        view={view}
+        keys={['sandboxes.isolation']}
+        render={(field) => field.isolation()}
+      />
+      <ServerCard
+        title="Project images"
+        view={view}
+        keys={['sandboxes.imageRegistries', 'sandboxes.dockerfileBuilds']}
+        render={(field) => (
+          <>
+            {field.registries()}
+            {field.dockerfileBuilds()}
+          </>
+        )}
+      />
+    </div>
+  );
+}
+
+/** The "Server administrator" tag of a field only that role edits. */
+function ServerAdministratorTag() {
+  return <Pill>Server administrator</Pill>;
+}
+
+type TierText = Record<SandboxResourceTier, Record<SizeResource, string>>;
+
+function tierText(limits: SandboxResourceLimits | undefined): TierText {
+  const text = (tier: SandboxResourceTier, resource: SizeResource) =>
+    toFieldText(resource, limits?.[tier]?.[resource]);
+  return {
+    default: { cpus: text('default', 'cpus'), memoryBytes: text('default', 'memoryBytes') },
+    autoApproveMax: {
+      cpus: text('autoApproveMax', 'cpus'),
+      memoryBytes: text('autoApproveMax', 'memoryBytes'),
+    },
+    approvalMax: {
+      cpus: text('approvalMax', 'cpus'),
+      memoryBytes: text('approvalMax', 'memoryBytes'),
+    },
+  };
+}
+
+function SizeCard({ organizationId, view }: { organizationId: string; view: SandboxSettingsView }) {
+  const policy = useQuery(policyQuery(organizationId));
+  const access = useOrganizationAccess(undefined);
+  const canEdit = access('organization.policies.manage') === null;
+  if (policy.isPending) return <Spinner label="Loading the sandbox size" />;
+  if (policy.isError) {
+    return (
+      <SettingsGroup title="Size">
+        <div className="flex flex-col items-start gap-2 py-3">
+          <p role="alert" className="m-0 text-red">
+            {errorMessage(policy.error)}
+          </p>
+          <Button
+            onClick={() => {
+              void policy.refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      </SettingsGroup>
+    );
+  }
+  return (
+    <SizeForm
+      organizationId={organizationId}
+      settings={policy.data}
+      view={view}
+      canEdit={canEdit}
+    />
+  );
+}
+
+function SizeForm({
+  organizationId,
+  settings,
+  view,
+  canEdit,
+}: {
+  organizationId: string;
+  settings: PolicySettings;
+  view: SandboxSettingsView;
+  canEdit: boolean;
+}) {
+  const client = useQueryClient();
+  const [text, setText] = useState(() => tierText(settings.policy.sandboxResources));
+  const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+  const save = useMutation({
+    mutationFn: (policy: OrganizationPolicy) => savePolicy(organizationId, policy),
+    onSuccess: (saved) => {
+      client.setQueryData(sandboxSettingsKeys.policy(organizationId), saved);
+      setFeedback({ error: false, message: 'Size saved.' });
+    },
+    onError: (error) => {
+      setFeedback({ error: true, message: errorMessage(error) });
+    },
+  });
+  const inherited = settings.sandboxResourceBounds?.inherited;
+  const values = SANDBOX_RESOURCE_TIERS.flatMap((tier) =>
+    SANDBOX_TIER_RESOURCES.map((resource) => ({
+      tier,
+      resource,
+      value: fromFieldText(resource, text[tier][resource]),
+    })),
+  );
+  const above = values.some(
+    ({ resource, value }) => checkCeiling(resource, value, view.ceiling)?.kind === 'above',
+  );
+  const submit = (event: SubmitEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (values.some(({ value }) => value === null)) {
+      setFeedback({ error: true, message: 'Enter positive numbers, or leave a field empty.' });
+      return;
+    }
+    const tiers: Partial<Record<SandboxResourceTier, SandboxComputeTier>> = {};
+    for (const { tier, resource, value } of values) {
+      if (value === null || value === undefined) continue;
+      tiers[tier] = { ...tiers[tier], [resource]: value };
+    }
+    const {
+      default: _d,
+      autoApproveMax: _a,
+      approvalMax: _m,
+      ...caps
+    } = settings.policy.sandboxResources ?? {};
+    const sandboxResources = { ...caps, ...tiers };
+    const { sandboxResources: _previous, ...rest } = settings.policy;
+    setFeedback(null);
+    save.mutate(Object.keys(sandboxResources).length === 0 ? rest : { ...rest, sandboxResources });
+  };
+  const focusCeiling = (): void => {
+    document.getElementById(CEILING_FIELD_ID)?.focus();
+  };
+  return (
+    <form onSubmit={submit} aria-label="Size" className="flex flex-col gap-3">
+      <SettingsGroup title="Size">
+        <fieldset disabled={!canEdit || save.isPending} className="m-0 border-0 p-0">
+          <legend className="sr-only">Size tiers</legend>
+          {SANDBOX_RESOURCE_TIERS.map((tier) => (
+            <div
+              key={tier}
+              className="flex flex-col gap-2 border-b border-line py-3 desktop:flex-row desktop:items-start desktop:gap-4"
+            >
+              <p className="m-0 pt-1 text-ui text-ink desktop:w-64 desktop:shrink-0">
+                {TIERS[tier].label}
+              </p>
+              <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 mobile:grid-cols-1">
+                {SANDBOX_TIER_RESOURCES.map((resource) => (
+                  <TierField
+                    key={resource}
+                    tier={tier}
+                    resource={resource}
+                    text={text[tier][resource]}
+                    inherited={inherited?.[tier][resource]}
+                    view={view}
+                    canManage={view.canManage}
+                    onRaiseLimit={focusCeiling}
+                    onChange={(value) => {
+                      setText((current) => ({
+                        ...current,
+                        [tier]: { ...current[tier], [resource]: value },
+                      }));
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </fieldset>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-3 text-secondary text-ink-2">
+          <span>
+            Largest sandbox this server allows:{' '}
+            <span className="font-medium text-ink">{shownSize(view.ceiling)}</span>
+          </span>
+          <ServerAdministratorTag />
+          {view.canManage && (
+            <Button variant="ghost" touchTarget onClick={focusCeiling}>
+              Change
+            </Button>
+          )}
+        </div>
+      </SettingsGroup>
+      {canEdit ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="submit" variant="primary" touchTarget disabled={above || save.isPending}>
+            {save.isPending ? 'Saving…' : 'Save size'}
+          </Button>
+          <Feedback feedback={feedback} />
+        </div>
+      ) : (
+        <p className="m-0 text-secondary text-ink-3">
+          Only an organization administrator changes the size.
+        </p>
+      )}
+    </form>
+  );
+}
+
+function TierField({
+  tier,
+  resource,
+  text,
+  inherited,
+  view,
+  canManage,
+  onRaiseLimit,
+  onChange,
+}: {
+  tier: SandboxResourceTier;
+  resource: SizeResource;
+  text: string;
+  inherited: number | undefined;
+  view: SandboxSettingsView;
+  canManage: boolean;
+  onRaiseLimit: () => void;
+  onChange: (text: string) => void;
+}) {
+  const id = useId();
+  const value = fromFieldText(resource, text);
+  const check = checkCeiling(resource, value, view.ceiling);
+  const { label, step } = RESOURCE_LABELS[resource];
+  return (
+    <InheritedField
+      id={`${id}-inherited`}
+      source={{
+        label: TIERS[tier].inherited,
+        ...(inherited === undefined ? {} : { value: shownAmount(resource, inherited) }),
+      }}
+      overridden={text.trim() !== ''}
+      resetLabel={`Reset ${TIERS[tier].label.toLowerCase()} ${resource === 'cpus' ? 'CPU' : 'memory'}`}
+      onReset={() => {
+        onChange('');
+      }}
+    >
+      <TextField
+        id={id}
+        name={`${tier}.${resource}`}
+        type="number"
+        inputMode="decimal"
+        label={label}
+        step={step}
+        min={0}
+        value={text}
+        placeholder={inherited === undefined ? 'Inherit' : toFieldText(resource, inherited)}
+        aria-describedby={`${id}-inherited`}
+        error={
+          value === null
+            ? 'Enter a positive number.'
+            : check?.kind === 'above'
+              ? check.message
+              : undefined
+        }
+        hint={check?.kind === 'at' ? check.message : undefined}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+        className="mobile:[&_input]:h-10"
+      />
+      {check?.kind === 'above' &&
+        (canManage ? (
+          <Button variant="ghost" touchTarget className="self-start" onClick={onRaiseLimit}>
+            Raise the server limit
+          </Button>
+        ) : (
+          <p className="m-0 text-secondary text-ink-3">
+            Ask the server administrator to raise the server limit.
+          </p>
+        ))}
+    </InheritedField>
+  );
+}
+
+/** Draft text of the server's settings, by key. */
+type ServerDraft = Partial<Record<SandboxSettingKey, string>>;
+
+function draftOf(view: SandboxSettingsView): ServerDraft {
+  const { values } = view;
+  const max = values['sandboxes.resourceMax'];
+  return {
+    'sandboxes.defaultCpus': toFieldText('cpus', values['sandboxes.defaultCpus']),
+    'sandboxes.defaultMemoryBytes': toFieldText(
+      'memoryBytes',
+      values['sandboxes.defaultMemoryBytes'],
+    ),
+    'sandboxes.pidsLimit': String(values['sandboxes.pidsLimit']),
+    'sandboxes.maxRunning': String(values['sandboxes.maxRunning']),
+    'sandboxes.idleStopMinutes': String(values['sandboxes.idleStopMinutes']),
+    'sandboxes.isolation': values['sandboxes.isolation'],
+    'sandboxes.imageRegistries': values['sandboxes.imageRegistries'].join('\n'),
+    'sandboxes.dockerfileBuilds': String(values['sandboxes.dockerfileBuilds']),
+    // The two halves of the largest sandbox are edited as two fields.
+    ...({
+      'ceiling.cpus': toFieldText('cpus', max?.cpus),
+      'ceiling.memoryBytes': toFieldText('memoryBytes', max?.memoryBytes),
+    } as ServerDraft),
+  };
+}
+
+/**
+ * Reads the update a card's fields describe.
+ * @param keys - The card's settings.
+ * @param draft - The fields' text.
+ * @returns The update, or the message of the first field that cannot be read.
+ */
+function updateOf(
+  keys: readonly SandboxSettingKey[],
+  draft: Record<string, string | undefined>,
+): SandboxSettingsUpdate | string {
+  const update: SandboxSettingsUpdate = {};
+  const whole = (key: SandboxSettingKey, minimum: number): number | string => {
+    const value = Number(draft[key]);
+    return Number.isInteger(value) && value >= minimum
+      ? value
+      : `Enter a whole number of at least ${String(minimum)}.`;
+  };
+  for (const key of keys) {
+    switch (key) {
+      case 'sandboxes.defaultCpus':
+      case 'sandboxes.defaultMemoryBytes': {
+        const resource = key === 'sandboxes.defaultCpus' ? 'cpus' : 'memoryBytes';
+        const value = fromFieldText(resource, draft[key] ?? '');
+        if (value === null || value === undefined) return 'Enter the starting size.';
+        update[key] = value;
+        break;
+      }
+      case 'sandboxes.resourceMax': {
+        const cpus = fromFieldText('cpus', draft['ceiling.cpus'] ?? '');
+        const memoryBytes = fromFieldText('memoryBytes', draft['ceiling.memoryBytes'] ?? '');
+        if (cpus === null || memoryBytes === null) return 'Enter positive numbers.';
+        if ((cpus === undefined) !== (memoryBytes === undefined)) {
+          return 'Enter both the CPU and the memory of the largest sandbox, or neither.';
+        }
+        update[key] =
+          cpus === undefined || memoryBytes === undefined ? null : { cpus, memoryBytes };
+        break;
+      }
+      case 'sandboxes.pidsLimit':
+      case 'sandboxes.maxRunning': {
+        const value = whole(key, key === 'sandboxes.pidsLimit' ? 16 : 1);
+        if (typeof value === 'string') return value;
+        update[key] = value;
+        break;
+      }
+      case 'sandboxes.idleStopMinutes': {
+        const parsed = SandboxIdleMinutesSchema.safeParse(Number(draft[key]));
+        if (!parsed.success || (draft[key] ?? '').trim() === '') {
+          return 'Enter minutes between 0 and 525600.';
+        }
+        update[key] = parsed.data;
+        break;
+      }
+      case 'sandboxes.isolation':
+        update[key] = draft[key] === 'hardened' ? 'hardened' : 'standard';
+        break;
+      case 'sandboxes.imageRegistries': {
+        const registries = [
+          ...new Set(
+            (draft[key] ?? '')
+              .split(/[\s,]+/)
+              .map((line) => line.trim())
+              .filter(Boolean),
+          ),
+        ];
+        const invalid = registries.find((host) => !SandboxRegistrySchema.safeParse(host).success);
+        if (invalid !== undefined) return `${invalid} is not a registry host.`;
+        update[key] = registries.sort();
+        break;
+      }
+      case 'sandboxes.dockerfileBuilds':
+        update[key] = draft[key] === 'true';
+        break;
+    }
+  }
+  return update;
+}
+
+/** The fields a server card draws, bound to its draft. */
+interface ServerFields {
+  number: (key: SandboxSettingKey, label: string, step: string, hint?: string) => ReactNode;
+  isolation: () => ReactNode;
+  registries: () => ReactNode;
+  dockerfileBuilds: () => ReactNode;
+  ceiling: () => ReactNode;
+  startingSize: () => ReactNode;
+}
+
+function ServerLimitsCard({ view }: { view: SandboxSettingsView }) {
+  return (
+    <ServerCard
+      title="Server limits"
+      tagged
+      view={view}
+      keys={['sandboxes.resourceMax', 'sandboxes.defaultCpus', 'sandboxes.defaultMemoryBytes']}
+      extraKeys={view.provider === 'kubernetes' ? [] : ['sandboxes.pidsLimit']}
+      render={(field) => (
+        <>
+          {field.ceiling()}
+          {field.startingSize()}
+          {view.provider !== 'kubernetes' &&
+            field.number('sandboxes.pidsLimit', 'Processes in one sandbox', '1')}
+        </>
+      )}
+    />
+  );
+}
+
+function ServerCard({
+  title,
+  view,
+  keys,
+  extraKeys = [],
+  tagged = false,
+  render,
+}: {
+  title: string;
+  view: SandboxSettingsView;
+  keys: readonly SandboxSettingKey[];
+  extraKeys?: readonly SandboxSettingKey[];
+  tagged?: boolean;
+  render: (fields: ServerFields) => ReactNode;
+}) {
+  const client = useQueryClient();
+  const [draft, setDraft] = useState<Record<string, string | undefined>>(() => draftOf(view));
+  const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+  const all = [...keys, ...extraKeys];
+  const save = useMutation({
+    mutationFn: saveSandboxSettings,
+    onSuccess: (saved) => {
+      client.setQueryData(sandboxSettingsKeys.settings, saved);
+      // The ceiling bounds the policy's tiers: their page reads it again.
+      void client.invalidateQueries({ queryKey: ['policies'] });
+      setFeedback({ error: false, message: `${title} saved.` });
+    },
+    onError: (error) => {
+      setFeedback({ error: true, message: errorMessage(error) });
+    },
+  });
+  const formId = useId();
+  const readOnly = !view.canManage || save.isPending;
+  const set = (key: string, value: string): void => {
+    setDraft((current) => ({ ...current, [key]: value }));
+  };
+  const origin = (key: SandboxSettingKey): string =>
+    originText(view.origins[key], view.variables[key]);
+  const submit = (event: SubmitEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const update = updateOf(all, draft);
+    if (typeof update === 'string') {
+      setFeedback({ error: true, message: update });
+      return;
+    }
+    setFeedback(null);
+    save.mutate(update);
+  };
+  const number = (key: SandboxSettingKey, label: string, step: string, hint?: string) => (
+    <TextField
+      key={key}
+      className="py-2.5 mobile:[&_input]:h-10"
+      type="number"
+      inputMode="numeric"
+      label={label}
+      step={step}
+      min={0}
+      readOnly={readOnly}
+      value={draft[key] ?? ''}
+      hint={[hint, origin(key)].filter(Boolean).join(' ')}
+      onChange={(event) => {
+        set(key, event.target.value);
+      }}
+    />
+  );
+  const fields: ServerFields = {
+    number,
+    isolation: () => (
+      <SettingsRow
+        label="Isolation of new sandboxes"
+        description={`Hardened runs each sandbox under gVisor, with fewer system calls. ${origin('sandboxes.isolation')}`}
+        control={({ labelId, descriptionId }) => (
+          <Select
+            aria-labelledby={labelId}
+            aria-describedby={descriptionId}
+            disabled={readOnly}
+            value={draft['sandboxes.isolation']}
+            onChange={(event) => {
+              set('sandboxes.isolation', event.target.value);
+            }}
+          >
+            <option value="standard">Standard</option>
+            <option value="hardened">Hardened</option>
+          </Select>
+        )}
+      />
+    ),
+    registries: () => (
+      <div className="flex flex-col gap-1 py-2.5">
+        <Textarea
+          label="Registries projects may pull their image from"
+          rows={3}
+          placeholder="registry.example.com"
+          readOnly={readOnly}
+          value={draft['sandboxes.imageRegistries'] ?? ''}
+          aria-describedby={`${formId}-registries`}
+          onChange={(event) => {
+            set('sandboxes.imageRegistries', event.target.value);
+          }}
+        />
+        <p id={`${formId}-registries`} className="m-0 text-secondary text-ink-3">
+          One host per line. Empty: projects use the built-in image.{' '}
+          {origin('sandboxes.imageRegistries')}
+        </p>
+      </div>
+    ),
+    dockerfileBuilds: () => (
+      <SettingsRow
+        label="Build from a Dockerfile"
+        description={`Projects may build their sandbox image from a Dockerfile in their repository. ${origin('sandboxes.dockerfileBuilds')}`}
+        control={({ labelId }) => (
+          <Toggle
+            aria-labelledby={labelId}
+            touchTarget
+            disabled={readOnly}
+            checked={draft['sandboxes.dockerfileBuilds'] === 'true'}
+            onCheckedChange={(checked) => {
+              set('sandboxes.dockerfileBuilds', String(checked));
+            }}
+          />
+        )}
+      />
+    ),
+    ceiling: () => (
+      <div className="flex flex-col gap-1 py-2.5">
+        <p className="m-0 text-ui text-ink">Largest sandbox this server allows</p>
+        <div className="grid grid-cols-2 gap-3 mobile:grid-cols-1">
+          <TextField
+            id={CEILING_FIELD_ID}
+            type="number"
+            inputMode="decimal"
+            label="CPU (vCPU)"
+            step="0.001"
+            min={0}
+            readOnly={readOnly}
+            value={draft['ceiling.cpus'] ?? ''}
+            placeholder={toFieldText('cpus', view.values['sandboxes.defaultCpus'])}
+            onChange={(event) => {
+              set('ceiling.cpus', event.target.value);
+            }}
+            className="mobile:[&_input]:h-10"
+          />
+          <TextField
+            type="number"
+            inputMode="decimal"
+            label="Memory (GiB)"
+            step="any"
+            min={0}
+            readOnly={readOnly}
+            value={draft['ceiling.memoryBytes'] ?? ''}
+            placeholder={toFieldText('memoryBytes', view.values['sandboxes.defaultMemoryBytes'])}
+            onChange={(event) => {
+              set('ceiling.memoryBytes', event.target.value);
+            }}
+            className="mobile:[&_input]:h-10"
+          />
+        </div>
+        <p className="m-0 text-secondary text-ink-3">
+          {view.values['sandboxes.resourceMax'] === null
+            ? 'Empty: the starting size, so no sandbox can grow. '
+            : 'At least the starting size. '}
+          {origin('sandboxes.resourceMax')}
+        </p>
+      </div>
+    ),
+    startingSize: () => (
+      <div className="flex flex-col gap-1 py-2.5">
+        <p className="m-0 text-ui text-ink">Starting size when the policy sets none</p>
+        <div className="grid grid-cols-2 gap-3 mobile:grid-cols-1">
+          <TextField
+            type="number"
+            inputMode="decimal"
+            label="CPU (vCPU)"
+            step="0.001"
+            min={0}
+            readOnly={readOnly}
+            value={draft['sandboxes.defaultCpus'] ?? ''}
+            onChange={(event) => {
+              set('sandboxes.defaultCpus', event.target.value);
+            }}
+            className="mobile:[&_input]:h-10"
+          />
+          <TextField
+            type="number"
+            inputMode="decimal"
+            label="Memory (GiB)"
+            step="any"
+            min={0}
+            readOnly={readOnly}
+            value={draft['sandboxes.defaultMemoryBytes'] ?? ''}
+            onChange={(event) => {
+              set('sandboxes.defaultMemoryBytes', event.target.value);
+            }}
+            className="mobile:[&_input]:h-10"
+          />
+        </div>
+        <p className="m-0 text-secondary text-ink-3">{origin('sandboxes.defaultCpus')}</p>
+      </div>
+    ),
+  };
+  return (
+    <form onSubmit={submit} aria-label={title} className="flex flex-col gap-3">
+      <SettingsGroup title={title}>
+        {tagged && (
+          <div className="flex items-center gap-2 pt-3">
+            <ServerAdministratorTag />
+          </div>
+        )}
+        {render(fields)}
+      </SettingsGroup>
+      {view.canManage ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="submit" variant="primary" touchTarget disabled={save.isPending}>
+            {save.isPending ? 'Saving…' : `Save ${title.toLowerCase()}`}
+          </Button>
+          <Feedback feedback={feedback} />
+        </div>
+      ) : (
+        <p className="m-0 text-secondary text-ink-3">Only the server administrator changes this.</p>
+      )}
+    </form>
+  );
+}
+
+function Feedback({ feedback }: { feedback: { error: boolean; message: string } | null }) {
+  if (feedback === null) return null;
+  return (
+    <span
+      role={feedback.error ? 'alert' : 'status'}
+      className={feedback.error ? 'text-red' : 'text-ink-2'}
+    >
+      {feedback.message}
+    </span>
+  );
+}

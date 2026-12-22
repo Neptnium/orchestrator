@@ -139,6 +139,7 @@ describe('opening the audit log', () => {
       'Agents and models',
       'Network',
       'Sandboxes',
+      'Sandbox settings',
       'Audit log',
       'Source control',
       'Single sign-on',

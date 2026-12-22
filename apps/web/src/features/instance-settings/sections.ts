@@ -13,6 +13,7 @@ import {
   SIGN_IN_SETTINGS_PAGE_PATH,
   ORGANIZATION_DATA_SETTINGS_PATH,
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
+  SANDBOX_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   SSO_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
@@ -198,6 +199,19 @@ export function useSettingsSections() {
     label: 'Sandboxes',
     icon: 'monitor',
     rows: ['Running', 'Paused', 'Location', 'CPU and memory'],
+  });
+  add(instanceCan('sandboxes.read') || (inOrganization && can('sandboxes.read')), {
+    path: SANDBOX_SETTINGS_PAGE_PATH,
+    label: 'Sandbox settings',
+    icon: 'sliders',
+    rows: [
+      'Size',
+      'Server limits',
+      'Running at once',
+      'Stop when idle',
+      'Isolation',
+      'Project images',
+    ],
   });
   // Members reach their projects' memory from each project's settings (Memory tab).
   add(manager && can('project.memory.read'), {

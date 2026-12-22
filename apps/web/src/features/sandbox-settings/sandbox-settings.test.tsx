@@ -1,0 +1,145 @@
+// @vitest-environment jsdom
+import {
+  ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+  GIB,
+  type PolicySettings,
+  PolicySettingsSchema,
+  SANDBOX_SETTINGS_PAGE_PATH,
+  SANDBOX_SETTINGS_ROUTE,
+  type SandboxSettingsView,
+  SandboxSettingsViewSchema,
+} from '@app/protocol';
+import { afterEach, expect, it, vi } from 'vitest';
+import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { button, cleanup, click } from '../../../test/dom';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
+import { json } from '../../../test/fixtures/v2/responses';
+import {
+  sandboxSettings,
+  sandboxSettingsReadOnly,
+} from '../../../test/fixtures/v2/sandbox-settings/data';
+
+const page = SANDBOX_SETTINGS_PAGE_PATH;
+const policyPath = `/api/organizations/${team.id}/policies`;
+const instanceAdmin = { organizationAccount: organizationAccount('owner', true) };
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+/** An installation whose largest sandbox is 4 vCPU and 4 GiB, from its environment. */
+const fourCpus: SandboxSettingsView = SandboxSettingsViewSchema.parse({
+  ...sandboxSettings,
+  values: {
+    ...sandboxSettings.values,
+    'sandboxes.resourceMax': { cpus: 4, memoryBytes: 4 * GIB },
+  },
+  ceiling: { cpus: 4, memoryBytes: 4 * GIB },
+});
+
+const emptyPolicy: PolicySettings = PolicySettingsSchema.parse({
+  policy: {},
+  instanceDefaults: {},
+  sandboxResourceBounds: {
+    ceiling: fourCpus.ceiling,
+    inherited: {
+      default: { cpus: 2, memoryBytes: 2 * GIB },
+      autoApproveMax: { cpus: 2, memoryBytes: 2 * GIB },
+      approvalMax: fourCpus.ceiling,
+    },
+  },
+  affectedProjects: [],
+});
+
+function sizeInputs(): HTMLInputElement[] {
+  return Array.from(
+    document.querySelectorAll<HTMLInputElement>('form[aria-label="Size"] input[type=number]'),
+  );
+}
+
+it('accepts 4 vCPU as the automatic maximum under a 4 vCPU server limit, and explains it', async () => {
+  const app = await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) => {
+      if (request.pathname === SANDBOX_SETTINGS_ROUTE) return json(200, fourCpus);
+      if (request.pathname !== policyPath) return undefined;
+      if (request.method === 'PUT') return json(200, { ...emptyPolicy, policy: request.body });
+      return json(200, emptyPolicy);
+    },
+  });
+  await waitFor(() => sizeInputs().length === 6);
+  expect(hasText('Largest sandbox this server allows:')).toBe(true);
+  // Default CPU, default memory, then the automatic maximum's CPU.
+  const automatic = sizeInputs()[2]!;
+  expect(automatic.placeholder).toBe('2');
+  typeInto(automatic, '4');
+  expect(hasText('Equal to the server limit (4 vCPU): accepted.')).toBe(true);
+  click(button('Save size'));
+  await waitFor(() => document.querySelector('[role=status]')?.textContent === 'Size saved.');
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === policyPath)?.body,
+  ).toEqual({ sandboxResources: { autoApproveMax: { cpus: 4 } } });
+
+  // Above the limit: refused before saving, with the way to raise it.
+  typeInto(sizeInputs()[2]!, '5');
+  expect(hasText('The server allows 4 vCPU at most.')).toBe(true);
+  expect(button('Save size').disabled).toBe(true);
+  click(button('Raise the server limit'));
+  expect(document.activeElement?.id).toBe('sandbox-settings-ceiling-cpus');
+});
+
+it('saves the instance’s limits and says where each value comes from', async () => {
+  const app = await renderApp({ route: page, mock: instanceAdmin });
+  const running = await waitFor(() => field<HTMLInputElement>('Sandboxes running at once'));
+  expect(hasText('Imported from ORCH_MAX_SANDBOXES when the server was upgraded.')).toBe(true);
+  expect(hasText('Imported from ORCH_SANDBOX_RESOURCE_MAX when the server was upgraded.')).toBe(
+    true,
+  );
+  typeInto(running, '3');
+  click(button('Save running at once'));
+  await waitFor(() => named('[role=status]', 'Running at once saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ 'sandboxes.maxRunning': 3 });
+
+  // The largest sandbox cannot be half set.
+  const ceilingCpu = document.getElementById('sandbox-settings-ceiling-cpus') as HTMLInputElement;
+  typeInto(ceilingCpu, '');
+  click(button('Save server limits'));
+  await waitFor(() =>
+    hasText('Enter both the CPU and the memory of the largest sandbox, or neither.'),
+  );
+});
+
+it('shows the server limits read only to an organization administrator', async () => {
+  await renderApp({
+    route: page,
+    mock: {
+      organizationAccount: organizationAccount('admin', false),
+      sandboxSettings: sandboxSettingsReadOnly,
+    },
+  });
+  const running = await waitFor(() => field<HTMLInputElement>('Sandboxes running at once'));
+  expect(running.readOnly).toBe(true);
+  expect(document.querySelector('button[type=submit]')?.textContent).toBe('Save size');
+  expect(hasText('Only the server administrator changes this.')).toBe(true);
+});
+
+it('reports a failed read and retries', async () => {
+  await renderApp({ route: page, mock: { ...instanceAdmin, sandboxSettings: 'error' } });
+  await waitFor(() => document.querySelector('[role=alert]'));
+  expect(button('Retry')).not.toBeNull();
+});
+
+it('links the settings and the running sandboxes both ways', async () => {
+  await renderApp({ route: page, mock: instanceAdmin });
+  const running = await waitFor(() => named<HTMLAnchorElement>('a', 'Running sandboxes'));
+  expect(running.getAttribute('href')).toBe(ADMIN_SANDBOXES_SETTINGS_PAGE_PATH);
+  expect(named<HTMLAnchorElement>('nav a', 'Sandbox settings')?.getAttribute('href')).toBe(page);
+  click(running);
+  const back = await waitFor(() => named<HTMLAnchorElement>('main a, a', 'Sandbox settings'));
+  expect(back.getAttribute('href')).toBe(page);
+});

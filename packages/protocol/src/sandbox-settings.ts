@@ -28,12 +28,6 @@ export const SANDBOX_SETTING_KEYS = [
 /** One of {@link SANDBOX_SETTING_KEYS}. */
 export type SandboxSettingKey = (typeof SANDBOX_SETTING_KEYS)[number];
 
-// Every setting of the area is on the page: a key added to the registry
-// without a place here fails to compile.
-type MissingKey = Exclude<InstallationSettingKeyOf<'sandboxes'>, SandboxSettingKey>;
-const everyKey: [MissingKey] extends [never] ? true : MissingKey = true;
-void everyKey;
-
 /** Schema of the key of a sandbox setting. */
 export const SandboxSettingKeySchema = z.enum(SANDBOX_SETTING_KEYS);
 

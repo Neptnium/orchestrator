@@ -14,6 +14,8 @@ import {
 } from '@app/protocol';
 import { type AuditOrigin, insertAuditEvent, userActor } from '../audit/audit-record.js';
 import { apiError } from '../common/api-error.js';
+import type { JsonLogger } from '../common/logger.js';
+import type { AppConfig } from '../config/config.js';
 import type { Db, DbOrTx } from '../db/database.js';
 import {
   type InstallationSettingsSnapshot,
@@ -22,6 +24,7 @@ import {
   sameSettingValue,
   writeInstallationSetting,
 } from '../settings/installation-settings-store.js';
+import { environmentSettings } from '../settings/areas/index.js';
 
 /**
  * The installation's sandbox settings as the server uses them, read from the
@@ -99,6 +102,35 @@ export function sandboxSettingsFrom(values: InstallationSettings): SandboxSettin
  */
 export async function readSandboxSettings(db: DbOrTx): Promise<SandboxSettings> {
   return sandboxSettingsFrom((await readInstallationSettings(db)).values);
+}
+
+/**
+ * Reads the sandbox settings while the server starts, never failing the start.
+ *
+ * @remarks
+ * A start must not stop on the settings store (`docs/settings-store.md`):
+ * when it cannot be read, the environment's values apply, as they do when
+ * the import fails, and a warning says so. Only start-time decisions use
+ * this (the isolation check, the job workers' concurrency); every other
+ * reader reads the store when it needs a value.
+ * @param db - Database.
+ * @param config - The configuration, whose environment values are the fallback.
+ * @param logger - Receives the warning.
+ * @returns The sandbox settings.
+ */
+export async function readSandboxSettingsAtStart(
+  db: DbOrTx,
+  config: AppConfig,
+  logger: JsonLogger,
+): Promise<SandboxSettings> {
+  try {
+    return await readSandboxSettings(db);
+  } catch (error) {
+    logger.warn('sandbox settings could not be read: the environment values apply', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return sandboxSettingsFrom(environmentSettings(config));
+  }
 }
 
 function pick(values: InstallationSettings): SandboxSettingValues {

@@ -78,7 +78,7 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
 import { sandboxResizeFloor } from '../sandbox/sandbox-resources.js';
 import { idleCandidates, sleepConfirmed } from './idle-queries.js';
-import { readSandboxSettings } from './sandbox-settings.js';
+import { readSandboxSettings, readSandboxSettingsAtStart } from './sandbox-settings.js';
 import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
@@ -186,7 +186,7 @@ export class SandboxesService {
    */
   async start(): Promise<void> {
     await this.releaseGoneRunners();
-    const settings = await readSandboxSettings(this.db);
+    const settings = await readSandboxSettingsAtStart(this.db, this.config, this.logger);
     const customImages = settings.dockerfileBuilds || settings.allowedRegistries.size > 0;
     await this.jobs.work(
       'sandbox.provision',

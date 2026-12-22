@@ -5,8 +5,10 @@ import {
   type AdminSandboxRow,
   type AdminSandboxStateFilter,
   type SandboxLocation,
+  SANDBOX_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../lib/http';
 import { AgentBadge } from '../../ui/AgentBadge';
@@ -94,8 +96,14 @@ export function AdminSandboxesPage() {
     <InstanceSettingsLayout
       title="Sandboxes"
       description={
-        list.data?.provider.description ??
-        'Every live sandbox of your organization, with live CPU and memory.'
+        <>
+          {list.data?.provider.description ??
+            'Every live sandbox of your organization, with live CPU and memory.'}{' '}
+          <Link to={SANDBOX_SETTINGS_PAGE_PATH} className="text-accent underline">
+            Sandbox settings
+          </Link>{' '}
+          sets their size and limits.
+        </>
       }
     >
       {!allowed || isAdminRequired(list.error) ? (
