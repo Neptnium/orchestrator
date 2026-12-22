@@ -116,6 +116,38 @@ export function isEnvironmentAgentAccount(accountId: string): boolean {
   return ENVIRONMENT_IDS.has(accountId);
 }
 
+/** No credential of the environment: what counts once they are imported. */
+const NO_ENVIRONMENT_CREDENTIALS: Readonly<Credentials> = Object.freeze({
+  claudeCodeOauthToken: null,
+  anthropicApiKey: null,
+  openaiApiKey: null,
+});
+
+/**
+ * Returns the agent credentials of the environment that still count: the
+ * configuration's until they are imported as organization accounts, none
+ * from then on.
+ *
+ * @remarks
+ * Decided from Postgres at each call, so every server of an installation
+ * agrees: one that did not run the import itself (it started before the
+ * first account existed) still has the variables in its configuration.
+ * Call it before reading the accounts: read after them, an import finishing
+ * in between would show no account and then the marker.
+ *
+ * @param db - Connection or transaction.
+ * @param config - The server's configuration.
+ * @returns The credentials to fall back to.
+ */
+export async function environmentAgentCredentialsInUse(
+  db: DbOrTx,
+  config: Pick<AppConfig, 'agentCredentials'>,
+): Promise<Readonly<Credentials>> {
+  return (await environmentAgentAccountsImported(db))
+    ? NO_ENVIRONMENT_CREDENTIALS
+    : config.agentCredentials;
+}
+
 /**
  * Picks, among accounts of one agent and vendor, the imported account that
  * stands in for the environment: the API key before the subscription token,
@@ -129,24 +161,6 @@ export function preferredEnvironmentAccount<Account extends { id: string; kind: 
 ): Account | undefined {
   const imported = accounts.filter(({ id }) => isEnvironmentAgentAccount(id));
   return imported.find(({ kind }) => kind === 'api_key') ?? imported[0];
-}
-
-/**
- * Makes the server forget the agent credentials of its environment: once
- * they are imported, every reader of the configuration sees none, so a
- * variable left in the secrets file no longer serves anything.
- *
- * @remarks
- * The configuration object is shared by the whole process, and the readers
- * of these three values are spread over several modules. Clearing them here
- * is what keeps all of them consistent until the variables leave the
- * configuration itself. The values stay registered for redaction.
- * @param credentials - The configuration's agent credentials, changed in place.
- */
-function forget(credentials: Credentials): void {
-  credentials.claudeCodeOauthToken = null;
-  credentials.anthropicApiKey = null;
-  credentials.openaiApiKey = null;
 }
 
 /**
@@ -188,10 +202,13 @@ export async function environmentAgentAccountsImported(db: DbOrTx): Promise<bool
  * - Once imported, the variables are ignored for good, and the server never
  *   touches the operator's secrets file. A variable still set is reported
  *   at each start; removing an imported account does not bring it back.
+ *   Nothing is kept in memory for that: every reader of these credentials
+ *   asks {@link environmentAgentCredentialsInUse}, which reads the marker in
+ *   Postgres, so all the servers of an installation agree.
  *
  * Messages and audit events name variables and accounts, never a value.
- * @param input - Database, configuration (its agent credentials are cleared
- *   once imported), logger, and the sealing of an account's secret.
+ * @param input - Database, configuration, logger, and the sealing of an
+ *   account's secret.
  * @throws Error when the database refuses a statement or a lock is not
  *   granted in time (the transaction sets its own lock and statement
  *   timeouts); nothing is written then, and the variables keep working.
@@ -213,34 +230,22 @@ export async function importEnvironmentAgentAccounts(input: {
     return value === null ? [] : [{ ...account, secret: value }];
   });
   const variables = [...new Set(present.map(({ variable }) => variable))];
-  if (await environmentAgentAccountsImported(db)) {
-    if (variables.length > 0) {
-      logger.warn(
-        'agent credentials of the environment are ignored: they were imported, Settings › Agent accounts holds them now, and these variables can be removed',
-        { variables },
-      );
-    }
-    forget(credentials);
-    return;
-  }
+  // No variable: nothing to import, and nothing of the environment to ignore.
   if (present.length === 0) return;
-  if (config.environmentKeys.current === null) {
-    logger.warn(
-      'agent credentials of the environment were not imported: the server has no encryption key to seal them with, so the variables keep working',
-      { variables, missing: 'ORCH_ENVIRONMENT_KEY' },
-    );
-    return;
-  }
   const outcome = await db.transaction().execute(async (tx) => {
     // The pool sets no timeout, and this runs before the server listens:
-    // fail rather than wait for a session that keeps the lock.
+    // every statement here, the first read of the marker included, fails
+    // rather than wait for a session that keeps a lock.
     await sql`
       select set_config('lock_timeout', ${String(input.lockTimeoutMs ?? AGENT_ACCOUNTS_IMPORT_LOCK_TIMEOUT_MS)}, true),
         set_config('statement_timeout', ${String(input.statementTimeoutMs ?? AGENT_ACCOUNTS_IMPORT_STATEMENT_TIMEOUT_MS)}, true)
     `.execute(tx);
+    if (await environmentAgentAccountsImported(tx)) return 'ignored' as const;
+    if (config.environmentKeys.current === null) return 'no_key' as const;
     await sql`
       select pg_advisory_xact_lock(hashtextextended(${ENVIRONMENT_AGENT_ACCOUNTS_AREA}, 0))
     `.execute(tx);
+    // Another server of the installation imported them meanwhile.
     if (await environmentAgentAccountsImported(tx)) return 'imported' as const;
     const organization = await tx
       .selectFrom('organizations')
@@ -282,6 +287,19 @@ export async function importEnvironmentAgentAccounts(input: {
       .execute();
     return 'done' as const;
   });
+  if (outcome === 'ignored') {
+    logger.warn(
+      'agent credentials of the environment are ignored: they were imported, Settings › Agent accounts holds them now, and these variables can be removed',
+      { variables },
+    );
+  }
+  if (outcome === 'no_key') {
+    logger.warn(
+      'agent credentials of the environment were not imported: the server has no encryption key to seal them with, so the variables keep working',
+      { variables, missing: 'ORCH_ENVIRONMENT_KEY' },
+    );
+    return;
+  }
   if (outcome === 'no_organization') {
     logger.info(
       'agent credentials of the environment will be imported once the first account exists; the variables keep working',
@@ -295,5 +313,4 @@ export async function importEnvironmentAgentAccounts(input: {
       { variables },
     );
   }
-  forget(credentials);
 }

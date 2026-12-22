@@ -123,8 +123,11 @@ webhook secret sealed in Postgres.
   `POST /api/webhooks/github`: nothing to change on GitHub.
 - The server logs one warning that says so, and records an audit event. From
   then on the `ORCH_GITHUB_*` variables are ignored: remove them from your
-  environment when you like. The server never edits your files. While they
-  are still set, each start logs that they are ignored.
+  environment when you like. If your environment also sets
+  `ORCH_GIT_HOST=github`, remove it with them: left alone, that selector
+  makes the server ask for an App id and key, and it stops at start. The
+  server never edits your files. While the variables are still set, each
+  start logs that they are ignored.
 - The imported connection can be checked and removed in the settings like
   any other. It still does not count in the limit of connections. Removing it does not bring the variables back into use: connect
   the App again from the app if you need it.

@@ -250,9 +250,10 @@ describe('with an encryption key', () => {
   it('serves nothing from the variable on a server that did not run the import itself', async () => {
     const test = await start(env);
     const organization = (await test.api.json<Me>('GET', '/api/auth/me')).currentOrganization?.id;
-    // As on a second server of the installation, started before the import:
-    // the variable is still in its configuration, the marker is in Postgres.
-    test.config.agentCredentials.claudeCodeOauthToken = TOKEN;
+    // As on any server of the installation, this one or one started before
+    // the import: the variable is still in its configuration, and the marker
+    // in Postgres is what says that it no longer counts.
+    expect(test.config.agentCredentials.claudeCodeOauthToken).toBe(TOKEN);
     const session = await createSession(test.api, { driver: 'claude-code' });
     expect((await credentialOf(test, session)).variables).toEqual([
       { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN },
@@ -270,10 +271,21 @@ describe('with an encryption key', () => {
       `/api/organizations/${organization ?? ''}/agent-accounts/${ENVIRONMENT_AGENT_ACCOUNT_IDS.claudeToken}?owner=organization`,
     );
     expect(removed.status).toBeLessThan(300);
-    const next = await createSession(test.api, { driver: 'claude-code' });
-    const refused = await credentialOf(test, next);
-    expect(refused.status).not.toBe(200);
-    expect(JSON.stringify(refused)).not.toContain(TOKEN);
+    // Claude Code is no longer offered, and a session is refused before any
+    // sandbox is provisioned for it.
+    expect((await claude(test))?.available).toBe(false);
+    const sandboxes = test.provider.specs.size;
+    const refused = await test.api.request('POST', '/api/sessions', {
+      name: 'after the removal',
+      driver: 'claude-code',
+    });
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(await refused.json())).not.toContain(TOKEN);
+    expect(test.provider.specs.size).toBe(sandboxes);
+    // The session started before the removal gets nothing from the variable either.
+    const late = await credentialOf(test, session);
+    expect(late.status).not.toBe(200);
+    expect(JSON.stringify(late)).not.toContain(TOKEN);
   });
 
   it('starts on the variables when the import cannot take its lock, and imports at the next start', async () => {
@@ -312,6 +324,37 @@ describe('with an encryption key', () => {
     test = await start(env, test);
     expect(await imported(test)).toBe(true);
   }, 60_000);
+
+  it('starts when the table of import markers is locked, on the variables, and imports at the next start', async () => {
+    // Before the upgrade: the variable alone, nothing imported.
+    let test = await start({ CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
+    const holder = new pg.Client({ connectionString: test.database.url });
+    await holder.connect();
+    try {
+      // As a maintenance transaction would: no read of the markers gets through.
+      await holder.query('begin');
+      await holder.query('lock table installation_settings_imports in access exclusive mode');
+      const before = Date.now();
+      test = await start(env, test);
+      // Every read of the import, the first one included, gave up in time.
+      expect(Date.now() - before).toBeLessThan(45_000);
+      expect(
+        test.logger.lines.filter(({ message }) =>
+          message.startsWith('agent credentials of the environment could not be imported'),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      await holder.end();
+    }
+    expect(await imported(test)).toBe(false);
+    const session = await createSession(test.api, { driver: 'claude-code' });
+    expect((await credentialOf(test, session)).variables).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN },
+    ]);
+    test = await start(env, test);
+    expect(await imported(test)).toBe(true);
+  }, 120_000);
 
   it('is used by every member whatever the sandbox sharing switch says, after their own default', async () => {
     const test = await start(env);

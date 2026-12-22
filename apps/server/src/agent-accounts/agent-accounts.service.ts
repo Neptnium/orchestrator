@@ -53,6 +53,7 @@ import {
   usableAgentAccounts,
 } from './agent-account-access.js';
 import {
+  environmentAgentCredentialsInUse,
   importEnvironmentAgentAccounts,
   isEnvironmentAgentAccount,
 } from './environment-accounts.js';
@@ -170,6 +171,8 @@ export class AgentAccountsService {
     organizationOwned = false,
   ): Promise<AgentAccountsList> {
     const { organizationId } = scope ?? (await accountScope(this.db, userId));
+    // Before the accounts are read: see `environmentAgentCredentialsInUse`.
+    const environment = await environmentAgentCredentialsInUse(this.db, this.config);
     let accounts = this.db.selectFrom('agent_accounts').selectAll().where('removing', '=', false);
     accounts = organizationOwned
       ? accounts
@@ -219,7 +222,7 @@ export class AgentAccountsService {
           ...(time == null ? {} : { modelsFetchedAt: time.toISOString() }),
         };
       }),
-      agents: AGENT_ACCOUNT_AGENTS.map((agent) => this.summary(agent, defaults)),
+      agents: AGENT_ACCOUNT_AGENTS.map((agent) => this.summary(agent, defaults, environment)),
       logins: logins.map((row): AgentLogin => agentLoginView(row, this.config.sandbox.agentsImage)),
       encryptionAvailable: this.encryptionAvailable,
     };
@@ -781,8 +784,9 @@ export class AgentAccountsService {
     userId: string,
     agent: AgentAccountAgent,
   ): Promise<AgentCredentialSource> {
+    const environment = await environmentAgentCredentialsInUse(db, this.config);
     const row = await resolveAgentAccount(db, await accountScope(db, userId), agent);
-    return this.sourceOf(agent, row);
+    return this.sourceOf(agent, row, environment);
   }
 
   /**
@@ -1047,12 +1051,13 @@ export class AgentAccountsService {
   private sourceOf(
     agent: AgentAccountAgent,
     row: AgentAccountRow | undefined,
+    environment: Readonly<AppConfig['agentCredentials']>,
   ): AgentCredentialSource {
     // An account imported from the server's environment is still the
     // server's own credential for a member: nobody chose it.
     if (row !== undefined && accountStatus(row, this.config.environmentKeys) === 'ready')
       return isEnvironmentAgentAccount(row.id) ? 'environment' : 'account';
-    const { claudeCodeOauthToken, anthropicApiKey, openaiApiKey } = this.config.agentCredentials;
+    const { claudeCodeOauthToken, anthropicApiKey, openaiApiKey } = environment;
     if (agent === 'codex') return openaiApiKey === null ? 'in_session_sign_in' : 'environment';
     if (agent === 'claude-code')
       return claudeCodeOauthToken === null && anthropicApiKey === null ? 'none' : 'environment';
@@ -1064,10 +1069,11 @@ export class AgentAccountsService {
   private summary(
     agent: AgentAccountAgent,
     rows: readonly AgentAccountRow[],
+    environment: Readonly<AppConfig['agentCredentials']>,
   ): AgentAccountsAgentSummary {
     const row = rows.find((candidate) => candidate.agent === agent);
     const chosen = row === undefined || isEnvironmentAgentAccount(row.id) ? null : row.id;
-    return { agent, defaultAccountId: chosen, source: this.sourceOf(agent, row) };
+    return { agent, defaultAccountId: chosen, source: this.sourceOf(agent, row, environment) };
   }
 
   private view(row: AgentAccountRow, isDefault: boolean, includeEmail = true): AgentAccount {

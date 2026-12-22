@@ -239,6 +239,8 @@ describe('with an encryption key', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]?.level).toBe('warn');
     expect(lines[0]?.message).toContain('ORCH_GITHUB_*');
+    // The selector must go with them: alone, it stops the server at start.
+    expect(lines[0]?.message).toContain('ORCH_GIT_HOST=github');
     const everything = JSON.stringify(test.logger.lines);
     expect(everything).not.toContain(WEBHOOK_SECRET);
     expect(everything).not.toContain(keyLine);
@@ -439,6 +441,32 @@ describe('with an encryption key', () => {
     expect(await imported(test)).toBe(true);
     expect(await listed(test)).toMatchObject({ source: 'settings', repositoryHost: host });
   }, 60_000);
+
+  it('starts when the table of import markers is locked, on the variables, and imports at the next start', async () => {
+    // Before the upgrade: the variables alone, nothing imported.
+    let test = await start(variables());
+    const holder = new pg.Client({ connectionString: test.database.url });
+    await holder.connect();
+    try {
+      // As a maintenance transaction would: no read of the markers gets through.
+      await holder.query('begin');
+      await holder.query('lock table installation_settings_imports in access exclusive mode');
+      const before = Date.now();
+      test = await start(env(), test);
+      // Every read of the import, the first one included, gave up in time.
+      expect(Date.now() - before).toBeLessThan(45_000);
+      expect(told(test, 'the GitHub App of the environment could not be imported')).toHaveLength(1);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      await holder.end();
+    }
+    expect(await imported(test)).toBe(false);
+    expect(await listed(test)).toMatchObject({ source: 'environment', repositoryHost: host });
+    await expectStrictSignatures(test);
+    test = await start(env(), test);
+    expect(await imported(test)).toBe(true);
+    expect(await listed(test)).toMatchObject({ source: 'settings', repositoryHost: host });
+  }, 120_000);
 
   it('ignores variables that change after the import, and says so', async () => {
     let test = await start(env());

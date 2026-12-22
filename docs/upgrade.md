@@ -196,7 +196,10 @@ Keep your `.env` and `.env.secrets` as they are for the upgrade. Each import
 logs one warning that names what it took and where it lives now, and records
 audit events. From then on those variables are ignored: the server never
 edits your files, logs at each start that a variable still set is ignored,
-and you can remove them once every server runs this version. Removing an
+and you can remove them once every server runs this version. When you
+remove the `ORCH_GITHUB_*` variables, remove `ORCH_GIT_HOST=github` too if
+your environment sets it: that selector alone makes the server ask for an App
+id and key, and it stops at start. Removing an
 imported connection or account in the app does not bring its variable back.
 
 What stays the same: sessions without an account use the imported account as

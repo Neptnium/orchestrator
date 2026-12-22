@@ -56,6 +56,14 @@ export function storedGitHubBaseUrl(app: Pick<GitHubAppConfig, 'host' | 'apiUrl'
 }
 
 /**
+ * What an operator may remove once the App is imported. `ORCH_GIT_HOST=github`
+ * is named with the `ORCH_GITHUB_*` variables: left alone, it makes the
+ * server ask for an App id and key at start.
+ */
+const REMOVABLE_VARIABLES =
+  'the ORCH_GITHUB_* variables can be removed (with ORCH_GIT_HOST=github, if it is set)';
+
+/**
  * Makes the server forget the GitHub App of its environment: once it is
  * imported, the readers of the configuration that do not go through the
  * connections (the egress rules, the host check of other providers) see
@@ -115,49 +123,31 @@ export async function importEnvironmentGitHubApp(input: {
 }): Promise<boolean> {
   const { db, config, logger } = input;
   const app = config.gitHost.provider === 'github' ? config.gitHost.github : null;
-  if (await environmentConnectionImported(db)) {
-    if (app !== null) {
-      logger.warn(
-        'the GitHub App of the environment is ignored: it was imported, Settings › Source control holds it now, and the ORCH_GITHUB_* variables can be removed',
-        { appId: app.appId, host: app.host },
-      );
-    }
-    forget(config);
-    return false;
-  }
+  // No App in the environment: nothing to import, and nothing to ignore.
   if (app === null) return false;
-  if (!input.secrets.available) {
-    logger.warn(
-      'the GitHub App of the environment was not imported: the server has no encryption key to seal its private key with, so the ORCH_GITHUB_* variables keep working',
-      { appId: app.appId, host: app.host, missing: 'ORCH_ENVIRONMENT_KEY' },
-    );
-    return false;
-  }
   const baseUrl = storedGitHubBaseUrl(app);
-  if (baseUrl === null) {
-    logger.warn(
-      'the GitHub App of the environment was not imported: ORCH_GITHUB_API_URL is not the API address a connection uses for ORCH_GITHUB_HOST, so the ORCH_GITHUB_* variables keep working',
-      { appId: app.appId, host: app.host },
-    );
-    return false;
-  }
-  const imported = await db.transaction().execute(async (tx) => {
+  const outcome = await db.transaction().execute(async (tx) => {
     // The pool sets no timeout, and this runs before the server listens:
-    // fail rather than wait for a session that keeps the lock.
+    // every statement here, the first read of the marker included, fails
+    // rather than wait for a session that keeps a lock.
     await sql`
       select set_config('lock_timeout', ${String(input.lockTimeoutMs ?? GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS)}, true),
         set_config('statement_timeout', ${String(input.statementTimeoutMs ?? GITHUB_APP_IMPORT_STATEMENT_TIMEOUT_MS)}, true)
     `.execute(tx);
+    if (await environmentConnectionImported(tx)) return 'ignored' as const;
+    if (!input.secrets.available) return 'no_key' as const;
+    if (baseUrl === null) return 'unreachable' as const;
     await sql`
       select pg_advisory_xact_lock(hashtextextended(${ENVIRONMENT_GITHUB_APP_AREA}, 0))
     `.execute(tx);
-    if (await environmentConnectionImported(tx)) return false;
+    // Another server of the installation imported it meanwhile.
+    if (await environmentConnectionImported(tx)) return 'imported' as const;
     // The environment's App was never counted in the limit of connections:
     // importing it is not refused for that limit, and its row is left out
     // of the count afterwards (`countActiveConnections`).
     await lockSourceControlConnections(tx);
     const record = await input.environmentRecord(tx);
-    if (record === null) return false;
+    if (record === null) return 'no_record' as const;
     await tx
       .insertInto('source_control_connections')
       .values({
@@ -202,16 +192,39 @@ export async function importEnvironmentGitHubApp(input: {
       .insertInto('installation_settings_imports')
       .values({ area: ENVIRONMENT_GITHUB_APP_AREA })
       .execute();
-    return true;
+    return 'done' as const;
   });
-  // Another server of the installation may have imported it meanwhile.
-  if (!imported && !(await environmentConnectionImported(db))) return false;
-  if (imported) {
-    logger.warn(
-      'the GitHub App of the environment was imported: it is a connection in Settings › Source control now, and the ORCH_GITHUB_* variables can be removed',
-      { appId: app.appId, host: app.host },
-    );
+  const about = { appId: app.appId, host: app.host };
+  switch (outcome) {
+    case 'no_key':
+      logger.warn(
+        'the GitHub App of the environment was not imported: the server has no encryption key to seal its private key with, so the ORCH_GITHUB_* variables keep working',
+        { ...about, missing: 'ORCH_ENVIRONMENT_KEY' },
+      );
+      return false;
+    case 'unreachable':
+      logger.warn(
+        'the GitHub App of the environment was not imported: ORCH_GITHUB_API_URL is not the API address a connection uses for ORCH_GITHUB_HOST, so the ORCH_GITHUB_* variables keep working',
+        about,
+      );
+      return false;
+    case 'no_record':
+      return false;
+    case 'ignored':
+      logger.warn(
+        `the GitHub App of the environment is ignored: it was imported, Settings › Source control holds it now, and ${REMOVABLE_VARIABLES}`,
+        about,
+      );
+      break;
+    case 'done':
+      logger.warn(
+        `the GitHub App of the environment was imported: it is a connection in Settings › Source control now, and ${REMOVABLE_VARIABLES}`,
+        about,
+      );
+      break;
+    case 'imported':
+      break;
   }
   forget(config);
-  return imported;
+  return outcome === 'done';
 }
