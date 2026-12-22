@@ -23,6 +23,7 @@ import { AttachmentChips } from '../session/composer/AttachmentChips';
 import { sendComposedPrompt } from '../session/composer/api';
 import { draftsReady } from '../session/composer/attachments';
 import { agentChoices, initialModelId } from '../session/composer/catalog';
+import { useDraftAgentOptions } from '../session/composer/use-draft-agent-options';
 import { Composer } from '../session/composer/Composer';
 import {
   ConnectAgentLink,
@@ -236,13 +237,10 @@ export function OrchestratorHome({
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
   const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  // With its agent options (`{}`: none on), so the picker offers them here as
-  // in a running session; the first start sends them with the rest.
   const preferred: ModelSelection = chosen ?? {
     driver: agent.driver,
     model: agent.model,
     effort: agent.effort,
-    agentOptions: {},
   };
   const choices = agentChoices({
     catalog: {
@@ -256,14 +254,18 @@ export function OrchestratorHome({
     (choice) => choice.id === preferred.driver && choice.available === true,
   );
   const fallback = preferredAvailable ? undefined : choices.find((choice) => choice.available);
-  const selection: ModelSelection | undefined = preferredAvailable
+  const draft: ModelSelection | undefined = preferredAvailable
     ? preferred
-    : fallback && {
-        driver: fallback.id,
-        model: initialModelId(fallback),
-        effort: null,
-        agentOptions: {},
-      };
+    : fallback && { driver: fallback.id, model: initialModelId(fallback), effort: null };
+  // With its agent options (`{}`: none on), so the picker offers them here as
+  // in a running session; the first start sends them with the rest. Only what
+  // the catalog offers now for the model: a refresh, another account or
+  // another model can take an option away, and the home then says so.
+  const drafted = useDraftAgentOptions(choices, draft);
+  const selection: ModelSelection | undefined = draft && {
+    ...draft,
+    agentOptions: drafted.agentOptions,
+  };
   const selectedAccountId = fallback === undefined ? accountId : undefined;
   const approvalMode =
     selection?.driver === 'aider' ? 'auto_approve' : (chosenMode ?? agent.approvalMode);
@@ -512,7 +514,9 @@ export function OrchestratorHome({
           }}
         />
         <p role="status" className="m-0 mt-2 text-center text-secondary text-ink-3">
-          {waitingForRunner ? 'Starting the orchestrator before sending your files…' : ''}
+          {waitingForRunner
+            ? 'Starting the orchestrator before sending your files…'
+            : (drafted.removedNote ?? '')}
         </p>
       </div>
     </div>

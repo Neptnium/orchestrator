@@ -33,6 +33,7 @@ import {
   searchModels,
 } from './catalog';
 import { promptQueue, unstartedPrompts } from './queue';
+import { removedOptionsNote } from './use-draft-agent-options';
 import {
   appliedConfigureCommands,
   agentOptionsPatch,
@@ -272,6 +273,21 @@ describe('settings', () => {
     // A model nothing was read about: the agent's own table, so the choice stays.
     expect(agentOptionsForModel('claude-code', undefined, options)).toEqual(options);
     expect(agentOptionsForModel('codex', undefined, options)).toEqual({ fastMode: true });
+  });
+
+  it('says in one line which options a form lost, and why', () => {
+    expect(removedOptionsNote([], 'Sonnet 5.5')).toBeNull();
+    expect(removedOptionsNote(['fastMode'], 'Sonnet 5.5')).toBe(
+      'Fast mode removed: Sonnet 5.5 does not take it.',
+    );
+    expect(removedOptionsNote(['ultracode', 'autoCompactWindow'], 'Haiku 5.5')).toBe(
+      'Ultracode and auto-compact window removed: Haiku 5.5 does not take them.',
+    );
+    expect(
+      removedOptionsNote(['fastMode', 'ultracode', 'autoCompactWindow'], 'GPT-6.1 Terra'),
+    ).toBe(
+      'Fast mode, Ultracode and auto-compact window removed: GPT-6.1 Terra does not take them.',
+    );
   });
 
   it("completes a session's report with what the account's catalog knows of each model", () => {

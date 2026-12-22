@@ -35,6 +35,7 @@ import { projectKeys, scopeSessionsQuery } from './queries';
 import { sendPrompt } from '../session/api';
 import { driversQuery } from '../session/queries';
 import { agentChoices, connectedAgentChoices } from '../session/composer/catalog';
+import { useDraftAgentOptions } from '../session/composer/use-draft-agent-options';
 import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
 import { agentOptionsField } from '../session/composer/settings';
 import { useProjectStreamHub } from './use-project-stream';
@@ -184,13 +185,10 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   } | null>(null);
   const worker = project.settings.agents.worker;
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
-  // With its agent options (`{}`: none on), so the picker offers them here as
-  // in a running session; a choice is sent at creation with the rest.
-  const selection: ModelSelection = chosen ?? {
+  const draft: ModelSelection = chosen ?? {
     driver: worker.driver,
     model: worker.model,
     effort: worker.effort,
-    agentOptions: {},
   };
   const [accountId, setAccountId] = useState<string>();
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -198,8 +196,14 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   const agentLabelId = useId();
   const choices = agentChoices({
     catalog: { drivers: drivers.data, failed: drivers.isError },
-    include: selection.driver,
+    include: draft.driver,
   });
+  // With its agent options (`{}`: none on), so the picker offers them here as
+  // in a running session; a choice is sent at creation with the rest. Only
+  // what the catalog offers now for the model: a refresh, another account or
+  // another model can take an option away, and the form then says so.
+  const drafted = useDraftAgentOptions(choices, draft);
+  const selection: ModelSelection = { ...draft, agentOptions: drafted.agentOptions };
   // The picker hides unconnected providers; never submit one it does not show.
   const noConnectedAgent =
     drivers.data !== undefined &&
@@ -215,11 +219,11 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (noConnectedAgent) return;
-    const { agentOptions, ...agent } = chosen ?? { driver: worker.driver };
+    const { agentOptions: _draft, ...agent } = chosen ?? { driver: worker.driver };
     const choice = {
       ...agent,
       // Chosen here, stored with the session, applied before its first turn.
-      ...agentOptionsField(agentOptions),
+      ...agentOptionsField(selection.agentOptions),
       ...(selection.driver === 'aider' ? { approvalMode: 'auto_approve' as const } : {}),
     };
     const parsed = CreateSessionRequestSchema.safeParse({
@@ -332,6 +336,11 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           onConnect={onCancel}
           disabled={mutation.isPending}
         />
+        {drafted.removedNote !== null && (
+          <span role="status" className="text-secondary text-ink-3">
+            {drafted.removedNote}
+          </span>
+        )}
         {selection.driver === 'aider' && (
           <span className="text-secondary text-ink-3">
             Aider runs headless: {APPROVAL_MODE_INFO.auto_approve.label}.

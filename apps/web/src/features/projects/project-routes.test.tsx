@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 import { createRoute } from '@tanstack/react-router';
-import { useState } from 'react';
+import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, focused } from '../../../test/dom';
 import { DriverInfoSchema } from '@app/protocol';
-import { CREATED_SESSION_ID, project, workers } from '../../../test/fixtures/v2';
+import {
+  CREATED_SESSION_ID,
+  drivers,
+  olderCatalogDrivers,
+  project,
+  workers,
+} from '../../../test/fixtures/v2';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { error, json } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
@@ -165,6 +171,41 @@ describe('project pages of other features', () => {
       effort: 'high',
       agentOptions: { fastMode: true, ultracode: true, autoCompactWindow: '200k' },
     });
+  });
+
+  it('drops from the task dialog an option the refreshed catalog no longer offers, and says so', async () => {
+    let refreshed = false;
+    const { router, requests } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      respond: ({ pathname }) =>
+        pathname.endsWith('/drivers')
+          ? json(200, refreshed ? drivers : olderCatalogDrivers)
+          : undefined,
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    await waitFor(() => focused() === field('Task'));
+    typeInto(field('Task')!, 'Web easy : la hotte du père Noël');
+    const trigger = () =>
+      document.querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[aria-haspopup="dialog"][aria-labelledby]',
+      );
+    click(await waitFor(trigger));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code')));
+    click(await waitFor(() => named('[role="option"]', 'Sonnet 5.5')));
+    click(trigger()!);
+    // Not known for Sonnet in this catalog: offered from the agent's table.
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Fast mode')));
+
+    refreshed = true;
+    await act(() => router.options.context.queryClient.invalidateQueries());
+    await waitFor(() => hasText('Fast mode removed: Sonnet 5.5 does not take it.'));
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    const created = requests.find(
+      (request) => request.method === 'POST' && request.path === '/api/sessions',
+    );
+    expect(created?.body).toMatchObject({ driver: 'claude-code', model: 'sonnet-5.5' });
+    expect(created?.body).not.toHaveProperty('agentOptions');
   });
 
   it('sends the task text as the first prompt, with the title taken from it', async () => {

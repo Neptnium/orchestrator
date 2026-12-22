@@ -42,6 +42,11 @@ the new model does not take.
   (`features/orchestrator/OrchestratorHome.tsx`). The session stores it, so
   its page shows it as chosen from the first second, and the runner applies
   it when the agent starts, before the first turn.
+- A form's options follow the catalog at each render, through one hook for
+  the three forms (`useDraftAgentOptions`): when a model refresh, another
+  account or another model takes away an option that was turned on, the form
+  drops it and says so in one line ("Fast mode removed: Sonnet 5.5 does not
+  take it."), so nothing is sent that the picker no longer shows.
 - A running session changes them through the configure route, as a patch
   (`agentOptions`). Its list is its own report completed by the account's
   catalog (`modelListFor`): a session knows the fast mode and Ultracode of

@@ -28,6 +28,8 @@ import {
   sessionStreams,
   uploadedAttachment,
   workerBySlug,
+  drivers,
+  olderCatalogDrivers,
 } from '../../../test/fixtures/v2';
 import {
   FAILED_WORKER_ID,
@@ -337,6 +339,53 @@ describe('orchestrator home', () => {
       },
     ]);
     expect(hasText('not the settings shown')).toBe(false);
+  });
+
+  it('drops from the home an option the refreshed catalog no longer offers, and says so', async () => {
+    let refreshed = false;
+    const app = await renderApp({
+      route: ROUTE,
+      respond: (request) => {
+        if (request.pathname.endsWith('/drivers')) {
+          return json(200, refreshed ? drivers : olderCatalogDrivers);
+        }
+        return request.method === 'POST' && request.pathname === HOME_PATH
+          ? json(201, {
+              ...startedHome,
+              session: {
+                ...startedHome.session,
+                driver: 'claude-code',
+                model: 'sonnet-5.5',
+                effort: null,
+                approvalMode: NEW_SESSION_APPROVAL_MODE,
+              },
+            })
+          : undefined;
+      },
+    });
+    const pill = () =>
+      document.querySelector<HTMLButtonElement>('main button[aria-label^="Model:"]');
+    click(await waitFor(() => named<HTMLButtonElement>('main button', DEFAULT_AGENT_PILL)));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code')));
+    click(await waitFor(() => named('[role="option"]', 'Sonnet 5.5')));
+    click(pill()!);
+    // Not known for Sonnet in this catalog: offered from the agent's table.
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Fast mode')));
+
+    refreshed = true;
+    await act(() => app.router.options.context.queryClient.invalidateQueries());
+    await waitFor(() => hasText('Fast mode removed: Sonnet 5.5 does not take it.'));
+    typeInto(await waitFor(messageBox), PROMPT);
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => promptBodies(app).length === 1);
+    expect(ensureBodies(app)).toEqual([
+      {
+        sessionId: STARTED_ORCHESTRATOR_ID,
+        driver: 'claude-code',
+        model: 'sonnet-5.5',
+        effort: null,
+      },
+    ]);
   });
 
   it('does not send the first prompt when the orchestrator runs without the options shown', async () => {

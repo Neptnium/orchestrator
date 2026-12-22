@@ -1,11 +1,13 @@
 import {
   AGENT_DRIVER_LABELS,
   AGENT_EFFORT_LABELS,
+  agentOptionsForModel,
   completeModelOptions,
   DEFAULT_SETTING_LABEL,
   type AgentDriverId,
   type AgentEffort,
   type AgentModel,
+  type AgentOptions,
   type DriverInfo,
   type SessionEvent,
 } from '@app/protocol';
@@ -361,6 +363,34 @@ export function effortFor(
 ): AgentEffort | null {
   if (effort === null || model === undefined) return null;
   return model.supportedEfforts.includes(effort) ? effort : null;
+}
+
+/**
+ * The agent options a form that creates a session holds, kept to what the
+ * catalog offers now for its model.
+ *
+ * @remarks
+ * A draft outlives the catalog it was made from: a model refresh, or another
+ * account, can say that the model lacks an option the user had turned on. The
+ * picker then no longer shows its control, so the option could neither be
+ * turned off nor sent (the server refuses it). Every form reads its options
+ * through this, at each render: what it shows and what it sends follow the
+ * catalog.
+ *
+ * @param agents - The agent row, from the current catalog.
+ * @param driver - The form's agent.
+ * @param model - The form's model; null: the driver's default.
+ * @param options - The options the form holds.
+ * @returns Those the model still takes.
+ */
+export function draftAgentOptions(
+  agents: readonly AgentChoice[],
+  driver: AgentDriverId,
+  model: string | null,
+  options: AgentOptions | undefined,
+): AgentOptions {
+  const list = agents.find((agent) => agent.id === driver)?.models ?? { state: 'unknown' };
+  return agentOptionsForModel(driver, resolveModel(list, model).model, options);
 }
 
 /** A model row of the picker, with the agent it belongs to. */

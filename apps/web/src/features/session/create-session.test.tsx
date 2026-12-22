@@ -10,6 +10,7 @@ import { error, json } from '../../../test/fixtures/v2/responses';
 import {
   drivers,
   neverProbedDrivers,
+  olderCatalogDrivers,
   uploadedAttachment,
 } from '../../../test/fixtures/v2/session/composer/catalog';
 import { createdSession } from '../../../test/fixtures/v2/session/mutations';
@@ -143,10 +144,13 @@ describe('new session', () => {
     click(named('[role="radio"]', '200k')!);
     // Fable 5.2 has no fast mode; Sonnet 5.5 takes nothing.
     click(named('[role="option"]', 'Fable 5.2')!);
+    expect(hasText('Fast mode removed: Fable 5.2 does not take it.')).toBe(true);
     click(picker()!);
     await waitFor(() => named('[role="radio"]', '200k'));
     expect(named('button', 'Fast mode')).toBeNull();
     click(named('[role="option"]', 'Sonnet 5.5')!);
+    expect(hasText('Auto-compact window removed: Sonnet 5.5 does not take it.')).toBe(true);
+    expect(hasText('Fast mode removed')).toBe(false);
     typeInto(message(), 'Review the survey plan');
     press(message(), 'Enter');
     await waitFor(() => router.state.location.pathname === SESSION_PATH);
@@ -191,6 +195,49 @@ describe('new session', () => {
     expect(
       (await waitFor(() => document.querySelector('[role="menuitemcheckbox"]'))).textContent,
     ).toBe('Ultracode');
+  });
+
+  it('drops a chosen option when a model refresh says the model lacks it, and creates the session without it', async () => {
+    // First a catalog that does not say whether Sonnet has a fast mode (the
+    // driver's table offers it), then the refreshed one: it has none.
+    let refreshed = false;
+    const { router, requests } = await renderApp({
+      route: '/chat/new',
+      respond: ({ pathname }) =>
+        pathname === '/api/drivers'
+          ? json(200, refreshed ? drivers : olderCatalogDrivers)
+          : undefined,
+    });
+    click(await waitFor(picker));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code')));
+    click(await waitFor(() => named('[role="option"]', 'Sonnet 5.5')));
+    click(picker()!);
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Fast mode')));
+    click(named('[role="radio"]', '200k')!);
+    expect(picker()!.getAttribute('aria-label')).toContain('fast mode');
+
+    refreshed = true;
+    await act(() => router.options.context.queryClient.invalidateQueries());
+    // The draft follows the catalog: nothing stays on that can no longer be turned off.
+    await waitFor(() => !picker()!.getAttribute('aria-label')!.includes('fast mode'));
+    expect(picker()!.getAttribute('aria-label')).not.toContain('auto-compact');
+    expect(named('button', 'Fast mode')).toBeNull();
+    // And the page says so, in one line.
+    expect(
+      hasText('Fast mode and auto-compact window removed: Sonnet 5.5 does not take them.'),
+    ).toBe(true);
+
+    typeInto(message(), 'Review the survey plan');
+    press(message(), 'Enter');
+    await waitFor(() => router.state.location.pathname === SESSION_PATH);
+    expect(
+      requests.find(({ method, path }) => method === 'POST' && path === '/api/sessions')?.body,
+    ).toEqual({
+      name: 'Review the survey plan',
+      driver: 'claude-code',
+      model: 'sonnet-5.5',
+      effort: null,
+    });
   });
 
   it('closes the mobile drawer when opening the chat page', async () => {
