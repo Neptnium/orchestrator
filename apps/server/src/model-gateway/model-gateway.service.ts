@@ -234,7 +234,10 @@ export class ModelGatewayService implements OnModuleDestroy {
    */
   async retain(): Promise<void> {
     const tokens = await this.tokens.prune();
-    const usage = await pruneModelRequests(this.db, await readUsageRetentionDays(this.db));
+    const usage = await pruneModelRequests(
+      this.db,
+      await readUsageRetentionDays(this.db, this.config),
+    );
     if (tokens > 0 || usage > 0) {
       this.logger.info('model gateway rows deleted', { tokens, usage });
     }

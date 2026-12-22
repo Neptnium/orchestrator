@@ -116,6 +116,21 @@ describe('Data page', () => {
     await waitFor(() => field<HTMLInputElement>('Audit log (days, 0 for no limit)')?.value === '0');
   });
 
+  it('shows a saved installation default as the inherited value at once', async () => {
+    await open(true);
+    const usage = await waitFor(() => field<HTMLInputElement>('Usage (days)'));
+    expect(line('Usage (days)')).toContain('Installation default: 400 days.');
+    // The defaults' Usage field comes after the organization's in the page.
+    const defaults = [...document.querySelectorAll('label')]
+      .filter((label) => label.textContent.trim() === 'Usage (days)')
+      .map((label) => document.getElementById(label.htmlFor) as HTMLInputElement)
+      .find((input) => input !== usage);
+    if (defaults === undefined) throw new Error('No Usage default field');
+    typeInto(defaults, '30');
+    click(button('Save defaults'));
+    await waitFor(() => line('Usage (days)').includes('Installation default: 30 days.'));
+  });
+
   it('says when the settings cannot be read', async () => {
     await open(false, { dataLifecycle: 'error' });
     await waitFor(() => hasText('Data settings are unavailable'));

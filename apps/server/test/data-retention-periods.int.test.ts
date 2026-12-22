@@ -5,11 +5,12 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
-import { DATABASE, type Db } from '../src/db/database.js';
+import { createDatabase, DATABASE, type Db } from '../src/db/database.js';
 import { AttachmentRetentionService } from '../src/jobs/attachment-retention.service.js';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
+  lockInstallationSettings,
   readInstallationSettings,
   writeInstallationSetting,
 } from '../src/settings/installation-settings-store.js';
@@ -324,5 +325,110 @@ it('keeps session history and files for the organization period alone, as before
       0,
       organization,
     );
+  }
+});
+
+it('keeps the deprecated audit maximum in both Data answers, for pages loaded before the upgrade', async () => {
+  const personal = await owner.json<Record<string, unknown>>('GET', '/api/auth/me/data');
+  expect(personal).toHaveProperty('auditMaximumDays', null);
+  const organization = await owner.json<Record<string, unknown>>(
+    'GET',
+    `/api/organizations/${organizationId}/data`,
+  );
+  expect(organization).toHaveProperty('auditMaximumDays', null);
+});
+
+it('refuses a retention default the sweeps cannot apply', async () => {
+  for (const [key, value] of [
+    ['data.usageRetentionDays', 2_147_483_648],
+    ['data.usageRetentionDays', 36_501],
+    ['data.auditRetentionDays', 36_501],
+    ['data.attachmentRetentionHours', 36_500 * 24 + 1],
+  ] as const) {
+    const response = await owner.request('PUT', '/api/settings/data', { [key]: value });
+    expect([key, response.status]).toEqual([key, 400]);
+  }
+  await owner.json('PUT', '/api/settings/data', { 'data.usageRetentionDays': 36_500 }, [200]);
+  await owner.json('PUT', '/api/settings/data', { 'data.usageRetentionDays': null }, [200]);
+});
+
+it('keeps the environment in effect while the first import of the data area has not committed', async () => {
+  // An upgrade whose first import times out on the settings lock: no earlier
+  // start copied the variable, and the area is not marked as imported.
+  const fresh = await createTestDatabase();
+  const holder = createDatabase(fresh.url);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let held!: () => void;
+  const holding = new Promise<void>((resolve) => (held = resolve));
+  let other: RunningServer | undefined;
+  let otherBlobs: string | undefined;
+  let holderTransaction: Promise<void> | undefined;
+  try {
+    const config = testConfig(fresh.url, {
+      ORCH_MODEL_USAGE_RETENTION_DAYS: '730',
+      ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+    });
+    otherBlobs = config.blob.dir;
+    // The first start migrates; the lock is taken before the second start imports.
+    const first = await startTestServer(config, new StubSandboxProvider());
+    await first.close();
+    await sql`delete from installation_settings`.execute(holder);
+    await sql`delete from installation_settings_imports`.execute(holder);
+    holderTransaction = holder.transaction().execute(async (tx) => {
+      await lockInstallationSettings(tx);
+      held();
+      await released;
+    });
+    await holding;
+    other = await startTestServer(config, new StubSandboxProvider());
+    release();
+    await holderTransaction;
+    const otherDb = other.app.get<Db>(DATABASE);
+    expect(await otherDb.selectFrom('installation_settings_imports').selectAll().execute()).toEqual(
+      [],
+    );
+
+    const client = new ApiClient(other.url);
+    expect((await client.login()).status).toBe(200);
+    const self = await client.json<Me>('GET', '/api/auth/me');
+    const sessionId = randomUUID();
+    await sql`insert into sessions (id, owner_id, name, driver, status, last_activity_at)
+      values (${sessionId}, ${self.id}, 'import pending', 'fake', 'stopped', now())`.execute(
+      otherDb,
+    );
+    const startedAt = new Date(Date.now() - 500 * 86_400_000);
+    await recordModelRequest(otherDb, {
+      userId: self.id,
+      sessionId,
+      accountId: null,
+      api: 'anthropic',
+      operation: 'messages',
+      model: 'import-pending',
+      status: 200,
+      outcome: 'completed',
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadInputTokens: null,
+      cacheCreationInputTokens: null,
+      startedAt,
+      finishedAt: startedAt,
+    });
+    await other.app.get(ModelGatewayService).retain();
+    // 500 days is within the 730 the environment still says.
+    expect(
+      await otherDb
+        .selectFrom('usage_model_requests')
+        .select('model')
+        .where('model', '=', 'import-pending')
+        .execute(),
+    ).toEqual([{ model: 'import-pending' }]);
+  } finally {
+    release();
+    await holderTransaction?.catch(() => undefined);
+    await other?.close();
+    await holder.destroy();
+    await fresh.drop();
+    if (otherBlobs !== undefined) await rm(otherBlobs, { recursive: true, force: true });
   }
 });

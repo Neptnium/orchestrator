@@ -51,7 +51,9 @@ export async function createBlobStore(config: AppConfig, logger: JsonLogger): Pr
   }
   if (config.blob.s3 === null) return localBlobStore(config, logger);
   const db = createDatabase(config.databaseUrl, S3_USAGE_CONNECTIONS, logger);
-  const store = new S3BlobStore(config.blob.s3, db, config.blob, true, readBlobQuotas);
+  const store = new S3BlobStore(config.blob.s3, db, config.blob, true, (tx) =>
+    readBlobQuotas(tx, config),
+  );
   try {
     await store.start();
   } catch (error) {
@@ -64,7 +66,7 @@ export async function createBlobStore(config: AppConfig, logger: JsonLogger): Pr
 function localBlobStore(config: AppConfig, logger: JsonLogger): LocalDiskBlobStore {
   const db = createDatabase(config.databaseUrl, LOCAL_LIMIT_CONNECTIONS, logger);
   return new LocalDiskBlobStore(config.blob.dir, config.blob, {
-    quotas: () => readBlobQuotas(db),
+    quotas: () => readBlobQuotas(db, config),
     onDestroy: () => db.destroy(),
   });
 }

@@ -8,6 +8,7 @@ import type {
 } from '@app/protocol';
 import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { DataExports } from './data-exports.js';
 import { authorizeData, type DataScope, lockLifecycle } from './data-scope.js';
@@ -29,6 +30,7 @@ const INHERIT: DataRetention = {
 export class LifecycleSettings {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(DataExports) private readonly exports: DataExports,
   ) {}
@@ -57,9 +59,15 @@ export class LifecycleSettings {
             .executeTakeFirst();
     const exports = await this.exports.list(user, scope);
     if (policy === null) {
-      return { deleteAt: row.delete_at?.toISOString() ?? null, retention: null, exports };
+      return {
+        deleteAt: row.delete_at?.toISOString() ?? null,
+        retention: null,
+        // Deprecated, kept one release for pages loaded before the upgrade.
+        auditMaximumDays: null,
+        exports,
+      };
     }
-    const defaults = await readDataSettings(this.db);
+    const defaults = await readDataSettings(this.db, this.config);
     return {
       deleteAt: row.delete_at?.toISOString() ?? null,
       retention: policy?.retention ?? INHERIT,
@@ -106,7 +114,7 @@ export class LifecycleSettings {
    * @returns Value, default and source of each storage limit and retention default.
    */
   installation(): Promise<InstallationDataSettings> {
-    return readDataSettingsView(this.db);
+    return readDataSettingsView(this.db, this.config);
   }
 
   /**
@@ -133,7 +141,7 @@ export class LifecycleSettings {
           metadata: { settings: changed, values: changed.map((key) => update[key] ?? null) },
         });
       }
-      return readDataSettingsView(tx);
+      return readDataSettingsView(tx, this.config);
     });
   }
 }

@@ -17,6 +17,9 @@ import { fromFieldText, toFieldText } from './format';
 /** Query key of the installation's data settings. */
 export const INSTALLATION_DATA_QUERY_KEY = ['installation-data'] as const;
 
+/** Prefix of the query keys of the account's and organizations' Data settings. */
+export const DATA_LIFECYCLE_QUERY_KEY = ['data-lifecycle'] as const;
+
 /** One installation setting as a field of the Data page. */
 export interface InstallationFieldSpec {
   /** The setting. */
@@ -59,6 +62,8 @@ export function InstallationFields({
     mutationFn: (update: InstallationDataUpdate) => lifecycleApi.updateInstallation(update),
     onSuccess: (next, update) => {
       client.setQueryData(INSTALLATION_DATA_QUERY_KEY, next);
+      // The organization's periods show these defaults as inherited values.
+      void client.invalidateQueries({ queryKey: DATA_LIFECYCLE_QUERY_KEY });
       setDraft((current) =>
         Object.fromEntries(Object.entries(current).filter(([key]) => !(key in update))),
       );

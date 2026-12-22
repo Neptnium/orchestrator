@@ -63,7 +63,9 @@ export class AttachmentRetentionService {
    */
   async sweep(): Promise<number> {
     const { unreferencedTtlHours } = this.config.attachments;
-    const referencedTtlHours = (await readDataSettings(this.db))['data.attachmentRetentionHours'];
+    const referencedTtlHours = (await readDataSettings(this.db, this.config))[
+      'data.attachmentRetentionHours'
+    ];
     // Used attachments appear in session history: kept unless a limit is set.
     // An organization with its own period decides for what it used, unless
     // another organization that used it inherits this default.

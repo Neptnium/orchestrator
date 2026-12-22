@@ -267,7 +267,9 @@ export class AttachmentsController {
   private async assertQuota(db: DbOrTx, ownerId: string, size: number): Promise<void> {
     const { maxUserCount, maxUserBytes, maxUserTotalCount } = this.config.attachments;
     // Data › Storage limits › Attachments per person.
-    const maxUserTotalBytes = (await readDataSettings(db))['data.attachmentBytesPerUser'];
+    const maxUserTotalBytes = (await readDataSettings(db, this.config))[
+      'data.attachmentBytesPerUser'
+    ];
     // The draft quota counts uploads no prompt used yet; used ones stay with
     // the session history, and only the total caps bound them (files and
     // bytes: an empty file weighs nothing but still takes a directory).

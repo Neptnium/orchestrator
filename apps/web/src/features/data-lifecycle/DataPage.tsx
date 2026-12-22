@@ -13,6 +13,7 @@ import { FieldMessage } from '../project-settings/layout';
 import { lifecycleApi } from './api';
 import { formatSize, GIB, MIB } from './format';
 import {
+  DATA_LIFECYCLE_QUERY_KEY,
   INSTALLATION_DATA_QUERY_KEY,
   InstallationFields,
   type InstallationFieldSpec,
@@ -116,7 +117,7 @@ function Settings({
   canEditInstallation: boolean;
 }) {
   const client = useQueryClient();
-  const key = ['data-lifecycle', id] as const;
+  const key = [...DATA_LIFECYCLE_QUERY_KEY, id] as const;
   const readsScope = canRead && (!organization || id !== null);
   const settings = useQuery({
     queryKey: key,

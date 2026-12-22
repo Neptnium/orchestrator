@@ -358,7 +358,7 @@ export class EventLogService {
           return { ...nothing, upToSeq: session.last_seq, closedReason: null, conflictSeq };
         }
         let lastSeq = session.last_seq;
-        const historyLimit = BigInt(await readSessionHistoryBytes(tx));
+        const historyLimit = BigInt(await readSessionHistoryBytes(tx, this.config));
         let historyBytes = BigInt(session.history_bytes);
         let projection: SessionProjection | null = null;
         const usageEvents: Extract<SessionEvent, { type: 'usage.updated' }>[] = [];

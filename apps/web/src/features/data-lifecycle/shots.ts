@@ -12,7 +12,12 @@ export default [
   {
     order: 140,
     shots: [
-      { name: 'data-settings', route: ORGANIZATION_DATA_SETTINGS_PATH, mock: owner, waitFor: ready },
+      {
+        name: 'data-settings',
+        route: ORGANIZATION_DATA_SETTINGS_PATH,
+        mock: owner,
+        waitFor: ready,
+      },
       {
         name: 'data-settings-inherit',
         route: ORGANIZATION_DATA_SETTINGS_PATH,

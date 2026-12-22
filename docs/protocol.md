@@ -8103,8 +8103,15 @@ storage limits in bytes and the three retention defaults), its `value`, its
 built-in `defaultValue` and its `source` (`default`, `environment`,
 `imported` or `user`). `PUT /api/settings/data` (`instance.policies.manage`)
 takes `InstallationDataUpdate`, some of those keys with a whole number or
-`null` for the built-in default; a value outside its setting's range answers 400. It records one `settings.update` audit event and returns the settings as
-they now stand. The limits apply from the next write.
+`null` for the built-in default; a value outside its setting's range, or a
+retention default above 100 years (36500 days, 876000 hours: what the sweeps
+can apply), answers 400. It records one `settings.update` audit event and
+returns the settings as they now stand. The limits apply from the next write.
+Until the first import of the data area commits (a start whose import failed),
+the server keeps the environment's values, except for a value saved in the
+app, and the GET says `environment` for them. `auditMaximumDays`, in both
+Data answers, is deprecated and always null; it stays one release for pages
+loaded before the upgrade.
 
 ### Exports
 

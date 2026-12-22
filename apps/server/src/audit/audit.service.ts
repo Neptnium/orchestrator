@@ -310,7 +310,7 @@ export class AuditService {
    * @returns How many events were deleted; 0 when nothing is past its period.
    */
   async prune(): Promise<number> {
-    const days = (await readDataSettings(this.db))['data.auditRetentionDays'];
+    const days = (await readDataSettings(this.db, this.config))['data.auditRetentionDays'];
     let total = 0;
     for (;;) {
       const deleted = await this.db.transaction().execute(async (tx) => {

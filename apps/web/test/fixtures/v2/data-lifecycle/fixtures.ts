@@ -34,14 +34,23 @@ declare module '../contracts.ts' {
 }
 
 function organizationSettings(options: Readonly<MockApiOptions>): DataSettings {
-  switch (options.dataLifecycle) {
-    case 'inherit':
-      return inheritingOrganizationData;
-    case 'long':
-      return longOrganizationData;
-    default:
-      return organizationData;
-  }
+  const data =
+    options.dataLifecycle === 'inherit'
+      ? inheritingOrganizationData
+      : options.dataLifecycle === 'long'
+        ? longOrganizationData
+        : organizationData;
+  const saved = options.installationData;
+  if (typeof saved !== 'object') return data;
+  // After a save, the inherited defaults are the installation's new values.
+  return {
+    ...data,
+    retentionDefaults: {
+      attachmentHours: saved.settings['data.attachmentRetentionHours'].value,
+      auditDays: saved.settings['data.auditRetentionDays'].value,
+      usageDays: saved.settings['data.usageRetentionDays'].value,
+    },
+  };
 }
 
 function installation(options: Readonly<MockApiOptions>): InstallationDataSettings {
