@@ -10,13 +10,12 @@ import {
   type SandboxComputeLimits,
   type SandboxResourceTier,
   approvalModeRank,
-  parseEgressRule,
   sandboxImageRegistry,
   SESSION_ROLES,
-  type EgressRule,
   type PolicyLayers,
   type PolicyViolation,
   type ProjectMcpServer,
+  projectsCanAddHosts,
   type ProjectSandboxImage,
   type ProjectSettings,
   type RoleAgent,
@@ -74,39 +73,16 @@ export function agentPolicyViolations(
   return violations;
 }
 
-function coversHost(upper: EgressRule, lower: EgressRule): boolean {
-  if (!upper.wildcard) return !lower.wildcard && upper.host === lower.host;
-  return lower.host.endsWith(`.${upper.host}`) || (lower.wildcard && upper.host === lower.host);
-}
-
-function allowedHost(upper: string[], text: string): boolean {
-  const lower = parseEgressRule(text);
-  if (lower === null) return false;
-  const rules = upper.map(parseEgressRule);
-  const ports = lower.port === null ? [80, 443] : [lower.port];
-  return ports.every((port) =>
-    rules.some(
-      (rule) =>
-        rule !== null &&
-        coversHost(rule, lower) &&
-        (rule.port === port || (rule.port === null && (port === 80 || port === 443))),
-    ),
-  );
-}
-
 /**
- * Filters project egress additions against the current policies, including for running sandboxes.
+ * Gives the project egress additions the current policies let through,
+ * including for running sandboxes: all of them, or none when a policy says
+ * projects cannot add their own hosts ({@link projectsCanAddHosts}).
  * @param layers - Applicable policies.
  * @param hosts - Project egress rules.
- * @returns Rules fully covered at every scope.
+ * @returns The rules that apply.
  */
 export function allowedProjectHosts(layers: PolicyLayers, hosts: string[]): string[] {
-  return hosts.filter((host) =>
-    layers.every(
-      ({ policy }) =>
-        policy.allowedExtraHosts === undefined || allowedHost(policy.allowedExtraHosts, host),
-    ),
-  );
+  return layers.every(({ policy }) => projectsCanAddHosts(policy)) ? hosts : [];
 }
 
 /**
@@ -221,14 +197,13 @@ export function projectPolicyViolations(
         message: `The ${scope} policy requires hardened sandboxes. Set ORCH_KUBERNETES_POD_PIDS_LIMIT to the kubelet limit on sandbox nodes.`,
       });
     }
-    const allowed = policy.allowedExtraHosts;
-    for (const host of settings?.egress.allowedHosts ?? []) {
-      if (allowed !== undefined && !allowedHost(allowed, host)) {
+    if (!projectsCanAddHosts(policy)) {
+      for (const host of settings?.egress.allowedHosts ?? []) {
         violations.push({
           scope,
           policy: 'allowedExtraHosts',
           field: 'egress.allowedHosts',
-          message: `Extra host rule ${host} is outside the ${scope} policy allowlist.`,
+          message: `Extra host rule ${host} is not allowed: the ${scope} policy does not let projects add their own hosts.`,
         });
       }
     }

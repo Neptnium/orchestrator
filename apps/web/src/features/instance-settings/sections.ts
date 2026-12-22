@@ -87,7 +87,7 @@ type Definition = Omit<SettingsSection, 'group'>;
 const POLICY_ROWS = [
   'Allowed agents',
   'Allowed models',
-  'Extra egress hosts',
+  'Projects can add their own hosts',
   'Custom image registries',
   'Allowed MCP servers',
 ];
@@ -171,7 +171,14 @@ export function useSettingsSections() {
     path: NETWORK_SETTINGS_PAGE_PATH,
     label: 'Network',
     icon: 'globe',
-    rows: ['Egress mode', 'Allowed hosts', 'Built-in list', 'Project rules', 'MCP servers'],
+    rows: [
+      'Egress mode',
+      'Allowed hosts',
+      'Built-in list',
+      'Project rules',
+      'Projects can add their own hosts',
+      'MCP servers',
+    ],
   });
   add(manager && can('budgets.read'), {
     path: BUDGETS_SETTINGS_PAGE_PATH,

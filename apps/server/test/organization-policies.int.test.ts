@@ -321,8 +321,9 @@ it('reports legacy settings, lets admins repair them by section and refuses star
       sandboxResources: { default: { cpus: 2 }, pidsLimit: 100 },
     },
   });
+  // Projects cannot add their own hosts.
   const blocked = await test.api.json<PolicySettings>('PUT', policyPath(defaultOrganization), {
-    allowedExtraHosts: ['packages.example.test'],
+    allowedExtraHosts: [],
     sandboxResources: { default: { cpus: 0.75, memoryBytes: 128 * 1024 ** 2 }, pidsLimit: 80 },
   });
   expect(blocked.affectedProjects).toMatchObject([
@@ -342,7 +343,7 @@ it('reports legacy settings, lets admins repair them by section and refuses star
     'allowedExtraHosts',
   );
   await test.api.json('PATCH', projectPath(project), {
-    settings: { egress: { allowedHosts: ['PACKAGES.example.test:443'] } },
+    settings: { egress: { allowedHosts: [] } },
   });
   await refused(
     test.api.request('POST', '/api/sessions', { name: 'blocked', projectId: project.id }),

@@ -531,8 +531,10 @@ these matches:
    (`PATCH /api/projects/:id`, up to 100 rules; no settings tab yet).
 
 The organization's policy limits what projects add: Settings › Network,
-"Project rules", holds "Require restricted egress", the hosts projects may
-add, and the MCP servers they may declare. It saves them with
+"Project rules", holds "Require restricted egress", "Projects can add
+their own hosts" (off: rule 4 adds nothing, and a project holding
+additions is blocked until they are removed), and the MCP servers projects
+may declare. It saves them with
 `PUT /api/organizations/:id/policies/network`, which writes these three
 fields into the stored policy in one transaction and leaves the others as
 they are.

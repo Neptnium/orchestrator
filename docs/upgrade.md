@@ -103,6 +103,35 @@ hold another value`, naming `ORCH_EGRESS_ALLOWLIST` and
 list, so turning on restricted egress later with an allowlist in the
 environment needs that list set in the app too.
 
+## Projects adding their own hosts
+
+The policy's list of host patterns that projects could add ("Limit extra
+egress hosts") becomes one choice: Settings › Network, "Projects can add
+their own hosts", also on the Policies page. A migration
+(`project-hosts-checkbox`) turns each stored policy as follows:
+
+- No list: projects could add any host. Unchanged: the choice is on.
+- An empty list: projects could add none. Unchanged: the choice is off.
+- A list of patterns: the choice is **on**, and the list is removed. Projects
+  can now add **any** host, not only those the patterns covered, to what
+  their restricted sandboxes reach. A project whose hosts the list refused,
+  and whose sessions were refused for it, starts again with those hosts.
+
+An installation with a list of patterns must decide before or right after
+the upgrade. To keep the narrowest behaviour, turn the choice off: projects
+then add no host, and a project holding some is blocked until an
+administrator removes them from its settings (Sandbox tab, "Extra egress
+hosts"). Hosts every
+project needs belong in Settings › Network › Allowed hosts. To keep the
+patterns' meaning exactly, there is no setting any more: review the
+projects' hosts (project settings, Sandbox tab, "Extra egress hosts")
+instead.
+
+The stored field keeps its name and accepts only `[]` in a request: a
+script sending a list of patterns gets 400. During a rolling update, a
+server of the previous version reads and writes the field as before; a
+list it writes reads as "on" on this version.
+
 ## One policy layer
 
 The instance policy defaults (**Settings → Policy defaults**) are folded into

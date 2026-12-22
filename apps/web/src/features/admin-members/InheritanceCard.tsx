@@ -1,4 +1,9 @@
-import type { OrganizationPolicy, PolicySettings, TeamIdentity } from '@app/protocol';
+import {
+  type OrganizationPolicy,
+  type PolicySettings,
+  projectsCanAddHosts,
+  type TeamIdentity,
+} from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cx } from '../../ui/cx';
@@ -17,7 +22,7 @@ const LINES: readonly PolicyLine[] = [
     label: 'Network',
     value: (policy) =>
       policy.requireRestrictedEgress === true
-        ? `Allowlist${policy.allowedExtraHosts === undefined ? '' : ` · ${policy.allowedExtraHosts.length} ${policy.allowedExtraHosts.length === 1 ? 'host' : 'hosts'}`}`
+        ? `Allowlist${projectsCanAddHosts(policy) ? '' : ' · no project hosts'}`
         : 'Open',
   },
   {

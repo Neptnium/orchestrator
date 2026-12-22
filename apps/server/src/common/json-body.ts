@@ -47,9 +47,9 @@ export const NETWORK_SETTINGS_JSON_LIMIT =
 
 /**
  * Largest body of `PUT /api/organizations/:id/policies/network`, in bytes:
- * the policy's extra-host rules (as many as a project's,
- * `MAX_PROJECT_EGRESS_HOSTS`, of `MAX_EGRESS_RULE_LENGTH`) and its MCP
- * declarations (`MAX_PROJECT_MCP_CONFIG_LENGTH` characters of JSON), every
+ * its MCP declarations (`MAX_PROJECT_MCP_CONFIG_LENGTH` characters of JSON)
+ * and the pattern list a page of the previous version may still send
+ * (`MAX_PROJECT_EGRESS_HOSTS` rules of `MAX_EGRESS_RULE_LENGTH`), every
  * character escaped.
  */
 export const NETWORK_POLICY_JSON_LIMIT =

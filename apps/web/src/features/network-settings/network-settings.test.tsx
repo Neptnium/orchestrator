@@ -132,7 +132,8 @@ describe('the network settings page', () => {
 
   it('saves only the project rules, never the rest of the policy it read', async () => {
     const before = PolicySettingsSchema.parse({
-      policy: { allowAnonymousArtifactLinks: false, allowedExtraHosts: ['*.example.com'] },
+      // Projects cannot add their own hosts (the empty list).
+      policy: { allowAnonymousArtifactLinks: false, allowedExtraHosts: [] },
       instanceDefaults: {},
       affectedProjects: [],
     });
@@ -148,7 +149,10 @@ describe('the network settings page', () => {
         return undefined;
       },
     });
-    await waitFor(() => field('Hosts projects may add'));
+    await waitFor(() => document.querySelector('form[aria-label="Project rules"]'));
+    const projectHosts = switchFor('Projects can add their own hosts');
+    expect(projectHosts.getAttribute('aria-checked')).toBe('false');
+    click(projectHosts);
     click(switchFor('Require restricted egress'));
     click(switchFor('Limit the MCP servers'));
     await settle();
@@ -173,7 +177,7 @@ describe('the network settings page', () => {
         ?.body,
     ).toEqual({
       requireRestrictedEgress: true,
-      allowedExtraHosts: ['*.example.com'],
+      allowedExtraHosts: null,
       // The schema's default, as the server would store it anyway.
       allowedMcpServers: [
         { name: 'tools', type: 'http', url: 'https://tools.example.com/mcp', headers: [] },
