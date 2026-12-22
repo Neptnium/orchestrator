@@ -85,6 +85,7 @@ export * from './timeline.js';
 export * from './usage.js';
 export * from './workspace.js';
 export * from './worker-reports.js';
+export * from './content-sources.js';
 export * from './content-security-policy.js';
 export * from './rendered-markdown.js';
 export * from './issue-trackers.js';

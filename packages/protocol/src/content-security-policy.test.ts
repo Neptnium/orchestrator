@@ -3,9 +3,9 @@ import {
   appContentSecurityPolicy,
   DIAGRAM_FRAME_CONTENT_SECURITY_POLICY,
   DIAGRAM_FRAME_PATH,
-  PROVIDER_IMAGE_SOURCES,
   securityHeaders,
 } from './content-security-policy.js';
+import { PROVIDER_IMAGE_SOURCES } from './content-sources.js';
 import { isProviderImageUrl } from './rendered-markdown.js';
 
 const PREVIEW = 'https://*.preview.example';

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PROVIDER_IMAGE_SOURCES } from './content-security-policy.js';
+import { PROVIDER_IMAGE_SOURCES } from './content-sources.js';
 
 /** Most image addresses, and most references, kept for one Markdown body. */
 export const MAX_RENDERED_MARKDOWN_ENTRIES = 200;

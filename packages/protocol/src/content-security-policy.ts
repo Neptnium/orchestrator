@@ -1,4 +1,5 @@
 import { PUBLISHED_ARTIFACT_VIEW_PATH } from './api.js';
+import { MAP_TILE_ORIGIN, PROVIDER_IMAGE_SOURCES } from './content-sources.js';
 
 /*
  * The HTTP security headers of the application, in one place: the server
@@ -19,33 +20,6 @@ export const DIAGRAM_FRAME_PATH = '/diagram-frame.html';
 
 /** Script of the diagram frame: receives a diagram's text, answers its size. */
 export const DIAGRAM_FRAME_SCRIPT_PATH = '/diagram-frame.js';
-
-/**
- * The one host map tiles come from: OpenStreetMap's standard tile layer.
- * The map of a GeoJSON block asks it for the tiles around the geometry.
- */
-export const MAP_TILE_ORIGIN = 'https://tile.openstreetmap.org';
-
-/**
- * Where an image of a provider document may load from: the places GitHub's
- * own rendering serves the images of a body from. Each is a host of GitHub
- * (or a path of one): nobody else reads what they are asked, so an address
- * cannot carry a secret to a third party through them.
- */
-export const PROVIDER_IMAGE_SOURCES = [
-  // GitHub's image proxy: every third-party image of a body is rewritten to
-  // it, with an address GitHub signs. The reader never reaches the image's host.
-  'https://camo.githubusercontent.com',
-  // Uploads of a private repository: GitHub's rendering signs each address
-  // for five minutes.
-  'https://private-user-images.githubusercontent.com',
-  // Uploads made before 2023, which bodies still hold.
-  'https://user-images.githubusercontent.com',
-  // Uploads since then, as bodies write them...
-  'https://github.com/user-attachments/',
-  // ...and the store GitHub redirects that address to for a public repository.
-  'https://github-production-user-asset-6210df.s3.amazonaws.com',
-] as const;
 
 /** Directives of every page of the application. */
 const APP_DIRECTIVES = [

@@ -1,5 +1,7 @@
 'use strict';
 
+/* global window, document */
+
 /*
  * Script of the diagram frame (diagram-frame.html). A classic script, served
  * as it is: the page has an opaque origin, where a module could not be loaded.

@@ -1,4 +1,7 @@
 // Browser smoke scenario for scripts/e2e.sh --ui, using the deployed SPA and API.
+
+// The policy recorder and the image probe run inside the page.
+/* global window, document, Image */
 import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';

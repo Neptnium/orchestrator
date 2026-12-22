@@ -894,7 +894,7 @@ export class FakeGitHub {
       ...reply.headers,
     };
     // As GitHub: the rendered body is in the answer for the `full` media type only.
-    const full = String(request.headers.accept ?? '').includes('.full+json');
+    const full = (request.headers.accept ?? '').includes('.full+json');
     const text =
       reply.rawBody ??
       (reply.body === null
