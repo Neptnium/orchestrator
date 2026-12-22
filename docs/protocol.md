@@ -619,9 +619,19 @@ reading text, and only in a turn where Claude Code's auto mode decides. The
 server records the audit event `session.action_refused` (actor: the
 session's runner; target: the session; metadata: the tool's name, kind and
 title, and the reason), logs a warning with the session and turn (no command
-text), and raises an `action_blocked` notification (below). An older client
-skips an event type it does not know: the live stream ignores it, and
-`EventsPageSchema` leaves it out of a page.
+text), and raises an `action_blocked` notification (below), once per newly
+stored event (a re-delivered one is skipped). An older client skips an event
+type it does not know: the live stream ignores it, and `EventsPageSchema`
+leaves it out of a page. A server of the previous version would refuse the
+batch: this release requires every server of the previous version to be
+stopped before the new one starts (docs/upgrade.md). A runner of the
+previous version (a sandbox woken after the upgrade) never writes it: it
+keeps Claude Code in Manual and applies `decideApproval` in Auto.
+
+`permission.requested` may carry `agentDecides: true`: the agent's own
+judgement asks (Claude Code's auto mode, in `auto`), so the person answers,
+never the fixed rule, and the server notifies it (`needs_input`) whatever
+the fixed rule would allow.
 
 `network.denied` (runner): the egress proxy refused a connection of the
 sandbox in restricted egress mode, as the server told the runner with
@@ -3302,7 +3312,11 @@ itself, and Never ask checks nothing, so neither ever writes
 `action.refused`. If Claude Code switches from auto to Accept edits on its
 own (a model change in auto on a model without it), the driver goes back to
 Manual at once, records `approval_mode_fallback`, and does not ask auto
-again for that model. Where auto mode is not offered (settings disable it) or
+again for that model. A change of approval mode during a turn reaches the
+agent before the runner writes `session.configured`: until the agent
+confirmed it, the stricter of the two modes decides every request on the
+runner's side; if it does not confirm within 5 seconds, the turn is
+stopped; if it cannot switch, the agent is stopped. Where auto mode is not offered (settings disable it) or
 the model does not support it (the adapter would switch to Accept edits),
 the driver returns to Manual, `decideApproval` decides, and the session
 gets a non-fatal `agent.error` with code `approval_mode_fallback`, once per
@@ -6591,19 +6605,21 @@ and is a row the server owns (`packages/protocol/src/notifications.ts`):
 }
 ```
 
-| Type               | Created when (once per)                                                               | Title, description                                                                                  |
-| ------------------ | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `needs_input`      | a session's activity becomes `needs_input` (each time it starts waiting)              | "`<session name>` needs your input", "Your agent is waiting on you to continue."                    |
-| `review_completed` | a review run completes (run)                                                          | "Review complete for PR #94", "The reviewer approved this pull request." or "…requested 2 changes." |
-| `ci_failed`        | the checks of a session's pull request fail (head commit)                             | "CI failed on PR #90", "A check failed. The agent is fixing it." when a fix prompt was sent         |
-| `pr_opened`        | a pull request is opened through the product (pull request; not when detected)        | "PR #96 opened", "A worker opened a pull request against main."                                     |
-| `action_blocked`   | the agent refused an action in Auto (`action.refused`; one per session and 5 minutes) | "`<session name>`: action blocked", "In Auto, the agent refused 3 actions it judged dangerous."     |
+| Type               | Created when (once per)                                                                              | Title, description                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `needs_input`      | a session's activity becomes `needs_input` (each time it starts waiting)                             | "`<session name>` needs your input", "Your agent is waiting on you to continue."                    |
+| `review_completed` | a review run completes (run)                                                                         | "Review complete for PR #94", "The reviewer approved this pull request." or "…requested 2 changes." |
+| `ci_failed`        | the checks of a session's pull request fail (head commit)                                            | "CI failed on PR #90", "A check failed. The agent is fixing it." when a fix prompt was sent         |
+| `pr_opened`        | a pull request is opened through the product (pull request; not when detected)                       | "PR #96 opened", "A worker opened a pull request against main."                                     |
+| `action_blocked`   | the agent refused an action in Auto (`action.refused`; one per session while younger than 5 minutes) | "`<session name>`: action blocked", "In Auto, the agent refused 3 actions it judged dangerous."     |
 
-- `action_blocked` is raised for the session's owner at the first refusal
-  of a 5-minute window and delivered like the others (in the app, chat,
-  push); a later refusal in that window delivers nothing new but rewrites
-  that notification's count and marks it unread: the one exception to
-  texts that never change.
+- `action_blocked` is raised for the session's owner at a refusal when the
+  session has none younger than 5 minutes (the server's clock), anchored on
+  that refusal's seq, and delivered like the others (in the app, chat,
+  push). A later refusal while it is younger delivers nothing new: it
+  rewrites that notification's count (the refusals stored from its anchor,
+  by seq) and marks it unread, and the stream sends the changed row. The
+  one exception to texts that never change.
 - A session has at most one unread `needs_input` notification: a
   permission request made while it is unread adds none (and no push). It
   stays unread while a request made since the one that raised it waits.
