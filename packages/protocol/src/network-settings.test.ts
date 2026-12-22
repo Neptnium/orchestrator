@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_EGRESS_RULE_LENGTH, MAX_PROJECT_EGRESS_HOSTS, parseEgressRule } from './egress.js';
+import { MAX_EGRESS_RULE_LENGTH, parseEgressRule } from './egress.js';
 import {
   formatEgressRule,
   MAX_ALLOWED_HOST_RULES,
@@ -7,6 +7,11 @@ import {
   parseAllowedHostRule,
   UpdateNetworkPolicySchema,
 } from './network-settings.js';
+import {
+  OrganizationPolicySchema,
+  projectsCanAddHosts,
+  StoredOrganizationPolicySchema,
+} from './organization-policies.js';
 
 /** A normalized host name of 253 characters, the longest there is. */
 const LONGEST = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.');
@@ -59,23 +64,35 @@ describe('formatEgressRule and parseAllowedHostRule', () => {
   });
 });
 
-describe('UpdateNetworkPolicySchema', () => {
-  // The server sizes the route's body limit from these two caps
-  // (`NETWORK_POLICY_JSON_LIMIT`): a larger policy cap needs a larger limit.
-  it('holds as many extra-host rules as a project, of a typed rule at most', () => {
-    const update = (allowedExtraHosts: string[]) =>
-      UpdateNetworkPolicySchema.safeParse({
-        requireRestrictedEgress: false,
-        allowedExtraHosts,
-        allowedMcpServers: null,
-      }).success;
-    const hosts = (count: number) =>
-      Array.from({ length: count }, (_, index) => `h${String(index)}.example`);
-    expect(update(hosts(MAX_PROJECT_EGRESS_HOSTS))).toBe(true);
-    expect(update(hosts(MAX_PROJECT_EGRESS_HOSTS + 1))).toBe(false);
-    // A valid rule one character over the typed-rule length.
-    const longest = `*.${LONGEST}:65535`;
-    expect(longest.length).toBe(MAX_EGRESS_RULE_LENGTH + 1);
-    expect(update([longest])).toBe(false);
+describe('projects adding their own hosts', () => {
+  it('is one choice in a request: [] forbids it, leaving the field out allows it', () => {
+    expect(OrganizationPolicySchema.safeParse({ allowedExtraHosts: [] }).success).toBe(true);
+    expect(OrganizationPolicySchema.safeParse({}).success).toBe(true);
+    expect(
+      OrganizationPolicySchema.safeParse({ allowedExtraHosts: ['*.example.com'] }).success,
+    ).toBe(false);
+    expect(projectsCanAddHosts({ allowedExtraHosts: [] })).toBe(false);
+    expect(projectsCanAddHosts({})).toBe(true);
+  });
+
+  it('reads a stored pattern list, as a server of the previous version writes it, as allowed', () => {
+    const stored = StoredOrganizationPolicySchema.parse({
+      allowedExtraHosts: ['*.example.com'],
+      approvalsToMerge: 1,
+    });
+    expect(stored).toEqual({ approvalsToMerge: 1 });
+    expect(projectsCanAddHosts(stored)).toBe(true);
+    expect(StoredOrganizationPolicySchema.parse({ allowedExtraHosts: [] })).toEqual({
+      allowedExtraHosts: [],
+    });
+  });
+
+  it('is a boolean on the network route, which takes no host list', () => {
+    const update = (body: object) => UpdateNetworkPolicySchema.safeParse(body).success;
+    const rules = { requireRestrictedEgress: false, allowedMcpServers: null };
+    expect(update({ ...rules, allowProjectHosts: false })).toBe(true);
+    expect(update({ ...rules, allowProjectHosts: true })).toBe(true);
+    expect(update({ ...rules, allowedExtraHosts: [] })).toBe(false);
+    expect(update(rules)).toBe(false);
   });
 });

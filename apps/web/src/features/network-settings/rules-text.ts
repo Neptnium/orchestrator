@@ -1,16 +1,10 @@
 import { AllowedHostRuleTextSchema } from '@app/protocol';
 
-/** Validates one rule: `safeParse` of a rule text schema. */
-export interface RuleTextSchema {
-  /** Tells whether the text is a rule. */
-  safeParse(text: string): { success: boolean };
-}
-
 /** A list of host rules as typed: the rules, and the entries that are not one. */
 export interface ParsedRules {
   /** Every entry, trimmed, in order. */
   rules: string[];
-  /** The entries the schema refuses. */
+  /** The entries {@link AllowedHostRuleTextSchema} refuses. */
   invalid: string[];
 }
 
@@ -18,20 +12,16 @@ export interface ParsedRules {
  * Reads host rules typed one per line (commas also separate them).
  *
  * @param text - The field's text.
- * @param schema - What a rule is; the allowed hosts' rules by default.
  * @returns The entries and the invalid ones.
  */
-export function parseRulesText(
-  text: string,
-  schema: RuleTextSchema = AllowedHostRuleTextSchema,
-): ParsedRules {
+export function parseRulesText(text: string): ParsedRules {
   const rules = text
     .split(/[\n,]+/)
     .map((entry) => entry.trim())
     .filter((entry) => entry !== '');
   return {
     rules,
-    invalid: rules.filter((rule) => !schema.safeParse(rule).success),
+    invalid: rules.filter((rule) => !AllowedHostRuleTextSchema.safeParse(rule).success),
   };
 }
 

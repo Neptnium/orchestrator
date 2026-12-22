@@ -111,12 +111,17 @@ describe('organization settings', () => {
     );
     if (hardened === null) throw new Error('Missing hardened sandbox checkbox');
     click(hardened);
+    // On by default; off is stored as the empty list.
+    const projectHosts = document.querySelector<HTMLInputElement>('input[name="projectHosts"]');
+    if (projectHosts === null) throw new Error('Missing project hosts checkbox');
+    expect(projectHosts.checked).toBe(true);
+    click(projectHosts);
     click(button('Save policies'));
     await waitFor(() => hasText('Blocked project') && hasText('Policies saved.'));
     expect(app.requests).toContainEqual({
       method: 'PUT',
       path,
-      body: { requireRestrictedEgress: true, requireHardenedSandbox: true },
+      body: { requireRestrictedEgress: true, requireHardenedSandbox: true, allowedExtraHosts: [] },
     });
   });
 

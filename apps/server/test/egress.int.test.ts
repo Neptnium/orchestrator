@@ -519,13 +519,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       (_, index) =>
         `${`h${String(index)}-`.padEnd(60, 'a')}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(28)}.example`,
     );
-    // 100 extra-host rules of about 250 characters, and MCP declarations
-    // near their 32 KiB of JSON in three-byte characters.
-    const hosts = Array.from(
-      { length: 100 },
-      (_, index) =>
-        `${`p${String(index)}-`.padEnd(60, 'a')}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(50)}.example`,
-    );
+    // MCP declarations near their 32 KiB of JSON, in three-byte characters.
     const mcp = [
       {
         name: 'tools',
@@ -537,18 +531,24 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
     ];
     const policy = {
       requireRestrictedEgress: true,
-      allowedExtraHosts: hosts,
+      allowProjectHosts: false,
       allowedMcpServers: mcp,
     };
     try {
       const installation = escapedJson({ allowedHosts: { builtIn: true, rules } });
       expect(installation.length).toBeGreaterThan(1024 * 1024);
       expect((await sendJson('PUT', NETWORK_SETTINGS_PATH, installation)).status).toBe(200);
-      const literal = JSON.stringify(policy);
-      expect(Buffer.byteLength(literal)).toBeGreaterThan(100 * 1024);
       expect(
-        (await sendJson('PUT', organizationNetworkPolicyPath(organizationId), literal)).status,
+        (
+          await sendJson(
+            'PUT',
+            organizationNetworkPolicyPath(organizationId),
+            JSON.stringify(policy),
+          )
+        ).status,
       ).toBe(200);
+      // Escaped, the same declarations exceed the default 100 KiB.
+      expect(escapedJson(policy).length).toBeGreaterThan(100 * 1024);
       expect(
         (await sendJson('PUT', organizationNetworkPolicyPath(organizationId), escapedJson(policy)))
           .status,
@@ -578,7 +578,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       const saved = PolicySettingsSchema.parse(
         await test.api.json('PUT', organizationNetworkPolicyPath(organizationId), {
           requireRestrictedEgress: true,
-          allowedExtraHosts: null,
+          allowProjectHosts: true,
           allowedMcpServers: null,
         }),
       );
@@ -601,22 +601,23 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       const first = PolicySettingsSchema.parse(
         await test.api.json('PUT', networkPath, {
           requireRestrictedEgress: true,
-          allowedExtraHosts: ['*.example.com'],
+          allowProjectHosts: false,
           allowedMcpServers: null,
         }),
       );
+      // "Projects cannot add their own hosts" is stored as the empty list.
       expect(first.policy).toEqual({
         approvalsToMerge: 1,
         allowDockerfileBuilds: false,
         requireRestrictedEgress: true,
-        allowedExtraHosts: ['*.example.com'],
+        allowedExtraHosts: [],
       });
       // Another administrator changes a field the network page does not show.
       await test.api.json('PUT', policyPath, { ...first.policy, approvalsToMerge: 2 });
       const second = PolicySettingsSchema.parse(
         await test.api.json('PUT', networkPath, {
           requireRestrictedEgress: false,
-          allowedExtraHosts: null,
+          allowProjectHosts: true,
           allowedMcpServers: [],
         }),
       );
@@ -630,7 +631,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
         (
           await test.api.request('PUT', networkPath, {
             requireRestrictedEgress: false,
-            allowedExtraHosts: null,
+            allowProjectHosts: true,
             allowedMcpServers: null,
             approvalsToMerge: 0,
           })
@@ -643,7 +644,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
         (
           await test.other.request('PUT', networkPath, {
             requireRestrictedEgress: false,
-            allowedExtraHosts: null,
+            allowProjectHosts: true,
             allowedMcpServers: null,
           })
         ).status,

@@ -1,4 +1,9 @@
-import { NETWORK_SETTINGS_PATH, NetworkSettingsSchema, PolicySettingsSchema } from '@app/protocol';
+import {
+  NETWORK_SETTINGS_PATH,
+  NetworkSettingsSchema,
+  PolicySettingsSchema,
+  projectsCanAddHosts,
+} from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { apiJson, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
@@ -106,7 +111,7 @@ function OrganizationNetwork({ organizationId }: { organizationId: string }) {
       key={JSON.stringify([
         organizationId,
         policies.data.policy.requireRestrictedEgress,
-        policies.data.policy.allowedExtraHosts,
+        projectsCanAddHosts(policies.data.policy),
         policies.data.policy.allowedMcpServers,
       ])}
       organizationId={organizationId}

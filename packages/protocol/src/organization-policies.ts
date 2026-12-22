@@ -172,6 +172,14 @@ export const ApprovalsToMergeSchema = z.int().min(0).max(MAX_APPROVALS_TO_MERGE)
  * holds the team layer: a team's number applies to the projects the team is
  * granted on. A team and a project tighten, never loosen: see
  * {@link effectiveApprovalsToMerge}.
+ *
+ * `allowedExtraHosts` says whether projects can add their own hosts to what
+ * their restricted sandboxes reach: left out, they can; `[]`, they cannot.
+ * It used to be a list of patterns the added hosts had to match; a request
+ * may only send `[]` now, and a stored list is read as left out (see
+ * {@link StoredOrganizationPolicySchema} and {@link projectsCanAddHosts}).
+ * The field keeps its name and type so that a server of the previous
+ * version reads and writes the stored value during a rolling upgrade.
  */
 export const OrganizationPolicySchema = z.strictObject({
   allowedAgents: z.array(AgentDriverIdSchema).max(20).optional(),
@@ -179,7 +187,14 @@ export const OrganizationPolicySchema = z.strictObject({
   maxApprovalMode: ApprovalModeSchema.optional(),
   requireRestrictedEgress: z.boolean().optional(),
   requireHardenedSandbox: z.boolean().optional(),
-  allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
+  allowedExtraHosts: z
+    .array(EgressRuleTextSchema)
+    .max(100)
+    .refine(
+      (hosts) => hosts.length === 0,
+      'Leave out allowedExtraHosts to let projects add their own hosts, or send [] to forbid it',
+    )
+    .optional(),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
   sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
@@ -210,15 +225,37 @@ export const RETIRED_POLICY_FIELDS = ['allowedAgentExecutionModes'] as const;
 /**
  * Reads a policy as stored, by this version or an earlier one: like
  * {@link OrganizationPolicySchema}, after dropping the
- * {@link RETIRED_POLICY_FIELDS}. Requests still use the strict schema.
+ * {@link RETIRED_POLICY_FIELDS} and a non-empty `allowedExtraHosts` list (the
+ * former pattern list, which a server of the previous version can still
+ * write: read as "projects can add their own hosts", as the migration
+ * `project-hosts-checkbox` turned stored lists). Requests still use the
+ * strict schema.
  */
 export const StoredOrganizationPolicySchema = z.preprocess((value) => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
   const retired = new Set<string>(RETIRED_POLICY_FIELDS);
   return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).filter(([field]) => !retired.has(field)),
+    Object.entries(value as Record<string, unknown>).filter(
+      ([field, entry]) =>
+        !retired.has(field) &&
+        !(field === 'allowedExtraHosts' && Array.isArray(entry) && entry.length > 0),
+    ),
   );
 }, OrganizationPolicySchema);
+
+/**
+ * Tells whether a policy lets projects add their own hosts to what their
+ * restricted sandboxes reach (Settings › Network, "Projects can add their
+ * own hosts").
+ *
+ * @param policy - A policy, as {@link StoredOrganizationPolicySchema} reads it.
+ * @returns False only when `allowedExtraHosts` is `[]`.
+ */
+export function projectsCanAddHosts(
+  policy: Pick<OrganizationPolicy, 'allowedExtraHosts'>,
+): boolean {
+  return policy.allowedExtraHosts === undefined || policy.allowedExtraHosts.length > 0;
+}
 
 /**
  * A project setting that prevents new sessions under the current policy.

@@ -172,10 +172,12 @@ export function organizationNetworkPolicyPath(organizationId: string): string {
  * @remarks
  * `requireRestrictedEgress: false` and a `null` list remove the field from
  * the policy: no requirement, no limit. An empty list allows nothing.
+ * `allowProjectHosts: false` stores `allowedExtraHosts: []` (projects cannot
+ * add their own hosts); `true` leaves it out.
  */
 export const UpdateNetworkPolicySchema = z.strictObject({
   requireRestrictedEgress: z.boolean(),
-  allowedExtraHosts: OrganizationPolicySchema.shape.allowedExtraHosts.unwrap().nullable(),
+  allowProjectHosts: z.boolean(),
   allowedMcpServers: OrganizationPolicySchema.shape.allowedMcpServers.unwrap().nullable(),
 });
 

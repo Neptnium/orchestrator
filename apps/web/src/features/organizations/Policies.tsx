@@ -6,6 +6,7 @@ import {
   MAX_APPROVALS_TO_MERGE,
   OrganizationPolicySchema,
   PolicySettingsSchema,
+  projectsCanAddHosts,
   type OrganizationPolicy,
   type PolicySettings,
   type SandboxResourceBounds,
@@ -196,7 +197,7 @@ function PolicyForm({
           maxApprovalMode: data.get('maxApprovalMode') || undefined,
           requireRestrictedEgress: data.has('restrictEgress') || undefined,
           requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
-          allowedExtraHosts: data.has('restrictHosts') ? readList(data, 'hosts') : undefined,
+          allowedExtraHosts: data.has('projectHosts') ? undefined : [],
           sandboxResources: Object.keys(resources).length === 0 ? undefined : resources,
           sandboxConcurrency:
             Object.keys(sandboxConcurrency).length === 0 ? undefined : sandboxConcurrency,
@@ -294,18 +295,14 @@ function PolicyForm({
           />
           Require hardened sandboxes
         </label>
-        <RestrictList
-          name="restrictHosts"
-          label="Limit extra egress hosts"
-          enabled={settings.allowedExtraHosts !== undefined}
-        >
-          <TextField
-            name="hosts"
-            label="Allowed host rules"
-            defaultValue={settings.allowedExtraHosts?.join(', ')}
-            placeholder="Separate host rules with commas"
+        <label className="flex items-center gap-2 text-ui">
+          <input
+            type="checkbox"
+            name="projectHosts"
+            defaultChecked={projectsCanAddHosts(settings)}
           />
-        </RestrictList>
+          Projects can add their own hosts
+        </label>
         <div className="grid gap-3 sm:grid-cols-2">
           {sandboxQuotaFields.map(({ name, label }) => (
             <TextField

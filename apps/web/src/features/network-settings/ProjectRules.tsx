@@ -1,11 +1,10 @@
 import {
-  EgressRuleTextSchema,
-  MAX_PROJECT_EGRESS_HOSTS,
   organizationNetworkPolicyPath,
   type UpdateNetworkPolicy,
   type PolicySettings,
   PolicySettingsSchema,
   ProjectMcpServersSchema,
+  projectsCanAddHosts,
 } from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type SubmitEvent } from 'react';
@@ -17,7 +16,6 @@ import { Toggle } from '../../ui/Toggle';
 import { SettingsGroup } from '../instance-settings/SettingsGroup';
 import type { SaveFeedback } from './AllowedHosts';
 import { sessionKeys } from '../session/queries';
-import { invalidRulesMessage, parseRulesText } from './rules-text';
 
 /**
  * Path of an organization's policy (`GET` and `PUT`, a full replacement).
@@ -67,8 +65,8 @@ function parseMcp(
 
 /**
  * The network rules of the organization's policy, for its projects: whether
- * they must run with restricted egress, which hosts they may add, and which
- * MCP servers they may declare.
+ * they must run with restricted egress, whether they may add their own
+ * hosts, and which MCP servers they may declare.
  *
  * @remarks
  * The form sends these three fields only: the server writes them into the
@@ -92,24 +90,15 @@ export function ProjectRulesForm({
   onFeedback: (feedback: SaveFeedback | null) => void;
 }) {
   const queryClient = useQueryClient();
-  const hostsId = useId();
   const mcpId = useId();
   const policy = settings.policy;
   const [requireRestricted, setRequireRestricted] = useState(
     policy.requireRestrictedEgress === true,
   );
-  const [limitHosts, setLimitHosts] = useState(policy.allowedExtraHosts !== undefined);
-  const [hosts, setHosts] = useState((policy.allowedExtraHosts ?? []).join('\n'));
+  const [projectHosts, setProjectHosts] = useState(projectsCanAddHosts(policy));
   const [limitMcp, setLimitMcp] = useState(policy.allowedMcpServers !== undefined);
   const [mcp, setMcp] = useState(JSON.stringify(policy.allowedMcpServers ?? [], null, 2));
 
-  const parsedHosts = parseRulesText(hosts, EgressRuleTextSchema);
-  const hostsProblem = !limitHosts
-    ? null
-    : (invalidRulesMessage(parsedHosts.invalid) ??
-      (parsedHosts.rules.length > MAX_PROJECT_EGRESS_HOSTS
-        ? `At most ${String(MAX_PROJECT_EGRESS_HOSTS)} rules.`
-        : null));
   const parsedMcp = limitMcp ? parseMcp(mcp) : null;
   const mcpProblem = parsedMcp !== null && 'error' in parsedMcp ? parsedMcp.error : null;
 
@@ -129,11 +118,11 @@ export function ProjectRulesForm({
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (hostsProblem !== null || mcpProblem !== null) return;
+    if (mcpProblem !== null) return;
     onFeedback(null);
     save.mutate({
       requireRestrictedEgress: requireRestricted,
-      allowedExtraHosts: limitHosts ? parsedHosts.rules : null,
+      allowProjectHosts: projectHosts,
       allowedMcpServers: parsedMcp !== null && 'value' in parsedMcp ? parsedMcp.value : null,
     });
   };
@@ -157,12 +146,12 @@ export function ProjectRulesForm({
           )}
         />
         <SettingsRow
-          label="Limit the hosts projects add"
-          description="Off: a project may add any host to what its sandboxes reach."
+          label="Projects can add their own hosts"
+          description="On: a project adds hosts its restricted sandboxes may reach, in its settings. Off: projects reach the allowed hosts above, the git hosts and their repository only."
           control={({ labelId, descriptionId }) => (
             <Toggle
-              checked={limitHosts}
-              onCheckedChange={setLimitHosts}
+              checked={projectHosts}
+              onCheckedChange={setProjectHosts}
               aria-labelledby={labelId}
               aria-describedby={descriptionId}
               disabled={save.isPending}
@@ -170,33 +159,6 @@ export function ProjectRulesForm({
             />
           )}
         />
-        {limitHosts && (
-          <div className="flex flex-col gap-2 border-b border-line py-3">
-            <Textarea
-              id={hostsId}
-              label="Hosts projects may add"
-              value={hosts}
-              onChange={(event) => {
-                setHosts(event.target.value);
-              }}
-              rows={Math.min(10, Math.max(3, parsedHosts.rules.length + 1))}
-              spellCheck={false}
-              aria-invalid={hostsProblem !== null}
-              aria-describedby={`${hostsId}-hint`}
-              placeholder={'*.example.com\npkgs.example.com'}
-              className="[&_textarea]:font-mono"
-            />
-            <p id={`${hostsId}-hint`} className="m-0 text-secondary text-ink-3">
-              One rule per line. A project&rsquo;s host must match one of them; none allows no
-              additions.
-            </p>
-            {hostsProblem !== null && (
-              <p role="alert" className="m-0 text-secondary text-red">
-                {hostsProblem}
-              </p>
-            )}
-          </div>
-        )}
         <SettingsRow
           label="Limit the MCP servers"
           description="Off: a project may declare any MCP server."
@@ -245,11 +207,7 @@ export function ProjectRulesForm({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={save.isPending || hostsProblem !== null || mcpProblem !== null}
-        >
+        <Button type="submit" variant="primary" disabled={save.isPending || mcpProblem !== null}>
           {save.isPending ? 'Saving…' : 'Save project rules'}
         </Button>
         {feedback !== null && (

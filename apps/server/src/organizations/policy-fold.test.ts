@@ -1,5 +1,6 @@
 import {
   type AgentDriverId,
+  type EgressRule,
   type OrganizationPolicy,
   type PolicyLayers,
   type PolicyViolation,
@@ -7,20 +8,22 @@ import {
   type SandboxComputeLimits,
   type SandboxResourceLimits,
   type SandboxResourceTier,
+  EgressRuleTextSchema,
   OrganizationPolicySchema,
   ProjectSettingsSchema,
   SANDBOX_TIER_RESOURCES,
   agentAllowlistViolation,
   effectiveApprovalsToMerge,
+  parseEgressRule,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { type AppConfig, loadConfig } from '../config/config.js';
 import { foldInstancePolicy } from '../db/migrations/0938-merge-instance-policy.js';
 import {
   type SandboxTierResolution,
   type SandboxTierSource,
   agentPolicyViolations,
-  allowedProjectHosts,
   allowsAnonymousArtifactLinks,
   imagePolicyViolations,
   mcpPolicyViolations,
@@ -41,12 +44,51 @@ const before = (instance: OrganizationPolicy, organization: OrganizationPolicy):
   { scope: 'organization', policy: organization },
 ];
 
-/** The folded policy as the server reads it back: it must satisfy the policy schema. */
+/**
+ * The policy schema of the release that ran the fold, when
+ * `allowedExtraHosts` was a list of patterns (removed since: see the
+ * migration `project-hosts-checkbox`).
+ */
+const FoldTimePolicySchema = OrganizationPolicySchema.extend({
+  allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
+});
+
+/** The folded policy as the server of that release read it back: it must satisfy its schema. */
 function fold(instance: OrganizationPolicy, organization: OrganizationPolicy): OrganizationPolicy {
-  return OrganizationPolicySchema.parse(
+  return FoldTimePolicySchema.parse(
     JSON.parse(JSON.stringify(foldInstancePolicy(instance, organization))),
   );
 }
+
+function coversHost(upper: EgressRule, lower: EgressRule): boolean {
+  if (!upper.wildcard) return !lower.wildcard && upper.host === lower.host;
+  return lower.host.endsWith(`.${upper.host}`) || (lower.wildcard && upper.host === lower.host);
+}
+
+/** Whether a pattern list let a project add a host, as the checks of that release decided. */
+function allowedHost(upper: string[], text: string): boolean {
+  const lower = parseEgressRule(text);
+  if (lower === null) return false;
+  const rules = upper.map(parseEgressRule);
+  const ports = lower.port === null ? [80, 443] : [lower.port];
+  return ports.every((port) =>
+    rules.some(
+      (rule) =>
+        rule !== null &&
+        coversHost(rule, lower) &&
+        (rule.port === port || (rule.port === null && (port === 80 || port === 443))),
+    ),
+  );
+}
+
+/** The project hosts every layer's pattern list let through, at the time of the fold. */
+const foldTimeProjectHosts = (layers: PolicyLayers, hosts: string[]): string[] =>
+  hosts.filter((host) =>
+    layers.every(
+      ({ policy }) =>
+        policy.allowedExtraHosts === undefined || allowedHost(policy.allowedExtraHosts, host),
+    ),
+  );
 
 const after = (instance: OrganizationPolicy, organization: OrganizationPolicy): PolicyLayers => [
   { scope: 'organization', policy: fold(instance, organization) },
@@ -188,13 +230,11 @@ describe('allowedExtraHosts', () => {
       withField('allowedExtraHosts', instance),
       withField('allowedExtraHosts', organization),
     ];
-    expect(allowedProjectHosts(after(layers[0]!, layers[1]!), probes)).toEqual(
-      allowedProjectHosts(before(layers[0]!, layers[1]!), probes),
+    // The matching of that release: today's checks only ask whether projects
+    // can add hosts at all (`projectsCanAddHosts`).
+    expect(foldTimeProjectHosts(after(layers[0]!, layers[1]!), probes)).toEqual(
+      foldTimeProjectHosts(before(layers[0]!, layers[1]!), probes),
     );
-    const project = settings({ egress: { allowedHosts: probes } });
-    expect(
-      refused(projectPolicyViolations(after(layers[0]!, layers[1]!), project, config())),
-    ).toEqual(refused(projectPolicyViolations(before(layers[0]!, layers[1]!), project, config())));
   });
 
   it('keeps the text the administrator wrote, once, without a rule another one covers', () => {
@@ -581,12 +621,8 @@ describe('the fold', () => {
 
   it('is read with the limit of the previous version, whose servers still run during an upgrade', () => {
     const rules = (count: number) => Array.from({ length: count }, (_, i) => `h${String(i)}.test`);
-    expect(OrganizationPolicySchema.safeParse({ allowedExtraHosts: rules(100) }).success).toBe(
-      true,
-    );
-    expect(OrganizationPolicySchema.safeParse({ allowedExtraHosts: rules(101) }).success).toBe(
-      false,
-    );
+    expect(FoldTimePolicySchema.safeParse({ allowedExtraHosts: rules(100) }).success).toBe(true);
+    expect(FoldTimePolicySchema.safeParse({ allowedExtraHosts: rules(101) }).success).toBe(false);
   });
 
   it('keeps fields a later version added to the organization policy', () => {
