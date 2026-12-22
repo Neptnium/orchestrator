@@ -41,7 +41,7 @@ export function imageResolver(rendered: RenderedMarkdown | undefined): ImageReso
   };
 }
 
-/** A length attribute as written: pixels, or a percentage. */
+// A length attribute as written: pixels, or a percentage.
 function lengthOf(value: string | null): number | string | undefined {
   if (value === null) return undefined;
   const match = /^\s*(\d{1,5})(%|px)?\s*$/.exec(value);

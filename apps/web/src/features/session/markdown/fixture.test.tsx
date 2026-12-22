@@ -10,7 +10,7 @@ import { loadMarkdownEmoji } from './parser';
 
 /*
  * The acceptance fixture: the body of the owner's test issue
- * (`github-flavoured.md`), with what GitHub's rendering resolves in it,
+ * (`github-flavoured-markdown.txt`), with what GitHub's rendering resolves in it,
  * drawn as a provider document. One test per section of the body.
  */
 const rendered = markdownIssue.rendered;
@@ -55,8 +55,12 @@ beforeAll(async () => {
   await loadMarkdownEmoji();
 });
 
+const scrollIntoView = vi.fn();
+
 beforeEach(() => {
-  Element.prototype.scrollIntoView = vi.fn();
+  scrollIntoView.mockClear();
+  // The test DOM has no layout: jumping to an anchor is observed here.
+  Element.prototype.scrollIntoView = scrollIntoView;
 });
 
 afterEach(() => {
@@ -155,7 +159,7 @@ describe('GitHub-flavoured Markdown: the acceptance fixture', () => {
     expect(anchor?.target).toBe('');
     if (anchor !== undefined) click(anchor);
     // Jumps inside the document, without touching the page's address.
-    expect(target?.scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.contexts).toEqual([target]);
     expect(document.activeElement).toBe(target);
     expect(window.location.hash).toBe('');
   });
@@ -334,9 +338,7 @@ describe('GitHub-flavoured Markdown: the acceptance fixture', () => {
     act(() => {
       document.documentElement.setAttribute('data-theme', 'light');
     });
-    await waitFor(
-      () => themed() === served('https://placehold.co/400x100/eee/000/png?text=Light'),
-    );
+    await waitFor(() => themed() === served('https://placehold.co/400x100/eee/000/png?text=Light'));
   });
 
   it('images: a broken one falls back to its alternative text, as a link to what was written', () => {
@@ -381,7 +383,9 @@ describe('GitHub-flavoured Markdown: the acceptance fixture', () => {
     const [inline, integral, matrix] = all<HTMLElement>(blocks, '.katex');
     expect(inline?.closest('p')?.textContent).toContain('Inline : ');
     expect(inline?.querySelector('annotation')?.textContent).toBe('E = mc^2');
-    expect(integral?.querySelector('annotation')?.textContent).toContain('\\int_{-\\infty}^{\\infty}');
+    expect(integral?.querySelector('annotation')?.textContent).toContain(
+      '\\int_{-\\infty}^{\\infty}',
+    );
     expect(matrix?.querySelector('annotation')?.textContent).toContain('\\begin{pmatrix}');
     expect(all(blocks, '.katex-display')).toHaveLength(2);
     expect(all(blocks, 'pre')).toHaveLength(0);
@@ -417,7 +421,9 @@ describe('GitHub-flavoured Markdown: the acceptance fixture', () => {
       (button) => button.textContent === 'Show source',
     );
     if (toggle !== undefined) click(toggle);
-    expect(all<HTMLElement>(blocks, 'pre')[0]?.textContent).toContain('"type": "FeatureCollection"');
+    expect(all<HTMLElement>(blocks, 'pre')[0]?.textContent).toContain(
+      '"type": "FeatureCollection"',
+    );
   });
 
   it('3D model: without WebGL the source stays, with a word on why', async () => {
@@ -443,7 +449,9 @@ describe('GitHub-flavoured Markdown: the acceptance fixture', () => {
     ]);
     expect(items[1]?.querySelector('strong')?.textContent).toBe('gras');
     expect(references[0]?.getAttribute('href')).toBe(`#${items[0]?.id ?? ''}`);
-    const back = items[0]?.querySelector<HTMLAnchorElement>('a[aria-label="Back to the reference"]');
+    const back = items[0]?.querySelector<HTMLAnchorElement>(
+      'a[aria-label="Back to the reference"]',
+    );
     expect(back?.getAttribute('href')).toBe(`#${references[0]?.parentElement?.id ?? 'none'}`);
     expect(container.textContent).not.toContain('[^1]');
     expect(container.textContent).not.toContain('[^note]');

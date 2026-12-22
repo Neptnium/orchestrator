@@ -18,7 +18,8 @@ const LIGHT =
   'https://camo.githubusercontent.com/2e7d9c76552a40eed0a353e8c490a009d93f6b33afa1b15f80330bfd56f8ca6a/68747470733a2f2f706c616365686f6c642e636f2f343030783130302f6565652f3030302f706e673f746578743d4c69676874';
 const QUERY =
   'https://camo.githubusercontent.com/0bf2d35bd4af50cd4ebd817dfe35b9cac770f71a25f84e16f82cf406d27237c8/68747470733a2f2f6578616d706c652e636f6d2f612e706e673f783d3126793d32';
-const COMMIT = 'https://github.com/octocat/Hello-World/commit/7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
+const COMMIT =
+  'https://github.com/octocat/Hello-World/commit/7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
 
 const RENDERED = [
   `<p dir="auto"><a target="_blank" rel="noopener noreferrer nofollow" href="${PROXIED}"><img src="${PROXIED}" alt="Simple" data-canonical-src="https://placehold.co/600x200/png" style="max-width: 100%;"></a></p>`,
@@ -60,10 +61,12 @@ describe('renderedMarkdownOf', () => {
   it('matches the signed address of a private upload to the address written, by its identifier', () => {
     // The shape GitHub documents for a private repository; no real answer of
     // one is recorded here.
-    const written = 'https://github.com/user-attachments/assets/0f8c2f1e-0d6c-4f0c-9d5a-1b2c3d4e5f60';
+    const written =
+      'https://github.com/user-attachments/assets/0f8c2f1e-0d6c-4f0c-9d5a-1b2c3d4e5f60';
     const signed =
       'https://private-user-images.githubusercontent.com/583231/412345678-0f8c2f1e-0d6c-4f0c-9d5a-1b2c3d4e5f60.png?jwt=header.payload.signature';
-    const legacy = 'https://github.com/octocat/private/assets/583231/9a8b7c6d-1111-2222-3333-444455556666';
+    const legacy =
+      'https://github.com/octocat/private/assets/583231/9a8b7c6d-1111-2222-3333-444455556666';
     const legacySigned =
       'https://private-user-images.githubusercontent.com/583231/300000000-9a8b7c6d-1111-2222-3333-444455556666.png?jwt=a.b.c';
     const rendered = renderedMarkdownOf(

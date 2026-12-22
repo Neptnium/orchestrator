@@ -149,8 +149,8 @@ export function parseGeoJson(source: string): GeoFeatureCollection | null {
     }
     const drawn = features.filter((entry) => entry !== null);
     return budget.positions === 0 ? null : { type: 'FeatureCollection', features: drawn };
-  } catch (error) {
-    if (error instanceof Refused) return null;
-    throw error;
+  } catch {
+    // Refused, or anything else unexpected in a hostile text: nothing is drawn.
+    return null;
   }
 }

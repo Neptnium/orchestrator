@@ -205,9 +205,12 @@ describe('GitHubHttp: conditional requests (ETag)', () => {
       'application/vnd.github+json',
     ]);
     // The first answer of each representation is not validated against the other's.
-    expect(fake.requests.map((request) => request.headers['if-none-match'] !== undefined)).toEqual(
-      [false, false, true, true],
-    );
+    expect(fake.requests.map((request) => request.headers['if-none-match'] !== undefined)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
   });
 
   it('keeps cached answers apart per credential scope and per query', async () => {

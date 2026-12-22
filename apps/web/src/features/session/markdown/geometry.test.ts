@@ -28,13 +28,25 @@ describe('GeoJSON reader', () => {
   });
 
   it('reads a bare feature, a bare geometry and a collection of geometries', () => {
-    const line = { type: 'LineString', coordinates: [[0, 0], [1, 1, 250]] };
+    const line = {
+      type: 'LineString',
+      coordinates: [
+        [0, 0],
+        [1, 1, 250],
+      ],
+    };
     expect(parseGeoJson(JSON.stringify(line))?.features[0]?.geometry).toEqual({
       type: 'LineString',
       // Altitude is dropped: a map draws two dimensions.
-      coordinates: [[0, 0], [1, 1]],
+      coordinates: [
+        [0, 0],
+        [1, 1],
+      ],
     });
-    const collection = { type: 'GeometryCollection', geometries: [line, PARIS.features[0]?.geometry] };
+    const collection = {
+      type: 'GeometryCollection',
+      geometries: [line, PARIS.features[0]?.geometry],
+    };
     expect(
       parseGeoJson(JSON.stringify({ type: 'Feature', geometry: collection }))?.features,
     ).toHaveLength(1);
@@ -165,7 +177,9 @@ describe('ASCII STL reader', () => {
   it('bounds the number of triangles', () => {
     const triangle = 'vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n';
     expect(parseAsciiStl(`solid x\n${triangle.repeat(1000)}endsolid x`)?.triangles).toBe(1000);
-    expect(parseAsciiStl(`solid x\n${triangle.repeat(MAX_STL_TRIANGLES + 1)}endsolid x`)).toBeNull();
+    expect(
+      parseAsciiStl(`solid x\n${triangle.repeat(MAX_STL_TRIANGLES + 1)}endsolid x`),
+    ).toBeNull();
   });
 
   it('reads in time that grows with the length only', () => {

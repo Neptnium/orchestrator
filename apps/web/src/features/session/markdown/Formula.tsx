@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { cx } from '../../../ui/cx';
 
 /** Longest formula drawn; a longer one stays its TeX source. */
@@ -62,30 +62,37 @@ export interface FormulaProps {
 export function Formula({ tex, display }: FormulaProps) {
   const render = useFormulaRenderer();
   const target = useRef<HTMLSpanElement>(null);
-  const [drawn, setDrawn] = useState(false);
+  const source = useRef<HTMLSpanElement>(null);
+  // The library writes into `target`; which of the two spans shows is set
+  // on the elements themselves, in the same pass, before the browser paints.
   useLayoutEffect(() => {
-    const element = target.current;
-    if (element === null || typeof render !== 'function' || tex.length > MAX_FORMULA_LENGTH) {
-      setDrawn(false);
-      return;
+    const drawing = target.current;
+    const written = source.current;
+    if (drawing === null || written === null) return;
+    let drawn = false;
+    if (typeof render === 'function' && tex.length <= MAX_FORMULA_LENGTH) {
+      try {
+        render(tex, drawing, display);
+        drawn = true;
+      } catch {
+        // Not valid TeX, or over a bound: the source stays.
+      }
     }
-    try {
-      render(tex, element, display);
-      setDrawn(true);
-    } catch {
-      element.textContent = '';
-      setDrawn(false);
-    }
+    if (!drawn) drawing.textContent = '';
+    drawing.hidden = !drawn;
+    written.hidden = drawn;
+    drawing.title = drawn ? tex : '';
   }, [render, tex, display]);
   const fence = display ? '$$' : '$';
   return (
     <>
       <span
         ref={target}
-        title={drawn ? tex : undefined}
-        className={cx(!drawn && 'hidden', display && 'block overflow-x-auto py-1 text-center')}
+        hidden
+        // `hidden` wins over `block` (the base styles make it so).
+        className={cx(display && 'block overflow-x-auto py-1 text-center')}
       />
-      {!drawn && <span data-formula-source="">{`${fence}${tex}${fence}`}</span>}
+      <span ref={source} data-formula-source="">{`${fence}${tex}${fence}`}</span>
     </>
   );
 }

@@ -7,7 +7,7 @@ import {
 } from '@app/protocol';
 import { FIXTURE_NOW, fixtureTime } from '../../shared/ids.ts';
 import { sessionDetail, workerBySlug } from '../../shared/sessions.ts';
-import githubFlavoured from './github-flavoured.md?raw';
+import githubFlavoured from './github-flavoured-markdown.txt?raw';
 
 /** The session started from an issue: the christmas-bauble worker. */
 export const ISSUE_SESSION_SLUG = 'christmas-bauble';
@@ -90,7 +90,8 @@ const MARKDOWN_IMAGES = [
 
 /**
  * The same issue with a body that uses every element of GitHub-flavoured
- * Markdown (`github-flavoured.md`: the body of a real test issue, the
+ * Markdown (`github-flavoured-markdown.txt`: the body of a real test issue,
+ * kept as text so that no formatter rewrites it; the
  * acceptance fixture of the renderer), and what GitHub's own rendering
  * resolves in it: each image behind its image proxy, `#1` as an issue of the
  * repository and `octocat/Hello-World#1` as a pull request.

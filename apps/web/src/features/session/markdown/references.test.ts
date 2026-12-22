@@ -11,7 +11,8 @@ const GITLAB: DocumentRepository = {
   origin: 'https://gitlab.com',
   path: 'group/sub/project',
 };
-const COMMIT = 'https://github.com/octocat/Hello-World/commit/7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
+const COMMIT =
+  'https://github.com/octocat/Hello-World/commit/7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
 
 const resolved = documentReferences(GITHUB, {
   images: [],
@@ -106,19 +107,19 @@ describe('references of a provider document', () => {
 
   it('links by rule when the provider said nothing: issues on GitHub, issues and merge requests on GitLab', () => {
     const github = documentReferences(GITHUB, undefined);
-    expect(github?.find('See #12 and octocat/Spoon-Knife#3, by @octocat in 7fd1a60, not !4')).toEqual(
-      [
-        'See ',
-        { text: '#12', url: 'https://github.com/octocat/Hello-World/issues/12', kind: 'document' },
-        ' and ',
-        {
-          text: 'octocat/Spoon-Knife#3',
-          url: 'https://github.com/octocat/Spoon-Knife/issues/3',
-          kind: 'document',
-        },
-        ', by @octocat in 7fd1a60, not !4',
-      ],
-    );
+    expect(
+      github?.find('See #12 and octocat/Spoon-Knife#3, by @octocat in 7fd1a60, not !4'),
+    ).toEqual([
+      'See ',
+      { text: '#12', url: 'https://github.com/octocat/Hello-World/issues/12', kind: 'document' },
+      ' and ',
+      {
+        text: 'octocat/Spoon-Knife#3',
+        url: 'https://github.com/octocat/Spoon-Knife/issues/3',
+        kind: 'document',
+      },
+      ', by @octocat in 7fd1a60, not !4',
+    ]);
     const gitlab = documentReferences(GITLAB, undefined);
     expect(gitlab?.find('Closes #12 with !34 and other/project!5')).toEqual([
       'Closes ',

@@ -1,11 +1,5 @@
 import { parsePullRequestLink } from '@app/protocol';
-import {
-  Fragment,
-  lazy,
-  type CSSProperties,
-  type MouseEvent,
-  type ReactNode,
-} from 'react';
+import { Fragment, lazy, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { cx } from '../../../ui/cx';
 import { Icon, type IconName } from '../../../ui/Icon';
 import type { AppTheme } from '../../../ui/use-app-theme';
@@ -158,7 +152,7 @@ function hasClass(element: Element, name: string): boolean {
   return (element.getAttribute('class') ?? '').split(/\s+/).includes(name);
 }
 
-/** Language a `<code>` or `<pre>` names: `class="language-x"` or `lang="x"`. */
+// Language a `<code>` or `<pre>` names: `class="language-x"` or `lang="x"`.
 function languageOf(element: Element | null): string | null {
   if (element === null) return null;
   for (const name of (element.getAttribute('class') ?? '').split(/\s+/)) {
@@ -174,21 +168,18 @@ function spanOf(value: string | null): number | undefined {
     : undefined;
 }
 
-/**
- * The id an element gets on the page: the one its text wrote, behind the
- * sanitiser's `user-content-` prefix and this rendering's own.
- */
+// The id an element gets on the page: the one its text wrote, behind the
+// sanitiser's `user-content-` prefix and this rendering's own.
 function contentId(element: Element, context: RenderContext): string | undefined {
   const written =
-    element.getAttribute('id') ??
-    (element.localName === 'a' ? element.getAttribute('name') : null);
+    element.getAttribute('id') ?? (element.localName === 'a' ? element.getAttribute('name') : null);
   if (written === null || written === '') return undefined;
   return (
     context.uid + (written.startsWith(CONTENT_ID_PREFIX) ? written : CONTENT_ID_PREFIX + written)
   );
 }
 
-/** Attributes any element may carry over: its id, tooltip, direction and language. */
+// Attributes any element may carry over: its id, tooltip, direction and language.
 function common(element: Element, context: RenderContext) {
   const id = contentId(element, context);
   const dir = element.getAttribute('dir')?.toLowerCase();
@@ -202,13 +193,14 @@ function common(element: Element, context: RenderContext) {
   } as const;
 }
 
-/** Jumps to an anchor of the same rendering, without touching the page's address. */
+// Jumps to an anchor of the same rendering, without touching the page's address.
 function jumpTo(event: MouseEvent<HTMLAnchorElement>, id: string): void {
   event.preventDefault();
   const root = event.currentTarget.closest('[data-markdown]');
   for (const candidate of root?.querySelectorAll<HTMLElement>('[id]') ?? []) {
     if (candidate.id !== id) continue;
-    if (typeof candidate.scrollIntoView === 'function') candidate.scrollIntoView({ block: 'start' });
+    if (typeof candidate.scrollIntoView === 'function')
+      candidate.scrollIntoView({ block: 'start' });
     candidate.focus({ preventScroll: true });
     return;
   }
@@ -309,7 +301,7 @@ function renderNode(node: Node, context: RenderContext): ReactNode {
   return node.nodeType === 1 ? renderElement(node as Element, context) : null;
 }
 
-/** Children in an inline context: every node, in order. */
+// Children in an inline context: every node, in order.
 function renderChildren(parent: Node, context: RenderContext): ReactNode[] {
   const structural = parent.nodeType === 1 && STRUCTURAL.has((parent as Element).localName);
   const children: ReactNode[] = [];
@@ -367,7 +359,9 @@ export function renderBlocks(
       const element = node as Element;
       const first = pending !== undefined && element.localName === 'p';
       blocks.push(
-        <Fragment key={key}>{renderElement(element, context, first ? pending : undefined)}</Fragment>,
+        <Fragment key={key}>
+          {renderElement(element, context, first ? pending : undefined)}
+        </Fragment>,
       );
       if (first) pending = undefined;
     } else {
@@ -471,11 +465,9 @@ function renderDetails(element: Element, context: RenderContext): ReactNode {
   );
 }
 
-/**
- * Turns one sanitised element into a React element, from this table only:
- * an element it does not name gives its children and nothing else, and no
- * attribute reaches the page unless a case below reads it.
- */
+// Turns one sanitised element into a React element, from this table only:
+// an element it does not name gives its children and nothing else, and no
+// attribute reaches the page unless a case below reads it.
 function renderElement(element: Element, context: RenderContext, lead?: ReactNode): ReactNode {
   if (element.namespaceURI !== HTML_NAMESPACE) return renderChildren(element, context);
   const name = element.localName;

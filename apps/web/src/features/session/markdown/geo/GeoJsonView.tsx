@@ -17,7 +17,7 @@ export const MAP_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const MAP_ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors';
 
-/** A feature's properties as a tooltip built from text nodes: no markup of the document's. */
+// A feature's properties as a tooltip built from text nodes: no markup of the document's.
 function tooltipOf(feature: GeoFeature): HTMLElement | null {
   const entries = Object.entries(feature.properties);
   if (entries.length === 0) return null;

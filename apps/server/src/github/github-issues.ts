@@ -106,7 +106,10 @@ export function githubIssues(
     if (match?.[1] === undefined) return null;
     let raw: unknown;
     try {
-      raw = await request({ issues: 'read' }, { method: 'GET', path: `/issues/${match[1]}`, ...full, signal });
+      raw = await request(
+        { issues: 'read' },
+        { method: 'GET', path: `/issues/${match[1]}`, ...full, signal },
+      );
     } catch (error) {
       if (error instanceof GitHostError && error.kind === 'not_found' && !error.notInstalled)
         return null;

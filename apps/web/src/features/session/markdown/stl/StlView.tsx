@@ -82,11 +82,7 @@ export default function StlView({ source, onState }: RichViewProps) {
 
     const camera = new PerspectiveCamera(40, 1, radius / 100, radius * 100);
     const center = sphere.center.clone().applyEuler(model.rotation);
-    camera.position.set(
-      center.x + radius * 1.7,
-      center.y + radius * 1.3,
-      center.z + radius * 2.2,
-    );
+    camera.position.set(center.x + radius * 1.7, center.y + radius * 1.3, center.z + radius * 2.2);
 
     const canvas = renderer.domElement;
     canvas.tabIndex = 0;

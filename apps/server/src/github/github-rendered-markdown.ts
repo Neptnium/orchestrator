@@ -36,11 +36,14 @@ const ENTITIES: Readonly<Record<string, string>> = {
 };
 
 function decode(text: string): string {
-  return text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]+));/gi, (entity, hex, decimal, name) => {
-    if (typeof name === 'string') return ENTITIES[name.toLowerCase()] ?? entity;
-    const code = typeof hex === 'string' ? Number.parseInt(hex, 16) : Number(decimal);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
-  });
+  return text.replace(
+    /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]+));/gi,
+    (entity, hex, decimal, name) => {
+      if (typeof name === 'string') return ENTITIES[name.toLowerCase()] ?? entity;
+      const code = typeof hex === 'string' ? Number.parseInt(hex, 16) : Number(decimal);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+    },
+  );
 }
 
 function attributesOf(text: string): Map<string, string> {
@@ -82,7 +85,8 @@ export function renderedMarkdownOf(
   body: string,
   origin: string,
 ): RenderedMarkdown | undefined {
-  if (html === null || html === undefined || html.length > MAX_RENDERED_HTML_LENGTH) return undefined;
+  if (html === null || html === undefined || html.length > MAX_RENDERED_HTML_LENGTH)
+    return undefined;
   const uploads = new Map<string, string>();
   for (const [written] of body.matchAll(UPLOAD_URL)) {
     const id = written.match(UPLOAD_ID)?.at(-1)?.toLowerCase();
@@ -108,7 +112,10 @@ export function renderedMarkdownOf(
       const served =
         tag.toLowerCase() === 'img'
           ? attributes.get('src')
-          : attributes.get('srcset')?.trim().split(/[\s,]+/)[0];
+          : attributes
+              .get('srcset')
+              ?.trim()
+              .split(/[\s,]+/)[0];
       image(served, attributes.get('data-canonical-src'));
       continue;
     }
@@ -135,7 +142,10 @@ export function renderedMarkdownOf(
       image(
         nested[1]?.toLowerCase() === 'img'
           ? nestedAttributes.get('src')
-          : nestedAttributes.get('srcset')?.trim().split(/[\s,]+/)[0],
+          : nestedAttributes
+              .get('srcset')
+              ?.trim()
+              .split(/[\s,]+/)[0],
         nestedAttributes.get('data-canonical-src'),
       );
     }

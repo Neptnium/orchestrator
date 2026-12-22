@@ -57,7 +57,9 @@ describe('Markdown parser: GitHub extensions', () => {
       `<span class="${MARKERS.math} ${MARKERS.mathDisplay}">x^2</span>`,
     );
     expect(chat('$`a_b`$')).toContain(`<span class="${MARKERS.math}">a_b</span>`);
-    expect(chat('$$\n\\int_0^1 x\n$$')).toContain(`<div class="${MARKERS.mathBlock}">\\int_0^1 x</div>`);
+    expect(chat('$$\n\\int_0^1 x\n$$')).toContain(
+      `<div class="${MARKERS.mathBlock}">\\int_0^1 x</div>`,
+    );
     for (const prose of [
       'It costs $5 and $10.',
       'Between $5-$10 a month',
