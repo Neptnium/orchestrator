@@ -1,6 +1,8 @@
 import {
   MAX_ALLOWED_HOST_RULE_LENGTH,
   MAX_ALLOWED_HOST_RULES,
+  MAX_EGRESS_RULE_LENGTH,
+  MAX_PROJECT_EGRESS_HOSTS,
   MAX_PROJECT_MCP_CONFIG_LENGTH,
   NETWORK_SETTINGS_PATH,
   SAML_PROVIDERS_PATH,
@@ -46,10 +48,14 @@ export const NETWORK_SETTINGS_JSON_LIMIT =
 /**
  * Largest body of `PUT /api/organizations/:id/policies/network`, in bytes:
  * its MCP declarations (`MAX_PROJECT_MCP_CONFIG_LENGTH` characters of JSON)
- * with every character escaped, and two booleans.
+ * and the pattern list a page of the previous version may still send
+ * (`MAX_PROJECT_EGRESS_HOSTS` rules of `MAX_EGRESS_RULE_LENGTH`), every
+ * character escaped.
  */
 export const NETWORK_POLICY_JSON_LIMIT =
-  MAX_PROJECT_MCP_CONFIG_LENGTH * ESCAPED_BYTES + ENVELOPE_BYTES;
+  MAX_PROJECT_EGRESS_HOSTS * (MAX_EGRESS_RULE_LENGTH * ESCAPED_BYTES + 3) +
+  MAX_PROJECT_MCP_CONFIG_LENGTH * ESCAPED_BYTES +
+  ENVELOPE_BYTES;
 
 /** Path of the policy's network rules (Settings › Network, "Project rules"). */
 const NETWORK_POLICY_PATH = /^\/api\/organizations\/[^/]+\/policies\/network\/?$/i;

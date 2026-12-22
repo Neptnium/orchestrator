@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   type EgressRule,
   EgressModeSchema,
+  EgressRuleTextSchema,
   isIpAddress,
   MAX_EGRESS_RULE_LENGTH,
   normalizeEgressHost,
@@ -172,12 +173,14 @@ export function organizationNetworkPolicyPath(organizationId: string): string {
  * @remarks
  * `requireRestrictedEgress: false` and a `null` list remove the field from
  * the policy: no requirement, no limit. An empty list allows nothing.
- * `allowProjectHosts: false` stores `allowedExtraHosts: []` (projects cannot
- * add their own hosts); `true` leaves it out.
+ * `allowedExtraHosts` keeps the wire format both versions read during a
+ * rolling update: `null`, projects can add their own hosts; `[]`, they
+ * cannot. A pattern list, which a page of the previous version still sends,
+ * counts as `null`, as a stored one does.
  */
 export const UpdateNetworkPolicySchema = z.strictObject({
   requireRestrictedEgress: z.boolean(),
-  allowProjectHosts: z.boolean(),
+  allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).nullable(),
   allowedMcpServers: OrganizationPolicySchema.shape.allowedMcpServers.unwrap().nullable(),
 });
 

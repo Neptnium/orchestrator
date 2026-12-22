@@ -531,7 +531,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
     ];
     const policy = {
       requireRestrictedEgress: true,
-      allowProjectHosts: false,
+      allowedExtraHosts: [],
       allowedMcpServers: mcp,
     };
     try {
@@ -578,7 +578,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       const saved = PolicySettingsSchema.parse(
         await test.api.json('PUT', organizationNetworkPolicyPath(organizationId), {
           requireRestrictedEgress: true,
-          allowProjectHosts: true,
+          allowedExtraHosts: null,
           allowedMcpServers: null,
         }),
       );
@@ -601,7 +601,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       const first = PolicySettingsSchema.parse(
         await test.api.json('PUT', networkPath, {
           requireRestrictedEgress: true,
-          allowProjectHosts: false,
+          allowedExtraHosts: [],
           allowedMcpServers: null,
         }),
       );
@@ -617,7 +617,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       const second = PolicySettingsSchema.parse(
         await test.api.json('PUT', networkPath, {
           requireRestrictedEgress: false,
-          allowProjectHosts: true,
+          allowedExtraHosts: null,
           allowedMcpServers: [],
         }),
       );
@@ -626,12 +626,21 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
         allowDockerfileBuilds: false,
         allowedMcpServers: [],
       });
+      // A page of the previous version sends its pattern list: read as "can add".
+      const legacy = PolicySettingsSchema.parse(
+        await test.api.json('PUT', networkPath, {
+          requireRestrictedEgress: false,
+          allowedExtraHosts: ['*.example.com'],
+          allowedMcpServers: [],
+        }),
+      );
+      expect(legacy.policy).toEqual(second.policy);
       // Refused: a field the route does not change, a member, a missing field.
       expect(
         (
           await test.api.request('PUT', networkPath, {
             requireRestrictedEgress: false,
-            allowProjectHosts: true,
+            allowedExtraHosts: null,
             allowedMcpServers: null,
             approvalsToMerge: 0,
           })
@@ -644,7 +653,7 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
         (
           await test.other.request('PUT', networkPath, {
             requireRestrictedEgress: false,
-            allowProjectHosts: true,
+            allowedExtraHosts: null,
             allowedMcpServers: null,
           })
         ).status,

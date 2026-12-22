@@ -122,7 +122,7 @@ export function ProjectRulesForm({
     onFeedback(null);
     save.mutate({
       requireRestrictedEgress: requireRestricted,
-      allowProjectHosts: projectHosts,
+      allowedExtraHosts: projectHosts ? null : [],
       allowedMcpServers: parsedMcp !== null && 'value' in parsedMcp ? parsedMcp.value : null,
     });
   };

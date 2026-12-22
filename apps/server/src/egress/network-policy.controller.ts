@@ -27,7 +27,8 @@ const NETWORK_POLICY_FIELDS = [
  *
  * @remarks
  * `false` and `null` remove their field: no requirement, no limit.
- * `allowProjectHosts: false` stores `allowedExtraHosts: []`.
+ * `allowedExtraHosts: []` (projects cannot add their own hosts) is stored as
+ * it is; `null` or a pattern list leaves the field out.
  *
  * @param stored - The policy as the transaction read it.
  * @param rules - The three network rules.
@@ -46,7 +47,7 @@ export function withNetworkRules(
   return {
     ...rest,
     ...(rules.requireRestrictedEgress ? { requireRestrictedEgress: true } : {}),
-    ...(rules.allowProjectHosts ? {} : { allowedExtraHosts: [] }),
+    ...(rules.allowedExtraHosts?.length === 0 ? { allowedExtraHosts: [] } : {}),
     ...(rules.allowedMcpServers === null ? {} : { allowedMcpServers: rules.allowedMcpServers }),
   };
 }

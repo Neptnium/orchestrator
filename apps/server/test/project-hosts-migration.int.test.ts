@@ -5,10 +5,10 @@ import { Migrator } from 'kysely/migration';
 import { expect, it } from 'vitest';
 import { createDatabase, migrateToLatest } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
-import { up } from '../src/db/migrations/0999-project-hosts-checkbox.js';
+import { up } from '../src/db/migrations/0943-project-hosts-checkbox.js';
 import { createTestDatabase } from './harness.js';
 
-const migration = '0999-project-hosts-checkbox';
+const migration = '0943-project-hosts-checkbox';
 
 it('turns the pattern lists of project hosts into "projects can add their own hosts"', async () => {
   const database = await createTestDatabase();

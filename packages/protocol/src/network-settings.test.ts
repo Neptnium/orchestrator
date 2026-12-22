@@ -9,6 +9,7 @@ import {
 } from './network-settings.js';
 import {
   OrganizationPolicySchema,
+  PolicySettingsSchema,
   projectsCanAddHosts,
   StoredOrganizationPolicySchema,
 } from './organization-policies.js';
@@ -87,12 +88,34 @@ describe('projects adding their own hosts', () => {
     });
   });
 
-  it('is a boolean on the network route, which takes no host list', () => {
-    const update = (body: object) => UpdateNetworkPolicySchema.safeParse(body).success;
-    const rules = { requireRestrictedEgress: false, allowedMcpServers: null };
-    expect(update({ ...rules, allowProjectHosts: false })).toBe(true);
-    expect(update({ ...rules, allowProjectHosts: true })).toBe(true);
-    expect(update({ ...rules, allowedExtraHosts: [] })).toBe(false);
-    expect(update(rules)).toBe(false);
+  it('decodes a policy response holding a list, as a server of the previous version sends it', () => {
+    const response = PolicySettingsSchema.parse({
+      policy: { allowedExtraHosts: ['*.example.com'], approvalsToMerge: 1 },
+      instanceDefaults: { allowedExtraHosts: ['pkgs.example.com'] },
+      affectedProjects: [],
+    });
+    expect(response.policy).toEqual({ approvalsToMerge: 1 });
+    expect(response.instanceDefaults).toEqual({});
+    expect(projectsCanAddHosts(response.policy)).toBe(true);
+  });
+
+  it('keeps the wire format of the network route both versions understand: null or []', () => {
+    const update = (allowedExtraHosts: unknown) =>
+      UpdateNetworkPolicySchema.safeParse({
+        requireRestrictedEgress: false,
+        allowedExtraHosts,
+        allowedMcpServers: null,
+      });
+    expect(update(null).success).toBe(true);
+    expect(update([]).success).toBe(true);
+    // A page of the previous version may still send its pattern list.
+    expect(update(['*.example.com']).success).toBe(true);
+    expect(
+      UpdateNetworkPolicySchema.safeParse({
+        requireRestrictedEgress: false,
+        allowProjectHosts: true,
+        allowedMcpServers: null,
+      }).success,
+    ).toBe(false);
   });
 });

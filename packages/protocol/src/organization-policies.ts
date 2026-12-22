@@ -274,12 +274,13 @@ export type PolicyViolation = z.infer<typeof PolicyViolationSchema>;
 
 /** Policy settings and the projects whose current settings violate them. */
 export const PolicySettingsSchema = z.object({
-  policy: OrganizationPolicySchema,
+  /** Read like a stored policy: a server of the previous version may answer. */
+  policy: StoredOrganizationPolicySchema,
   /**
    * Always empty: the instance defaults were folded into the organization's
    * policy. Still sent for one release, for clients that read it.
    */
-  instanceDefaults: OrganizationPolicySchema,
+  instanceDefaults: StoredOrganizationPolicySchema,
   /** Always sent by current servers; optional so older responses still parse. */
   sandboxResourceBounds: SandboxResourceBoundsSchema.optional(),
   affectedProjects: z.array(
@@ -299,7 +300,7 @@ export type PolicySettings = z.infer<typeof PolicySettingsSchema>;
  * organization's policy. Kept as a list because the checks take one.
  */
 export const PolicyLayersSchema = z.array(
-  z.object({ scope: PolicyViolationSchema.shape.scope, policy: OrganizationPolicySchema }),
+  z.object({ scope: PolicyViolationSchema.shape.scope, policy: StoredOrganizationPolicySchema }),
 );
 
 /** Policy constraints with the scope responsible for each refusal. */

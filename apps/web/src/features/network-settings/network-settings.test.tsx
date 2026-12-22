@@ -177,7 +177,7 @@ describe('the network settings page', () => {
         ?.body,
     ).toEqual({
       requireRestrictedEgress: true,
-      allowProjectHosts: true,
+      allowedExtraHosts: null,
       // The schema's default, as the server would store it anyway.
       allowedMcpServers: [
         { name: 'tools', type: 'http', url: 'https://tools.example.com/mcp', headers: [] },
