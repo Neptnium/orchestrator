@@ -87,3 +87,71 @@ it('does not request routing settings for a non-admin', async () => {
   );
   expect(app.requests.some(({ path }) => path === MODEL_ROUTING_SETTINGS_PATH)).toBe(false);
 });
+
+function chooseProvider(index: number, value: string): void {
+  const select = document.querySelectorAll<HTMLSelectElement>('fieldset select')[index]!;
+  act(() => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function heading(text: string): boolean {
+  return [...document.querySelectorAll('section h3')].some((h) => h.textContent === text);
+}
+
+it('keeps data residency and model mapping out of sight while every provider is direct', async () => {
+  await renderApp({
+    route: page,
+    respond: (request) =>
+      request.pathname === MODEL_ROUTING_SETTINGS_PATH
+        ? json(200, { anthropic: null, openai: null, allowedRegions: null })
+        : undefined,
+  });
+  await waitFor(() => document.querySelector('fieldset select'));
+  expect(heading('Data residency')).toBe(false);
+
+  chooseProvider(0, 'anthropic');
+  expect(field('API base URL')).not.toBeNull();
+  expect(field('Processing regions')).toBeNull();
+  expect(field('Model ID mapping')).toBeNull();
+  expect(heading('Data residency')).toBe(false);
+
+  chooseProvider(1, 'azure');
+  expect(heading('Data residency')).toBe(true);
+  expect(field('Processing regions')).not.toBeNull();
+  expect(field('Model ID mapping')).not.toBeNull();
+});
+
+it('shows saved residency and mapping values of a direct provider, and saves them unchanged', async () => {
+  const saved = {
+    anthropic: {
+      provider: 'anthropic',
+      baseUrl: 'https://eu.anthropic.example.com',
+      regions: ['eu-west-1'],
+      modelMap: { claude: 'claude-eu' },
+    },
+    openai: null,
+    allowedRegions: ['eu-west-1'],
+  };
+  const app = await renderApp({
+    route: page,
+    respond: (request) => {
+      if (request.pathname !== MODEL_ROUTING_SETTINGS_PATH) return undefined;
+      return request.method === 'PUT' ? json(200, request.body) : json(200, saved);
+    },
+  });
+  await waitFor(() => field('Processing regions'));
+  expect(heading('Data residency')).toBe(true);
+  expect(field('Allowed regions')?.value).toBe('eu-west-1');
+  expect(field('Model ID mapping')?.value).toBe('claude=claude-eu');
+  click(button('Save routes'));
+  await waitFor(
+    () => document.querySelector('[role=status]')?.textContent === 'Model routing saved.',
+  );
+  expect(
+    app.requests.find(
+      ({ method, path }) => method === 'PUT' && path === MODEL_ROUTING_SETTINGS_PATH,
+    )?.body,
+  ).toEqual(saved);
+});

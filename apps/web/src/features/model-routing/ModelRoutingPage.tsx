@@ -37,6 +37,17 @@ const providers = {
 } as const;
 
 type Provider = ModelUpstream['provider'] | 'default';
+
+/**
+ * Whether a provider is the vendor itself (the server default or its
+ * direct API): its data residency and model mapping fields are rarely
+ * needed, so they stay out of sight unless a value is stored.
+ * @param provider - The provider chosen for an agent.
+ * @returns True for the server default, Anthropic direct and OpenAI direct.
+ */
+function isDirect(provider: Provider): boolean {
+  return provider === 'default' || provider === 'anthropic' || provider === 'openai';
+}
 interface UpstreamDraft {
   provider: Provider;
   url: string;
@@ -121,6 +132,9 @@ function RoutingForm({ initial }: { initial: ModelRoutingSettings }) {
   const [restrict, setRestrict] = useState(initial.allowedRegions !== null);
   const [allowed, setAllowed] = useState(initial.allowedRegions?.join(', ') ?? '');
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+  // Shown for a provider that is not direct, or when a restriction is stored.
+  const showResidency =
+    initial.allowedRegions !== null || !isDirect(anthropic.provider) || !isDirect(openai.provider);
   const save = useMutation({
     mutationFn: (body: ModelRoutingSettings) =>
       apiJson('PUT', MODEL_ROUTING_SETTINGS_PATH, ModelRoutingSettingsSchema, body),
@@ -159,37 +173,51 @@ function RoutingForm({ initial }: { initial: ModelRoutingSettings }) {
   return (
     <form onSubmit={submit} className="flex flex-col gap-4">
       <fieldset disabled={save.isPending} className="flex flex-col gap-4 border-0 p-0">
-        <SettingsGroup title="Data residency">
-          <SettingsRow
-            label="Restrict model requests to allowed processing regions"
-            description="Allow model requests only through routes in the regions you select."
-            control={({ labelId, descriptionId }) => (
-              <input
-                type="checkbox"
-                aria-labelledby={labelId}
-                aria-describedby={descriptionId}
-                checked={restrict}
+        {showResidency && (
+          <SettingsGroup title="Data residency">
+            <SettingsRow
+              label="Restrict model requests to allowed processing regions"
+              description="Allow model requests only through routes in the regions you select."
+              control={({ labelId, descriptionId }) => (
+                <input
+                  type="checkbox"
+                  aria-labelledby={labelId}
+                  aria-describedby={descriptionId}
+                  checked={restrict}
+                  onChange={(event) => {
+                    setRestrict(event.target.checked);
+                  }}
+                />
+              )}
+            />
+            {restrict && (
+              <TextField
+                className="py-2.5"
+                label="Allowed regions"
+                hint="Use comma-separated region identifiers. An empty list blocks all gateway routes."
+                placeholder="eu-west-1, europe-west4"
+                value={allowed}
                 onChange={(event) => {
-                  setRestrict(event.target.checked);
+                  setAllowed(event.target.value);
                 }}
               />
             )}
-          />
-          {restrict && (
-            <TextField
-              className="py-2.5"
-              label="Allowed regions"
-              hint="Use comma-separated region identifiers. An empty list blocks all gateway routes."
-              placeholder="eu-west-1, europe-west4"
-              value={allowed}
-              onChange={(event) => {
-                setAllowed(event.target.value);
-              }}
-            />
-          )}
-        </SettingsGroup>
-        <UpstreamFields api="anthropic" draft={anthropic} onChange={setAnthropic} />
-        <UpstreamFields api="openai" draft={openai} onChange={setOpenAi} />
+          </SettingsGroup>
+        )}
+        <UpstreamFields
+          api="anthropic"
+          draft={anthropic}
+          stored={initial.anthropic}
+          restrict={restrict}
+          onChange={setAnthropic}
+        />
+        <UpstreamFields
+          api="openai"
+          draft={openai}
+          stored={initial.openai}
+          restrict={restrict}
+          onChange={setOpenAi}
+        />
         <div className="flex items-center gap-3">
           <Button type="submit" variant="primary" touchTarget>
             {save.isPending ? 'Saving…' : 'Save routes'}
@@ -211,10 +239,16 @@ function RoutingForm({ initial }: { initial: ModelRoutingSettings }) {
 function UpstreamFields({
   api,
   draft,
+  stored,
+  restrict,
   onChange,
 }: {
   api: ModelGatewayApi;
   draft: UpstreamDraft;
+  /** The saved route, so a field holding a saved value is never hidden. */
+  stored: ModelUpstream | null;
+  /** Whether model requests are restricted to allowed regions. */
+  restrict: boolean;
   onChange: (draft: UpstreamDraft) => void;
 }) {
   const label = api === 'anthropic' ? 'Claude Code' : 'Codex';
@@ -223,6 +257,14 @@ function UpstreamFields({
     onChange({ ...draft, [key]: value });
   };
   const declaredRegions = provider === 'anthropic' || provider === 'openai' || provider === 'azure';
+  // A direct provider shows its residency and mapping fields only when they
+  // matter (a restriction is on) or hold a saved value. Hidden values stay in
+  // the draft and are saved unchanged.
+  const saved = stored?.provider === provider ? toDraft(stored) : null;
+  const showRegions =
+    declaredRegions && (!isDirect(provider) || restrict || (saved?.regions ?? '') !== '');
+  const showMapping =
+    provider !== 'default' && (!isDirect(provider) || (saved?.mapping ?? '') !== '');
   return (
     <SettingsGroup title={label} className="flex flex-col gap-3 pb-3">
       <SettingsRow
@@ -251,26 +293,26 @@ function UpstreamFields({
         )}
       />
       {declaredRegions && (
-        <>
-          <TextField
-            label={provider === 'azure' ? 'Azure resource endpoint' : 'API base URL'}
-            type="url"
-            required
-            placeholder="https://"
-            value={draft.url}
-            onChange={(event) => {
-              set('url', event.target.value);
-            }}
-          />
-          <TextField
-            label="Processing regions"
-            hint="Enter every location that can process requests, using comma-separated identifiers."
-            value={draft.regions}
-            onChange={(event) => {
-              set('regions', event.target.value);
-            }}
-          />
-        </>
+        <TextField
+          label={provider === 'azure' ? 'Azure resource endpoint' : 'API base URL'}
+          type="url"
+          required
+          placeholder="https://"
+          value={draft.url}
+          onChange={(event) => {
+            set('url', event.target.value);
+          }}
+        />
+      )}
+      {showRegions && (
+        <TextField
+          label="Processing regions"
+          hint="Enter every location that can process requests, using comma-separated identifiers."
+          value={draft.regions}
+          onChange={(event) => {
+            set('regions', event.target.value);
+          }}
+        />
       )}
       {provider === 'azure' && (
         <TextField
@@ -326,7 +368,7 @@ function UpstreamFields({
           }}
         />
       )}
-      {provider !== 'default' && (
+      {showMapping && (
         <Textarea
           label="Model ID mapping"
           placeholder="client-model=provider-model"
