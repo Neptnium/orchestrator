@@ -1,8 +1,11 @@
 import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AGENT_DRIVER_LABELS,
+  AUTO_COMPACT_WINDOW_LABELS,
+  normalizeAgentOptions,
   type AgentDriverId,
   type AgentEffort,
+  type AgentOptions,
   type Me,
 } from '@app/protocol';
 import { QueryClientContext } from '@tanstack/react-query';
@@ -31,7 +34,9 @@ import { SearchField } from '../../../ui/SearchField';
 import { Spinner } from '../../../ui/Spinner';
 import { Tooltip } from '../../../ui/Tooltip';
 import type { Placement } from '../../../ui/use-anchored-position';
+import { AgentOptionsRow, hasOptionsRow } from './AgentOptionsRow';
 import {
+  agentOptionsFor,
   connectedAgentChoices,
   effortFor,
   effortLabel,
@@ -53,6 +58,28 @@ export interface ModelSelection {
   model: string | null;
   /** Effort; null: the default. */
   effort: AgentEffort | null;
+  /**
+   * Agent options (fast mode, Ultracode, auto-compact window) that are on.
+   * Absent: the picker does not offer them (forms that set only the model).
+   */
+  agentOptions?: AgentOptions;
+}
+
+/**
+ * Whether two selections are the same.
+ *
+ * @param a - A selection.
+ * @param b - Another one.
+ * @returns True when agent, model, effort and options match.
+ */
+function sameSelection(a: ModelSelection, b: ModelSelection): boolean {
+  return (
+    a.driver === b.driver &&
+    a.model === b.model &&
+    a.effort === b.effort &&
+    JSON.stringify(normalizeAgentOptions(a.agentOptions)) ===
+      JSON.stringify(normalizeAgentOptions(b.agentOptions))
+  );
 }
 
 /**
@@ -130,16 +157,30 @@ function modelLabelOf(agents: readonly AgentChoice[], value: ModelSelection): st
 }
 
 /**
- * Accessible name of the trigger: "Model: Claude Code, Opus 5.5, effort Xhigh".
+ * Accessible name of the trigger: "Model: Claude Code, Opus 5.5, effort Xhigh",
+ * then the agent options that are on.
  *
  * @param agentLabel - Agent name.
  * @param modelLabel - Model label.
  * @param effort - Effort, or null when default.
+ * @param options - Agent options that are on.
  * @returns The name.
  */
-function triggerName(agentLabel: string, modelLabel: string, effort: AgentEffort | null): string {
+function triggerName(
+  agentLabel: string,
+  modelLabel: string,
+  effort: AgentEffort | null,
+  options: AgentOptions = {},
+): string {
   const effortPart = effort === null ? '' : `, effort ${effortLabel(effort)}`;
-  return `Model: ${agentLabel}, ${modelLabel}${effortPart}`;
+  const optionParts = [
+    options.fastMode === true ? ', fast mode' : '',
+    options.ultracode === true ? ', Ultracode' : '',
+    options.autoCompactWindow === undefined
+      ? ''
+      : `, auto-compact ${AUTO_COMPACT_WINDOW_LABELS[options.autoCompactWindow]}`,
+  ].join('');
+  return `Model: ${agentLabel}, ${modelLabel}${effortPart}${optionParts}`;
 }
 
 /** Props of {@link AgentTile}. */
@@ -364,17 +405,27 @@ function ModelPickerForUser({
       : agents.find((agent) => agent.disabledReason === null);
   const fallbackDriver = fallback?.id;
   const fallbackModel = fallback === undefined ? null : initialModelId(fallback);
-  const value =
-    fallbackDriver === undefined
-      ? selection
-      : { driver: fallbackDriver, model: fallbackModel, effort: null };
+  const offersOptions = selection.agentOptions !== undefined;
+  // Another agent starts on its default model and effort, without options.
+  const restart = (driver: AgentDriverId, model: string | null): ModelSelection => ({
+    driver,
+    model,
+    effort: null,
+    ...(offersOptions ? { agentOptions: {} } : {}),
+  });
+  const value = fallbackDriver === undefined ? selection : restart(fallbackDriver, fallbackModel);
   const noConnectedAgent = connectedOnly && !agents.some((agent) => agent.id === value.driver);
 
   useEffect(() => {
     if (fallbackDriver !== undefined && !disabled && !pending) {
-      onChange({ driver: fallbackDriver, model: fallbackModel, effort: null });
+      onChange({
+        driver: fallbackDriver,
+        model: fallbackModel,
+        effort: null,
+        ...(offersOptions ? { agentOptions: {} } : {}),
+      });
     }
-  }, [disabled, fallbackDriver, fallbackModel, onChange, pending]);
+  }, [disabled, fallbackDriver, fallbackModel, onChange, pending, offersOptions]);
 
   const agentLabel = AGENT_DRIVER_LABELS[value.driver];
   const modelLabel = modelLabelOf(agents, value);
@@ -382,6 +433,10 @@ function ModelPickerForUser({
   const selectedList: ModelList = selectedAgent?.models ?? { state: 'unknown' };
   const selectedModel = resolveModel(selectedList, value.model).model;
   const efforts = selectedModel?.supportedEfforts ?? [];
+  const options = value.agentOptions ?? {};
+  const ultracodeOffered = offersOptions && selectedModel?.supportedOptions?.ultracode === true;
+  const optionsRow = offersOptions && hasOptionsRow(value.driver, selectedModel);
+  const effortDisabled = efforts.length === 0 && value.effort === null && !ultracodeOffered;
   const matches = searchModels(agents, value.driver, query);
   const showGroups = query.trim() === '';
   const isExtra = (row: ModelMatch) =>
@@ -436,13 +491,12 @@ function ModelPickerForUser({
   };
   const commit = (next: ModelSelection): void => {
     close();
-    if (
-      next.driver !== value.driver ||
-      next.model !== value.model ||
-      next.effort !== value.effort
-    ) {
-      onChange(next);
-    }
+    if (!sameSelection(next, value)) onChange(next);
+  };
+  // Options change without closing the picker, as switches do.
+  const changeOptions = (agentOptions: AgentOptions): void => {
+    const next = { ...value, agentOptions };
+    if (!sameSelection(next, value)) onChange(next);
   };
   const choose = (row: ModelMatch): void => {
     if (row.agent.models.state !== 'known') return;
@@ -453,6 +507,11 @@ function ModelPickerForUser({
       driver: row.agent.id,
       model: keepsDefault ? null : row.model.id,
       effort: effortFor(value.effort, row.model),
+      ...(offersOptions
+        ? {
+            agentOptions: row.agent.id === value.driver ? agentOptionsFor(options, row.model) : {},
+          }
+        : {}),
     });
   };
 
@@ -536,7 +595,7 @@ function ModelPickerForUser({
           aria-label={
             noConnectedAgent
               ? 'Model: Connect an agent'
-              : `${triggerName(agentLabel, modelLabel, value.effort)}${pending ? ', applying' : ''}`
+              : `${triggerName(agentLabel, modelLabel, value.effort, options)}${pending ? ', applying' : ''}`
           }
           aria-busy={pending ? true : undefined}
           className="hov inline-flex h-8 max-w-[280px] min-w-0 flex-none items-center gap-2 rounded-control border-0 bg-hover px-2.5 text-ui whitespace-nowrap text-ink aria-expanded:bg-surface-3 disabled:text-ink-3 mobile:ml-1 mobile:h-11 mobile:max-w-[200px] mobile:gap-1.5 mobile:rounded-[10px]"
@@ -547,6 +606,18 @@ function ModelPickerForUser({
           </span>
           {!noConnectedAgent && value.effort !== null && (
             <span className="flex-none text-ink-2">{effortLabel(value.effort)}</span>
+          )}
+          {!noConnectedAgent && options.fastMode === true && (
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width={12}
+              height={12}
+              fill="currentColor"
+              className="flex-none text-ink-2"
+            >
+              <path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />
+            </svg>
           )}
           {pending && <Spinner tone="idle" size={12} />}
         </button>
@@ -623,13 +694,8 @@ function ModelPickerForUser({
                   onShow={() => {
                     setQuery('');
                     setActive(-1);
-                    // Another agent starts on its default model and effort.
                     if (agent.id !== value.driver) {
-                      onChange({
-                        driver: agent.id,
-                        model: initialModelId(agent),
-                        effort: null,
-                      });
+                      onChange(restart(agent.id, initialModelId(agent)));
                     }
                   }}
                 />
@@ -681,9 +747,9 @@ function ModelPickerForUser({
               aria-haspopup="menu"
               aria-expanded={effortOpen}
               aria-label={`Effort: ${effortLabel(value.effort)}`}
-              disabled={efforts.length === 0 && value.effort === null}
+              disabled={effortDisabled}
               title={
-                efforts.length === 0 && value.effort === null
+                effortDisabled
                   ? selectedModel === undefined
                     ? 'Effort levels are not known yet.'
                     : 'This model has no effort levels.'
@@ -703,9 +769,23 @@ function ModelPickerForUser({
               )}
             >
               <span className={value.effort === null ? 'text-ink-3' : 'text-ink'}>Effort</span>
-              <span className="ml-auto text-ink-3">{effortLabel(value.effort)}</span>
+              <span className="ml-auto text-ink-3">
+                {effortLabel(value.effort)}
+                {ultracodeOffered && options.ultracode === true && ' · Ultracode'}
+              </span>
               <Icon name="chevron-right" size={14} className="text-ink-3" />
             </button>
+            {optionsRow && (
+              <>
+                <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
+                <AgentOptionsRow
+                  driver={value.driver}
+                  model={selectedModel}
+                  value={options}
+                  onChange={changeOptions}
+                />
+              </>
+            )}
           </>
         )}
       </Popover>
@@ -721,6 +801,17 @@ function ModelPickerForUser({
         onSelect={(effort) => {
           commit({ ...value, effort });
         }}
+        ultracode={
+          ultracodeOffered
+            ? {
+                checked: options.ultracode === true,
+                onChange: (checked) => {
+                  const { ultracode: _previous, ...rest } = options;
+                  changeOptions(checked ? { ...rest, ultracode: true } : rest);
+                },
+              }
+            : undefined
+        }
       />
     </>
   );

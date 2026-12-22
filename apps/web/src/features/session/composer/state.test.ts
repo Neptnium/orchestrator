@@ -23,6 +23,7 @@ import {
 import { besidePosition } from './beside-position';
 import {
   agentChoices,
+  agentOptionsFor,
   effortFor,
   effortLabel,
   latestModelReport,
@@ -34,6 +35,7 @@ import {
 import { promptQueue, unstartedPrompts } from './queue';
 import {
   appliedConfigureCommands,
+  agentOptionsPatch,
   applySettingsChange,
   DEFAULT_SETTINGS,
   foldSettings,
@@ -149,16 +151,25 @@ describe('model catalog', () => {
 describe('settings', () => {
   it('folds session.created then session.configured over the snapshot', () => {
     const { events } = composerSessionBySlug('composer-queued');
-    const base = { model: 'stale', effort: null, approvalMode: 'auto_approve' } as const;
+    const base = {
+      model: 'stale',
+      effort: null,
+      approvalMode: 'auto_approve',
+      agentOptions: { fastMode: true },
+    } as const;
     expect(foldSettings(events.slice(0, 1), base)).toEqual({
       model: 'opus-5.5',
       effort: 'high',
       approvalMode: 'approve_for_me',
+      // A creation event without options keeps the snapshot's.
+      agentOptions: { fastMode: true },
     });
+    // A configured event is the whole configuration.
     expect(foldSettings(events, base)).toEqual({
       model: 'opus-5.5',
       effort: 'xhigh',
       approvalMode: 'auto',
+      agentOptions: { fastMode: true, autoCompactWindow: '500k' },
     });
     expect(appliedConfigureCommands(events)).toEqual(new Set([fixtureId(4, 2010)]));
   });
@@ -170,18 +181,75 @@ describe('settings', () => {
       driver: 'fake',
       sandboxId: fixtureId(3, 1),
     });
-    const base = { model: 'm', effort: 'low', approvalMode: 'auto' } as const;
+    const base = { model: 'm', effort: 'low', approvalMode: 'auto', agentOptions: {} } as const;
     expect(foldSettings([created], base)).toEqual(base);
   });
 
   it('applies a change field by field, null resetting to the default', () => {
-    const settings = { model: 'm', effort: 'low', approvalMode: 'auto' } as const;
+    const settings = { model: 'm', effort: 'low', approvalMode: 'auto', agentOptions: {} } as const;
     expect(applySettingsChange(settings, { effort: null })).toEqual({
       ...settings,
       effort: null,
     });
     expect(applySettingsChange(settings, { approvalMode: 'auto_approve' }).model).toBe('m');
     expect(applySettingsChange(DEFAULT_SETTINGS, {})).toEqual(DEFAULT_SETTINGS);
+    const fast = applySettingsChange(settings, {
+      agentOptions: { fastMode: true, autoCompactWindow: '500k' },
+    });
+    expect(fast.agentOptions).toEqual({ fastMode: true, autoCompactWindow: '500k' });
+    expect(
+      applySettingsChange(fast, { agentOptions: { autoCompactWindow: null } }).agentOptions,
+    ).toEqual({ fastMode: true });
+  });
+
+  it('writes the change between two sets of agent options as a patch', () => {
+    expect(agentOptionsPatch({}, {})).toBeUndefined();
+    expect(agentOptionsPatch({ fastMode: true }, { autoCompactWindow: '1m' })).toEqual({
+      fastMode: false,
+      autoCompactWindow: '1m',
+    });
+    expect(agentOptionsPatch({ autoCompactWindow: '1m', ultracode: true }, {})).toEqual({
+      ultracode: false,
+      autoCompactWindow: null,
+    });
+  });
+
+  it('folds the agent options of the created and configured events', () => {
+    const created = makeEvent(1, 'session.created', {
+      name: 'x',
+      repoUrl: null,
+      driver: 'claude-code',
+      sandboxId: fixtureId(3, 1),
+      agentOptions: { ultracode: true },
+    });
+    const configured = makeEvent(2, 'session.configured', {
+      commandId: fixtureId(4, 1),
+      model: null,
+      effort: null,
+      approvalMode: 'auto',
+      agentOptions: { fastMode: true, autoCompactWindow: '200k' },
+    });
+    expect(foldSettings([created], DEFAULT_SETTINGS).agentOptions).toEqual({ ultracode: true });
+    expect(foldSettings([created, configured], DEFAULT_SETTINGS).agentOptions).toEqual({
+      fastMode: true,
+      autoCompactWindow: '200k',
+    });
+  });
+
+  it('keeps only the options a newly chosen model takes', () => {
+    const model = {
+      id: 'opus',
+      label: 'Opus',
+      isDefault: true,
+      supportedEfforts: [],
+      supportedOptions: { fastMode: true, autoCompactWindows: ['200k' as const] },
+    };
+    const options = { fastMode: true, ultracode: true, autoCompactWindow: '1m' } as const;
+    expect(agentOptionsFor(options, model)).toEqual({ fastMode: true });
+    expect(agentOptionsFor({ autoCompactWindow: '200k' }, model)).toEqual({
+      autoCompactWindow: '200k',
+    });
+    expect(agentOptionsFor(options, undefined)).toEqual({});
   });
 });
 

@@ -5,6 +5,7 @@ import {
   type AgentDriverId,
   type AgentEffort,
   type AgentModel,
+  type AgentOptions,
   type DriverInfo,
   type SessionEvent,
 } from '@app/protocol';
@@ -333,6 +334,29 @@ export function effortFor(
 ): AgentEffort | null {
   if (effort === null || model === undefined) return null;
   return model.supportedEfforts.includes(effort) ? effort : null;
+}
+
+/**
+ * Keeps only the agent options a model takes, so a model change never
+ * carries an option the new model refuses (like {@link effortFor}).
+ *
+ * @param options - Options in effect.
+ * @param model - The new model, if known.
+ * @returns The options the model takes.
+ */
+export function agentOptionsFor(
+  options: AgentOptions,
+  model: AgentModel | undefined,
+): AgentOptions {
+  const supported = model?.supportedOptions;
+  const kept: AgentOptions = {};
+  if (options.fastMode === true && supported?.fastMode === true) kept.fastMode = true;
+  if (options.ultracode === true && supported?.ultracode === true) kept.ultracode = true;
+  const window = options.autoCompactWindow;
+  if (window !== undefined && (supported?.autoCompactWindows ?? []).includes(window)) {
+    kept.autoCompactWindow = window;
+  }
+  return kept;
 }
 
 /** A model row of the picker, with the agent it belongs to. */

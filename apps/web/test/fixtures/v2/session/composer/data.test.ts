@@ -71,11 +71,13 @@ describe('composer fixtures', () => {
       model: 'opus-5.5',
       effort: 'xhigh',
       approvalMode: 'auto',
+      agentOptions: { fastMode: true, autoCompactWindow: '500k' },
     });
     expect(settingsOfSession(queued.detail)).toEqual({
       model: 'opus-5.5',
       effort: 'xhigh',
       approvalMode: 'auto',
+      agentOptions: { fastMode: true, autoCompactWindow: '500k' },
     });
     expect(latestModelReport(queued.events, 'claude-code')?.models.map((m) => m.label)).toEqual([
       'Fable 5.2',
@@ -94,6 +96,7 @@ describe('composer fixtures', () => {
       model: 'gpt-6.2-sol',
       effort: 'low',
       approvalMode: 'auto',
+      agentOptions: {},
     });
   });
 

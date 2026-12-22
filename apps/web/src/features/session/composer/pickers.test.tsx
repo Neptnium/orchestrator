@@ -327,6 +327,115 @@ describe('model picker', () => {
     expect(pill().textContent).toContain('Xhigh');
   });
 
+  it('offers fast mode and the auto-compact window of the model, and keeps the picker open', () => {
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={{ driver: 'claude-code', model: 'opus-5.5', effort: null, agentOptions: {} }}
+        choices={{ catalog: loaded, lockedDriver: 'claude-code' }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    const fast = byName<HTMLButtonElement>('button', 'Fast mode');
+    expect(fast.getAttribute('aria-pressed')).toBe('false');
+    click(fast);
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'claude-code',
+      model: 'opus-5.5',
+      effort: null,
+      agentOptions: { fastMode: true },
+    });
+    expect(queryByRole('dialog')).not.toBeNull();
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Opus 5.5, fast mode');
+    const group = queryByRole('radiogroup');
+    expect(group?.getAttribute('aria-label')).toBe('Auto-compact');
+    expect(allByRole('radio').map((radio) => radio.textContent)).toEqual([
+      'Auto',
+      '200k',
+      '500k',
+      '1M',
+    ]);
+    click(byName('[role="radio"]', '500k'));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentOptions: { fastMode: true, autoCompactWindow: '500k' } }),
+    );
+    click(byName('[role="radio"]', 'Auto'));
+    click(byName<HTMLButtonElement>('button', 'Fast mode'));
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ agentOptions: {} }));
+  });
+
+  it('puts Ultracode in the effort submenu and drops options a new model lacks', () => {
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={{
+          driver: 'claude-code',
+          model: 'opus-5.5',
+          effort: 'high',
+          agentOptions: { fastMode: true, autoCompactWindow: '1m' },
+        }}
+        choices={{ catalog: loaded, lockedDriver: 'claude-code' }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    click(byName<HTMLButtonElement>('button', 'Effort: High'));
+    const ultracode = queryByRole('menuitemcheckbox');
+    expect(ultracode?.textContent).toBe('Ultracode');
+    expect(ultracode?.getAttribute('aria-checked')).toBe('false');
+    click(ultracode!);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentOptions: { fastMode: true, autoCompactWindow: '1m', ultracode: true },
+      }),
+    );
+    // The switch keeps the submenu open.
+    expect(queryByRole('menuitemcheckbox')?.getAttribute('aria-checked')).toBe('true');
+    press(focused()!, 'Escape');
+    // Fable 5.2 has Ultracode and the windows, no fast mode.
+    click(byName('[role="option"]', 'Fable 5.2'));
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'claude-code',
+      model: 'fable-5.2',
+      effort: 'high',
+      agentOptions: { ultracode: true, autoCompactWindow: '1m' },
+    });
+    click(pill());
+    expect(() => byName('button', 'Fast mode')).toThrow();
+    // Sonnet takes no option: the window shows a disabled Auto.
+    click(byName('[role="option"]', 'Sonnet 5.5'));
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ agentOptions: {} }));
+    click(pill());
+    expect(queryByRole('radiogroup')?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('shows no options where they do not apply: a form, or Codex without fast mode', () => {
+    render(
+      <Picker
+        initial={{ driver: 'claude-code', model: 'opus-5.5', effort: null }}
+        choices={{ catalog: loaded }}
+      />,
+    );
+    click(pill());
+    expect(() => byName('button', 'Fast mode')).toThrow();
+    expect(queryByRole('radiogroup')).toBeNull();
+    cleanup();
+    render(
+      <Picker
+        initial={{ driver: 'codex', model: 'gpt-6.2-astra', effort: null, agentOptions: {} }}
+        choices={{ catalog: loaded, lockedDriver: 'codex' }}
+      />,
+    );
+    click(pill());
+    // Codex has no auto-compact window, and this model no fast mode.
+    expect(queryByRole('radiogroup')).toBeNull();
+    expect(() => byName('button', 'Fast mode')).toThrow();
+    click(byName('[role="option"]', 'GPT-6.2-Sol'));
+    click(pill());
+    expect(byName('button', 'Fast mode')).toBeDefined();
+  });
+
   it("shows the other agents of a running session disabled, with the reason, and keeps the session's", () => {
     const onChange = vi.fn();
     render(

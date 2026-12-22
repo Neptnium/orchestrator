@@ -1011,7 +1011,9 @@ describe('composer on a session page', () => {
     const { requests, streams } = await renderApp({ route: routeOf('composer-queued') });
     const pill = () => document.querySelector<HTMLButtonElement>('button[aria-label^="Model: "]')!;
     await waitFor(() => pill());
-    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Opus 5.5, effort Xhigh');
+    expect(pill().getAttribute('aria-label')).toBe(
+      'Model: Claude Code, Opus 5.5, effort Xhigh, fast mode, auto-compact 500k',
+    );
 
     click(pill());
     click(
@@ -1023,10 +1025,12 @@ describe('composer on a session page', () => {
     );
     const config = `/api/sessions/${detail.id}/config`;
     await waitFor(() => requests.find((request) => request.path === config));
-    // The session reported that Sonnet stops at High: the effort goes back to default.
+    // The session reported that Sonnet stops at High and takes no option:
+    // the effort goes back to default and the options are turned off.
     expect(requests.find((request) => request.path === config)?.body).toEqual({
       model: 'sonnet-5.5',
       effort: null,
+      agentOptions: { fastMode: false, autoCompactWindow: null },
     });
     expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Sonnet 5.5, applying');
 

@@ -32,7 +32,7 @@ export interface SessionSettings {
    */
   applying: boolean;
   /** Which settings such a change touches. */
-  pending: { model: boolean; effort: boolean; approvalMode: boolean };
+  pending: { model: boolean; effort: boolean; approvalMode: boolean; agentOptions: boolean };
   /**
    * Error of the last refused change, or null. Kept until dismissed or until
    * a later change of the same settings is accepted, even when other changes
@@ -52,13 +52,14 @@ export interface SessionSettings {
  * @returns Its defined fields.
  */
 function changedFields(change: SettingsChange): (keyof SettingsChange)[] {
-  return (['model', 'effort', 'approvalMode'] as const).filter(
+  return (['model', 'effort', 'approvalMode', 'agentOptions'] as const).filter(
     (field) => change[field] !== undefined,
   );
 }
 
 /**
- * Model, effort and approval mode of a live session, and how to change them.
+ * Model, effort, approval mode and agent options of a live session, and how
+ * to change them.
  *
  * @remarks
  * The settings in effect are folded from the events (`session.created`,
@@ -126,11 +127,12 @@ export function useSessionSettings(
     mutate(next);
   }
   const base = settingsOfSession(session);
+  const baseOptions = JSON.stringify(base.agentOptions);
   const folded = useMemo(
     () => foldSettings(events, base),
     // `base` is rebuilt each render: depend on its fields.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [events, base.model, base.effort, base.approvalMode],
+    [events, base.model, base.effort, base.approvalMode, baseOptions],
   );
   const applied = useMemo(() => appliedConfigureCommands(events), [events]);
   const live = pending.filter((entry) => entry.commandId === null || !applied.has(entry.commandId));
@@ -146,6 +148,7 @@ export function useSessionSettings(
       model: live.some((entry) => entry.change.model !== undefined),
       effort: live.some((entry) => entry.change.effort !== undefined),
       approvalMode: live.some((entry) => entry.change.approvalMode !== undefined),
+      agentOptions: live.some((entry) => entry.change.agentOptions !== undefined),
     },
     error: failure?.error ?? null,
     change: (change) => {

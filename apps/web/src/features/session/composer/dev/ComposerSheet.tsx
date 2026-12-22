@@ -348,6 +348,35 @@ export function ComposerSheet() {
           <SheetComposer drivers={drivers} selection={claudeEffort} open="effort" />
         </Sample>
       </Section>
+      <Section
+        title="Agent options"
+        grid="grid grid-cols-[430px_388px_minmax(0,1fr)] items-end gap-6"
+      >
+        <Sample caption="Fast mode on, auto-compact at 500k" room={380}>
+          <SheetComposer
+            drivers={drivers}
+            selection={{
+              ...claudeEffort,
+              agentOptions: { fastMode: true, autoCompactWindow: '500k' },
+            }}
+            open="picker"
+          />
+        </Sample>
+        <Sample caption="Codex: fast mode only" room={380}>
+          <SheetComposer
+            drivers={drivers}
+            selection={{ ...codexLow, agentOptions: {} }}
+            open="picker"
+          />
+        </Sample>
+        <Sample caption="Ultracode in the effort submenu" room={380}>
+          <SheetComposer
+            drivers={drivers}
+            selection={{ ...claudeEffort, agentOptions: { ultracode: true } }}
+            open="effort"
+          />
+        </Sample>
+      </Section>
       <Section title="Attachments and errors" grid={states}>
         <Sample caption="Files attached: uploaded, uploading, failed">
           <SheetComposer

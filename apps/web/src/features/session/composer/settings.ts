@@ -1,18 +1,24 @@
 import {
+  AGENT_OPTION_NAMES,
+  applyAgentOptionsPatch,
   DEFAULT_APPROVAL_MODE,
+  normalizeAgentOptions,
   type AgentEffort,
+  type AgentOptions,
+  type AgentOptionsPatch,
   type ApprovalMode,
   type SessionEvent,
   type SessionSummary,
 } from '@app/protocol';
 
 /*
- * The agent settings a session runs with (model, effort, approval mode),
+ * The agent settings a session runs with (model, effort, approval mode,
+ * agent options),
  * folded from its events, plus the changes the user sent that the runner has
  * not applied yet.
  */
 
-/** Model, effort and approval mode of a session. */
+/** Model, effort, approval mode and agent options of a session. */
 export interface AgentSettings {
   /** Model id; null: the driver's default. */
   model: string | null;
@@ -20,6 +26,8 @@ export interface AgentSettings {
   effort: AgentEffort | null;
   /** How permission requests are treated. */
   approvalMode: ApprovalMode;
+  /** Agent options that are on (fast mode, Ultracode, auto-compact window). */
+  agentOptions: AgentOptions;
 }
 
 /** A change of settings, as `POST /api/sessions/:id/config` takes it. */
@@ -30,6 +38,8 @@ export interface SettingsChange {
   effort?: AgentEffort | null;
   /** New approval mode; absent: unchanged. */
   approvalMode?: ApprovalMode;
+  /** Agent options to change; absent: unchanged. */
+  agentOptions?: AgentOptionsPatch;
 }
 
 /** Settings of a session that never chose any. */
@@ -37,6 +47,7 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   model: null,
   effort: null,
   approvalMode: DEFAULT_APPROVAL_MODE,
+  agentOptions: {},
 };
 
 /**
@@ -46,10 +57,15 @@ export const DEFAULT_SETTINGS: AgentSettings = {
  * @returns Its settings, or the defaults.
  */
 export function settingsOfSession(
-  session: Pick<SessionSummary, 'model' | 'effort' | 'approvalMode'> | undefined,
+  session: Pick<SessionSummary, 'model' | 'effort' | 'approvalMode' | 'agentOptions'> | undefined,
 ): AgentSettings {
   if (session === undefined) return DEFAULT_SETTINGS;
-  return { model: session.model, effort: session.effort, approvalMode: session.approvalMode };
+  return {
+    model: session.model,
+    effort: session.effort,
+    approvalMode: session.approvalMode,
+    agentOptions: normalizeAgentOptions(session.agentOptions),
+  };
 }
 
 /**
@@ -67,7 +83,34 @@ export function applySettingsChange(
     model: change.model === undefined ? settings.model : change.model,
     effort: change.effort === undefined ? settings.effort : change.effort,
     approvalMode: change.approvalMode ?? settings.approvalMode,
+    agentOptions:
+      change.agentOptions === undefined
+        ? settings.agentOptions
+        : applyAgentOptionsPatch(settings.agentOptions, change.agentOptions),
   };
+}
+
+/**
+ * The change that turns one set of agent options into another.
+ *
+ * @param from - Options in effect.
+ * @param to - Options wanted.
+ * @returns A patch naming each option that differs (`false` or a `null`
+ *   window to turn one off), or undefined when they are the same.
+ */
+export function agentOptionsPatch(
+  from: AgentOptions,
+  to: AgentOptions,
+): AgentOptionsPatch | undefined {
+  const before = normalizeAgentOptions(from);
+  const after = normalizeAgentOptions(to);
+  const patch: AgentOptionsPatch = {};
+  for (const name of AGENT_OPTION_NAMES) {
+    if (before[name] === after[name]) continue;
+    if (name === 'autoCompactWindow') patch.autoCompactWindow = after.autoCompactWindow ?? null;
+    else patch[name] = after[name] === true;
+  }
+  return Object.keys(patch).length === 0 ? undefined : patch;
 }
 
 /**
@@ -87,11 +130,14 @@ export function foldSettings(events: readonly SessionEvent[], base: AgentSetting
   let settings = base;
   for (const event of events) {
     if (event.type === 'session.created') {
-      const { model, effort, approvalMode } = event.payload;
+      const { model, effort, approvalMode, agentOptions } = event.payload;
       settings = applySettingsChange(settings, { model, effort, approvalMode });
+      if (agentOptions !== undefined) {
+        settings = { ...settings, agentOptions: normalizeAgentOptions(agentOptions) };
+      }
     } else if (event.type === 'session.configured') {
-      const { model, effort, approvalMode } = event.payload;
-      settings = { model, effort, approvalMode };
+      const { model, effort, approvalMode, agentOptions } = event.payload;
+      settings = { model, effort, approvalMode, agentOptions: normalizeAgentOptions(agentOptions) };
     }
   }
   return settings;
