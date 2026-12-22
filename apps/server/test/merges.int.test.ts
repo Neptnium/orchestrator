@@ -903,13 +903,16 @@ describe('merging pull requests', () => {
     const path = (session: SessionDetail) => `/api/sessions/${session.id}/pull-request/merge`;
     try {
       expect((await setPolicy({ approvalsToMerge: 0 })).status).toBe(200);
-      // As a server of the previous version would still write it during an
-      // upgrade: a number for the team, stored in the policy.
-      await sql`
-        update organizations
-        set policy = policy || ${JSON.stringify({ teamApprovalsToMerge: { [red]: 3 } })}::jsonb
-        where id = ${organizationId}
-      `.execute(db);
+      // A server of the previous version, still running during an upgrade,
+      // can no longer store a number for a team: its save fails instead of
+      // being ignored.
+      await expect(
+        sql`
+          update organizations
+          set policy = policy || ${JSON.stringify({ teamApprovalsToMerge: { [red]: 3 } })}::jsonb
+          where id = ${organizationId}
+        `.execute(db),
+      ).rejects.toThrow(/organizations_policy_team_approvals_check/);
       const { session, pull } = await withPullRequest('team grants do not tighten');
       const options = await owner.json<MergeOptions>('GET', path(session));
       expect(options.approvals).toMatchObject({

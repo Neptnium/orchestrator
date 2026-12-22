@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
+import pg from 'pg';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createDatabase, type Db } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
@@ -173,4 +174,62 @@ it('leaves an organization without team numbers, and its projects, as they are',
 
   expect(await policy()).toEqual({ approvalsToMerge: 2 });
   expect(await settingsOf(only)).toEqual({ merges: { approvalsToMerge: 1 } });
+});
+
+it('refuses a team number saved after it ran, as a server of the previous version would, and takes its ordinary saves', async () => {
+  await organization({ approvalsToMerge: 1 });
+  const red = await team('Red');
+  await migrate(true);
+  const save = (policy: unknown) =>
+    sql`update organizations set policy = ${JSON.stringify(policy)}::jsonb
+      where id = ${organizationId}`.execute(db);
+
+  // A number for a team: refused, so the save fails where it would be ignored.
+  await expect(save({ approvalsToMerge: 1, teamApprovalsToMerge: { [red]: 3 } })).rejects.toThrow(
+    /organizations_policy_team_approvals_check/,
+  );
+  expect(await policy()).toEqual({ approvalsToMerge: 1 });
+
+  // What that server writes when no team has a number: no field, or an empty one.
+  await save({ approvalsToMerge: 2, allowedAgents: ['fake'] });
+  expect(await policy()).toEqual({ approvalsToMerge: 2, allowedAgents: ['fake'] });
+  await save({ approvalsToMerge: 2, teamApprovalsToMerge: {} });
+  expect(await policy()).toEqual({ approvalsToMerge: 2, teamApprovalsToMerge: {} });
+});
+
+it('waits for a policy save that is not committed yet, and gives its number to the projects', async () => {
+  await organization({});
+  const red = await team('Red');
+  await sql`update organizations set policy = ${JSON.stringify({
+    teamApprovalsToMerge: { [red]: 1 },
+  })}::jsonb where id = ${organizationId}`.execute(db);
+  const granted = await project('granted', {}, [red]);
+
+  // A server of the previous version is saving a higher number for the team:
+  // its transaction holds the organization's row and has not committed.
+  const saving = new pg.Client({ connectionString: database.url });
+  await saving.connect();
+  let migrated = false;
+  try {
+    await saving.query('begin');
+    await saving.query('update organizations set policy = $1::jsonb where id = $2', [
+      JSON.stringify({ teamApprovalsToMerge: { [red]: 4 } }),
+      organizationId,
+    ]);
+    const migration = migrate(true).then(() => {
+      migrated = true;
+    });
+    // The migration does not read the policy behind that save's back: it waits.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(migrated).toBe(false);
+    await saving.query('commit');
+    await migration;
+  } finally {
+    await saving.query('rollback').catch(() => undefined);
+    await saving.end();
+  }
+  expect(migrated).toBe(true);
+  // The number that save committed is the one the project keeps.
+  expect(await settingsOf(granted)).toEqual({ merges: { approvalsToMerge: 4 } });
+  expect(await policy()).toEqual({});
 });

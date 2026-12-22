@@ -249,6 +249,11 @@ find that 3 in the project's settings, where its administrators can change
 it. Projects without a team number are untouched. The migration writes no
 audit event.
 
+During a rolling upgrade, a server of the previous version can no longer save
+a number for a team: that save fails, where it would otherwise succeed and be
+ignored. Set the project's number, on a server of this version. Its other
+policy saves work as before.
+
 What changes afterwards: granting a team on a project no longer raises the
 approvals that project needs, and a team's number is no longer shown on the
 Policies page or in the inheritance card. Set the number on the project, or

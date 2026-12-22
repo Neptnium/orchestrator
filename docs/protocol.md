@@ -2390,9 +2390,11 @@ that applied to the projects the team was granted on. The migration
 `remove-team-approvals` gave each project, as its own number, the highest
 number of the teams granted on it when that was more than it asked for, then
 dropped the field. A policy request that still carries the field is refused
-(400); a stored one, which a server of the previous version can write during
-a rolling upgrade, is ignored when the policy is read
-(`RETIRED_POLICY_FIELDS`). A merge answer names `organization` or `project`
+(400). A check constraint on `organizations.policy`
+(`organizations_policy_team_approvals_check`) refuses a stored policy that
+holds a team number, so the save of one by a server of the previous version,
+during a rolling upgrade, fails instead of being ignored; a field left in a
+policy read from Postgres is dropped all the same (`RETIRED_POLICY_FIELDS`). A merge answer names `organization` or `project`
 as the source of a number; `team` stays in the schema for the answers of an
 older server.
 

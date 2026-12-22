@@ -18,13 +18,34 @@ import type { Db } from '../database.js';
  *   a number above 10 (the most a project takes) counts as 10.
  * - A grant added after the upgrade no longer changes what a project needs:
  *   that is the removed behaviour.
- * - A server of the previous version still running during a rolling upgrade
- *   reads no team number once this ran; if it saves one again, this version
- *   ignores it when it reads the policy (`RETIRED_POLICY_FIELDS`).
+ *
+ * A server of the previous version may still run while this does, and after
+ * it (a rolling upgrade). Both cases end on the safe side:
+ *
+ * - `organizations` is locked first, in `ACCESS EXCLUSIVE` mode: the mode the
+ *   constraint below needs anyway, taken before the first read so that no
+ *   policy save falls between the copy to the projects and the removal. A
+ *   save that is not committed yet makes this wait; the numbers it commits
+ *   are the ones copied. Without the lock, the copy would read the policy as
+ *   it was before that save, and the removal would then drop the higher
+ *   number it committed.
+ * - `project_team_grants` is not locked. The copy reads it in one statement.
+ *   A grant removed meanwhile leaves the project with the number it was
+ *   given, which is not lower; a grant added meanwhile is not counted, which
+ *   is the removed behaviour and lowers nothing the copy computed.
+ * - Afterwards a check constraint
+ *   (`organizations_policy_team_approvals_check`) refuses a policy that holds
+ *   a team number. A save of one from a server of the previous version fails
+ *   instead of succeeding and being ignored: the administrator sets the
+ *   project's number on this version. That server's ordinary saves hold no
+ *   such field, or an empty one, and still succeed. A later release may drop
+ *   the constraint, once no server of that version can run.
  * @param db - Database in the migration transaction.
  */
 export async function up(db: Db): Promise<void> {
   await sql`
+    lock table organizations in access exclusive mode;
+
     with team_numbers as (
       select o.id as organization_id, entry.key as team_id,
         least((entry.value #>> '{}')::int, 10) as approvals
@@ -63,13 +84,19 @@ export async function up(db: Db): Promise<void> {
 
     update organizations set policy = policy - 'teamApprovalsToMerge'
     where policy ? 'teamApprovalsToMerge';
+
+    alter table organizations add constraint organizations_policy_team_approvals_check
+      check (coalesce(policy -> 'teamApprovalsToMerge', '{}'::jsonb) = '{}'::jsonb);
   `.execute(db);
 }
 
 /**
- * Nothing to undo: the numbers of the teams are gone, and the projects keep
- * the numbers they were given.
+ * Drops the constraint. The data is not put back: the numbers of the teams
+ * are gone, and the projects keep the numbers they were given.
+ * @param db - Database in the migration transaction.
  */
-export async function down(): Promise<void> {
-  // Data only; see `up`.
+export async function down(db: Db): Promise<void> {
+  await sql`
+    alter table organizations drop constraint if exists organizations_policy_team_approvals_check;
+  `.execute(db);
 }
