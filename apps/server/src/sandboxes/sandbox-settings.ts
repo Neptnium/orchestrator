@@ -18,11 +18,10 @@ import {
   type SandboxSettingsView,
   type SandboxSettingValues,
 } from '@app/protocol';
-import { type AuditOrigin, insertAuditEvent, userActor } from '../audit/audit-record.js';
 import { apiError } from '../common/api-error.js';
 import type { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
-import type { Db, DbOrTx } from '../db/database.js';
+import type { Db, DbOrTx, Tx } from '../db/database.js';
 import type { SandboxProvider } from '../sandbox/sandbox-provider.js';
 import {
   lockInstallationSettings,
@@ -324,84 +323,77 @@ export function startingCpuRefusals(
 }
 
 /**
- * Saves sandbox settings from Settings › Sandboxes and records one
- * `settings.update` audit event naming the changed settings, in the same
- * transaction. Values equal to the current ones are not written.
- *
- * @remarks
- * The route authorizes the caller (an instance administrator). The values
- * apply to the next read on every server: nothing is cached.
- * @param db - Database.
+ * Refuses hardened isolation the sandbox provider cannot run, before a save:
+ * the check the server runs at start-up (Docker: seccomp). Call it before
+ * the save's transaction: it asks the engine, and no lock should be held
+ * while it does.
+ * @param update - The settings being saved.
+ * @param provider - The sandbox provider.
+ * @throws HttpException 400 `sandbox_isolation_unsupported` with the provider's reason.
+ */
+export async function requireIsolationPrerequisites(
+  update: SandboxSettingsUpdate,
+  provider: Pick<SandboxProvider, 'checkPrerequisites'>,
+): Promise<void> {
+  if (update['sandboxes.isolation'] !== 'hardened') return;
+  try {
+    await provider.checkPrerequisites?.('hardened');
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw apiError(400, `Hardened isolation is not available: ${reason}`, {
+      code: 'sandbox_isolation_unsupported',
+    });
+  }
+}
+
+/**
+ * Writes sandbox settings saved on Settings › Sandboxes, after checking them
+ * against each other and the provider. Values equal to the current ones are
+ * not written. The caller records the `settings.update` audit event in the
+ * same transaction (`AdminSandboxesService.saveSettings`).
+ * @param tx - The save's transaction; the settings lock is taken here.
  * @param config - The configuration, for the environment's values before the import.
  * @param user - The administrator saving.
  * @param update - The settings to change.
- * @param origin - Where the request came from, for the audit log.
- * @param provider - The sandbox provider: its name for the answer, and its
- *   prerequisite check before hardened isolation is saved.
- * @returns The settings after the change.
- * @throws HttpException 400 `sandbox_settings_invalid` when the largest sandbox would be below the starting size;
- *   400 `sandbox_isolation_unsupported` when the provider cannot run hardened sandboxes.
+ * @returns The settings that changed.
+ * @throws HttpException 400 `sandbox_settings_invalid` when the largest sandbox would be below the starting size
+ *   or, on Kubernetes, the starting CPU below one millicore; 400 `sandbox_isolation_unsupported` when
+ *   Kubernetes cannot run hardened sandboxes with these settings.
  */
-export async function saveSandboxSettings(
-  db: Db,
+export async function writeSandboxSettings(
+  tx: Tx,
   config: AppConfig,
-  user: Pick<Me, 'id' | 'email'>,
+  user: Pick<Me, 'id'>,
   update: SandboxSettingsUpdate,
-  origin: AuditOrigin,
-  provider: Pick<SandboxProvider, 'name' | 'checkPrerequisites'>,
-): Promise<SandboxSettingsView> {
-  // The check the server runs at start-up (Docker: seccomp), before the
-  // transaction: it asks the engine, and no lock is held while it does.
-  if (update['sandboxes.isolation'] === 'hardened') {
-    try {
-      await provider.checkPrerequisites?.('hardened');
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw apiError(400, `Hardened isolation is not available: ${reason}`, {
-        code: 'sandbox_isolation_unsupported',
-      });
+): Promise<SandboxSettingKey[]> {
+  await lockInstallationSettings(tx);
+  const current = pick((await readEffective(tx, config)).values);
+  const next: SandboxSettingValues = { ...current, ...update };
+  const refusals = sandboxSettingsRefusals(next);
+  if (refusals.length > 0) {
+    throw apiError(400, refusals.join(' '), { code: 'sandbox_settings_invalid' });
+  }
+  if ('sandboxes.defaultCpus' in update) {
+    const tooSmall = startingCpuRefusals(next, config);
+    if (tooSmall.length > 0) {
+      throw apiError(400, tooSmall.join(' '), { code: 'sandbox_settings_invalid' });
     }
   }
-  return db.transaction().execute(async (tx) => {
-    await lockInstallationSettings(tx);
-    const current = pick((await readEffective(tx, config)).values);
-    const next: SandboxSettingValues = { ...current, ...update };
-    const refusals = sandboxSettingsRefusals(next);
-    if (refusals.length > 0) {
-      throw apiError(400, refusals.join(' '), { code: 'sandbox_settings_invalid' });
+  // Only a change of isolation or processes is checked: a save of another
+  // card must not fail on what the environment changed meanwhile.
+  if ('sandboxes.isolation' in update || 'sandboxes.pidsLimit' in update) {
+    const unsupported = isolationRefusals(next, config);
+    if (unsupported.length > 0) {
+      throw apiError(400, unsupported.join(' '), { code: 'sandbox_isolation_unsupported' });
     }
-    if ('sandboxes.defaultCpus' in update) {
-      const tooSmall = startingCpuRefusals(next, config);
-      if (tooSmall.length > 0) {
-        throw apiError(400, tooSmall.join(' '), { code: 'sandbox_settings_invalid' });
-      }
-    }
-    // Only a change of isolation or processes is checked: a save of another
-    // card must not fail on what the environment changed meanwhile.
-    if ('sandboxes.isolation' in update || 'sandboxes.pidsLimit' in update) {
-      const unsupported = isolationRefusals(next, config);
-      if (unsupported.length > 0) {
-        throw apiError(400, unsupported.join(' '), { code: 'sandbox_isolation_unsupported' });
-      }
-    }
-    const changed = SANDBOX_SETTING_KEYS.filter(
-      (key) => key in update && !sameSettingValue(current[key], next[key]),
-    );
-    for (const key of changed) {
-      await writeInstallationSetting(tx, key, next[key] as never, user.id);
-    }
-    if (changed.length > 0) {
-      await insertAuditEvent(tx, {
-        action: 'settings.update',
-        actor: userActor(user),
-        target: { kind: 'instance', id: null },
-        outcome: 'success',
-        origin,
-        metadata: { settings: changed },
-      });
-    }
-    return view(await readEffective(tx, config), provider.name, true);
-  });
+  }
+  const changed = SANDBOX_SETTING_KEYS.filter(
+    (key) => key in update && !sameSettingValue(current[key], next[key]),
+  );
+  for (const key of changed) {
+    await writeInstallationSetting(tx, key, next[key] as never, user.id);
+  }
+  return changed;
 }
 
 /**

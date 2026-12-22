@@ -34,7 +34,7 @@ import { OrganizationPoliciesService } from '../organizations/organization-polic
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { selectedOrganization } from '../organizations/organization-access.js';
 import { AdminSandboxesService } from './admin-sandboxes.service.js';
-import { sandboxSettingsView, saveSandboxSettings, withSandboxSize } from './sandbox-settings.js';
+import { sandboxSettingsView, withSandboxSize } from './sandbox-settings.js';
 
 /**
  * Admin sandboxes API (docs/protocol.md, "Admin sandboxes"): the list for
@@ -88,13 +88,10 @@ export class AdminSandboxesController {
     @Body() body: unknown,
     @Req() request: Request,
   ): Promise<SandboxSettingsView> {
-    return saveSandboxSettings(
-      this.db,
-      this.config,
+    return this.sandboxes.saveSettings(
       user,
       parseInput(SandboxSettingsUpdateSchema, body),
       this.audit.origin(request),
-      this.provider,
     );
   }
 
