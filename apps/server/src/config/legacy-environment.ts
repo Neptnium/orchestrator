@@ -36,7 +36,7 @@ import { parseEgressAllowlist } from '../egress/egress-allowlist.js';
 export type LegacyVariableKind = 'constant' | 'setting';
 
 /** One variable that left the environment. */
-interface LegacyVariable<Value> {
+export interface LegacyVariable<Value> {
   /** What the variable became. */
   readonly kind: LegacyVariableKind;
   /** Reads a set value; a value it refuses is ignored. */
@@ -126,7 +126,7 @@ export const DOCKER_ORPHAN_STOP_MINUTES = 30;
  * here are a copy, used to tell a value an operator changed from one
  * written out with its default. A test compares the two.
  */
-const LEGACY_VARIABLES = {
+export const LEGACY_VARIABLES = {
   // Abuse guards and protocol limits.
   ORCH_MAX_USER_STREAMS: constant(100, integer(1, 10_000)),
   ORCH_MAX_TOKEN_STREAMS: constant(32, integer(1, 10_000)),
