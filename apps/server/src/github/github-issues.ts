@@ -33,6 +33,8 @@ const GitHubIssueDetail = z.object({
   comments: z.number().int().min(0).optional(),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
+  /** Why it was closed: `completed`, `not_planned`, `reopened` or `duplicate`. */
+  state_reason: z.string().nullish(),
 });
 
 const GitHubComment = z.object({
@@ -134,6 +136,10 @@ export function githubIssues(
         createdAt: comment.created_at,
       })),
       commentCount: extra.comments ?? null,
+      // GitHub draws a closed issue as completed unless it was closed as not planned.
+      ...(issue.status === 'closed'
+        ? { closedAs: extra.state_reason === 'not_planned' ? 'not_planned' : 'completed' }
+        : {}),
     } satisfies TrackerIssueDetail;
   };
 

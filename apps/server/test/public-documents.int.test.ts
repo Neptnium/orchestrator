@@ -61,6 +61,26 @@ describe('a public repository no connection serves', () => {
       comments: [],
       labels: ['bug'],
     });
+    open.issues.push(
+      {
+        id: 9003,
+        number: 3,
+        title: 'Fixed bug',
+        body: '',
+        state: 'closed',
+        stateReason: 'completed',
+        comments: [],
+      },
+      {
+        id: 9004,
+        number: 4,
+        title: 'Declined idea',
+        body: '',
+        state: 'closed',
+        stateReason: 'not_planned',
+        comments: [],
+      },
+    );
     database = await createTestDatabase();
     config = testConfig(database.url, {
       ORCH_GITHUB_APP_ID: fake.appId,
@@ -104,6 +124,18 @@ describe('a public repository no connection serves', () => {
       publicRead: true,
     });
     expect(fake.anonymousReads).toBeGreaterThan(before);
+  });
+
+  it('says how a closed issue was closed, for its icon and colour', async () => {
+    const session = await sessionOn('beam/server');
+    const read = (ref: number) =>
+      owner.json<SessionIssueDocument>(
+        'GET',
+        `/api/sessions/${session.id}/issue?ref=${String(ref)}`,
+      );
+    expect((await read(2)).closedAs).toBeUndefined();
+    expect(await read(3)).toMatchObject({ status: 'closed', closedAs: 'completed' });
+    expect(await read(4)).toMatchObject({ status: 'closed', closedAs: 'not_planned' });
   });
 
   it('says not found or private for a private repository, and shows nothing of it', async () => {

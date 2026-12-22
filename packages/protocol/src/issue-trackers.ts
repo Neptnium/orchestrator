@@ -177,6 +177,12 @@ export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
   /** Comments the tracker has in all; null when it does not say. */
   commentCount: z.int().min(0).nullable(),
   /**
+   * How a closed GitHub or GitLab issue was closed, for its icon and colour:
+   * `completed` (purple) or `not_planned` (grey). Optional: absent when open,
+   * for other trackers and from older servers.
+   */
+  closedAs: z.enum(['completed', 'not_planned']).optional(),
+  /**
    * True when no source control connection serves the repository and the
    * server read it anonymously, as anyone may read a public repository: the
    * view is read-only (no comment, review or merge). Absent otherwise, and

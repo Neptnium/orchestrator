@@ -73,7 +73,17 @@ describe('a public GitLab project no connection serves', () => {
       author: 'reporter',
       commentCount: 3,
     });
-    expect(fake.anonymousReads).toBe(2);
+    open.issues!.push({
+      id: 502,
+      iid: 3,
+      title: 'Done',
+      description: '',
+      state: 'closed',
+      labels: [],
+    });
+    // GitLab has no "not planned": closed is completed.
+    expect(await public_.issue(target, 3, signal)).toMatchObject({ closedAs: 'completed' });
+    expect(fake.anonymousReads).toBe(3);
   });
 
   it('says not found or private, never more, for a private project', async () => {

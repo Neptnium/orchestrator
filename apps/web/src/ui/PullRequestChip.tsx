@@ -1,23 +1,11 @@
-import type {
-  ChecksState,
-  PullRequestLink,
-  PullRequestPreview,
-  PullRequestState,
-  ReviewState,
-} from '@app/protocol';
+import type { ChecksState, PullRequestLink, PullRequestPreview, ReviewState } from '@app/protocol';
 import { formatRelativeTime } from '../lib/format';
 import { cx } from './cx';
+import { PULL_REQUEST_STATE_LOOK as STATES } from './document-state';
 import { Icon } from './Icon';
 import { RepositoryDocumentChip } from './RepositoryDocumentChip';
 import { StatusDot } from './StatusDot';
 import { type StatusTone, TONE_TEXT_CLASS } from './tone';
-
-const STATES: Record<PullRequestState, { label: string; tone: StatusTone }> = {
-  open: { label: 'Open', tone: 'green' },
-  draft: { label: 'Draft', tone: 'idle' },
-  merged: { label: 'Merged', tone: 'violet' },
-  closed: { label: 'Closed', tone: 'red' },
-};
 
 const CHECKS: Record<ChecksState, { label: string; tone: StatusTone }> = {
   none: { label: 'No checks', tone: 'idle' },
@@ -133,7 +121,8 @@ export function PullRequestChip({
     preview?.checks == null || preview.checks.state === 'none'
       ? null
       : CHECKS[preview.checks.state];
-  const label = `${number} ${preview?.title || repo}${state === null ? '' : `, ${state.label}`}${ci === null ? '' : `, ${ci.label}`}`;
+  // The state leads the name: the icon's shape and colour say it to sight.
+  const label = `${state === null ? 'Pull request' : `${state.label} pull request`} ${number} ${preview?.title || repo}${ci === null ? '' : `, ${ci.label}`}`;
   return (
     <RepositoryDocumentChip
       href={href}
@@ -145,7 +134,7 @@ export function PullRequestChip({
       onOpen={onOpen}
     >
       <Icon
-        name="pull-request"
+        name={state === null ? 'pull-request' : state.icon}
         size={13}
         className={cx('shrink-0', state === null ? 'text-ink-3' : TONE_TEXT_CLASS[state.tone])}
       />

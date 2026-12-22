@@ -107,6 +107,58 @@ const ICONS = {
       </>
     ),
   },
+  // States of a pull request or issue, as git hosts draw them (Lucide shapes).
+  'pull-request-draft': {
+    body: (
+      <>
+        <circle cx="18" cy="18" r="3" />
+        <circle cx="6" cy="6" r="3" />
+        <path d="M18 6V5M18 11v-1M6 9v12" />
+      </>
+    ),
+  },
+  'pull-request-closed': {
+    body: (
+      <>
+        <circle cx="6" cy="6" r="3" />
+        <circle cx="18" cy="18" r="3" />
+        <path d="M6 9v12M21 3l-6 6M21 9l-6-6M18 11.5V15" />
+      </>
+    ),
+  },
+  merge: {
+    body: (
+      <>
+        <circle cx="18" cy="18" r="3" />
+        <circle cx="6" cy="6" r="3" />
+        <path d="M6 21V9a9 9 0 0 0 9 9" />
+      </>
+    ),
+  },
+  'issue-open': {
+    body: (
+      <>
+        <circle cx="12" cy="12" r="10" />
+        <circle cx="12" cy="12" r="1" />
+      </>
+    ),
+  },
+  'issue-closed': {
+    body: (
+      <>
+        <circle cx="12" cy="12" r="10" />
+        <path d="m9 12 2 2 4-4" />
+      </>
+    ),
+  },
+  'issue-skipped': {
+    body: (
+      <>
+        <circle cx="12" cy="12" r="10" />
+        <path d="M9 15l6-6" />
+      </>
+    ),
+  },
   'chevron-down': { body: <path d="m6 9 6 6 6-6" /> },
   'chevron-right': { body: <path d="m9 6 6 6-6 6" /> },
   'chevron-up': { body: <path d="m6 15 6-6 6 6" /> },

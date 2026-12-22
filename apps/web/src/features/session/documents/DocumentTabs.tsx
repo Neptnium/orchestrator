@@ -1,13 +1,24 @@
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, type ReactNode } from 'react';
 import { cx } from '../../../ui/cx';
+import {
+  type DocumentStateLook,
+  ISSUE_STATE_LOOK,
+  issueStateOf,
+  PULL_REQUEST_STATE_LOOK,
+} from '../../../ui/document-state';
 import { Icon } from '../../../ui/Icon';
+import { TONE_TEXT_CLASS } from '../../../ui/tone';
+import { pullRequestQuery } from '../panels/info/queries';
+import { pullRequestDocumentQuery, sessionIssueQuery } from './queries';
 import {
   documentKey,
   documentLabel,
   documentLocation,
   documentTitle,
   type DocumentRef,
+  issueRefOf,
 } from './document-ref';
 import { addOpenDocument, useDocumentNavigation, useOpenDocuments } from './open-documents';
 
@@ -46,12 +57,62 @@ export function IssueGlyph({ size = 14, className }: { size?: number; className?
 }
 
 /**
- * The glyph of a document's kind.
+ * The state of a pull request or issue tab, from the queries its view already
+ * filled: no request of its own (the cache only), so a tab of a document not
+ * read yet keeps its kind's neutral glyph until the view reads it.
  *
- * @param props - The document.
+ * @param sessionId - The session.
+ * @param doc - The document.
+ * @returns How its state is drawn, or null when unknown.
+ */
+function useDocumentStateLook(sessionId: string, doc: DocumentRef): DocumentStateLook | null {
+  const cacheOnly = { enabled: false } as const;
+  const stored = useQuery({ ...pullRequestQuery(sessionId), ...cacheOnly });
+  const pull = useQuery({
+    ...pullRequestDocumentQuery(sessionId, doc.kind === 'pull' ? doc.number : undefined),
+    ...cacheOnly,
+  });
+  const linked = useQuery({ ...sessionIssueQuery(sessionId), ...cacheOnly });
+  const other = useQuery({
+    ...sessionIssueQuery(sessionId, false, doc.kind === 'issue' ? doc.ref : undefined),
+    ...cacheOnly,
+  });
+  if (doc.kind === 'pull') {
+    const own =
+      stored.data?.kind === 'found' && stored.data.pullRequest.number === doc.number
+        ? stored.data.pullRequest
+        : undefined;
+    const state = own?.state ?? pull.data?.detail?.state;
+    return state === undefined ? null : PULL_REQUEST_STATE_LOOK[state];
+  }
+  if (doc.kind === 'issue') {
+    const issue =
+      linked.data != null && issueRefOf(linked.data.key) === doc.ref ? linked.data : other.data;
+    const state = issue == null ? null : issueStateOf(issue);
+    return state === null ? null : ISSUE_STATE_LOOK[state];
+  }
+  return null;
+}
+
+/**
+ * The glyph of a document: its state's icon and colour for a pull request or
+ * issue whose state is known, else its kind's.
+ *
+ * @param props - The document and, for a tab, its state.
  * @returns The icon.
  */
-export function DocumentIcon({ doc }: { doc: DocumentRef }): ReactNode {
+export function DocumentIcon({
+  doc,
+  look = null,
+}: {
+  doc: DocumentRef;
+  look?: DocumentStateLook | null;
+}): ReactNode {
+  if (look !== null) {
+    return (
+      <Icon name={look.icon} size={14} className={cx('flex-none', TONE_TEXT_CLASS[look.tone])} />
+    );
+  }
   if (doc.kind === 'issue') return <IssueGlyph />;
   return (
     <Icon
@@ -109,7 +170,7 @@ export function DocumentTabs({
                 title={documentTitle(doc)}
                 className="flex min-w-0 items-center gap-2 text-inherit no-underline"
               >
-                <DocumentIcon doc={doc} />
+                <TabGlyph sessionId={sessionId} doc={doc} />
                 <span className="clip min-w-0">{label}</span>
                 <span className="sr-only">, {documentTitle(doc)}</span>
               </Link>
@@ -128,5 +189,20 @@ export function DocumentTabs({
         );
       })}
     </ul>
+  );
+}
+
+/**
+ * A tab's glyph, with its document's state and the state in words for screen readers.
+ * @param props - The session and the tab's document.
+ * @returns The glyph.
+ */
+function TabGlyph({ sessionId, doc }: { sessionId: string; doc: DocumentRef }) {
+  const look = useDocumentStateLook(sessionId, doc);
+  return (
+    <>
+      <DocumentIcon doc={doc} look={look} />
+      {look !== null && <span className="sr-only">{look.label}</span>}
+    </>
   );
 }

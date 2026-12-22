@@ -252,6 +252,7 @@ export class IssueDetailService {
                 ];
           }),
           commentCount: issue.commentCount,
+          ...(issue.closedAs === undefined ? {} : { closedAs: issue.closedAs }),
           readAt: new Date().toISOString(),
         });
       });

@@ -1,11 +1,17 @@
-import { PullRequestDocumentSchema, SessionIssueDocumentSchema } from '@app/protocol';
+import {
+  PullRequestDocumentSchema,
+  type PullRequestState,
+  SessionIssueDocumentSchema,
+} from '@app/protocol';
 import { makeEvent } from '../../../../fixtures.ts';
 import type { FixtureContribution, MockResponse } from '../../contracts.ts';
 import { error, json } from '../../responses.ts';
 import { speedTrapPullRequest } from '../panels/info/data.ts';
+import { sessionDetail, workerBySlug } from '../../shared/sessions.ts';
 import {
   BEAM_VOICE_REPO,
   beamVoiceSessionDetail,
+  ISSUE_SESSION_SLUG,
   issueSessionId,
   longIssue,
   sampleIssue,
@@ -50,6 +56,12 @@ declare module '../../contracts.ts' {
     documentPullRequest?: 'error' | 'no-files' | 'empty' | 'public';
     /** Replays the adjacent PR and issue links in the BeamVoice example. */
     beamVoiceLinks?: boolean;
+    /**
+     * Replays, in the BeamVoice example, links to a pull request in each of
+     * the four states (open, draft, merged, closed) and an issue in each of
+     * the three (open, completed, not planned).
+     */
+    documentStates?: boolean;
   }
 }
 
@@ -103,16 +115,54 @@ function documentResponse(
   }
 }
 
+/**
+ * The `documentStates` example's session: the issue worker as REST and the
+ * stream both describe it, so its links are in its own repository on every
+ * layout.
+ * @returns Its detail, at the end of the example's two events.
+ */
+function statesSession() {
+  return { ...sessionDetail(workerBySlug(ISSUE_SESSION_SLUG)), lastSeq: 2 };
+}
+
+/**
+ * The web address of the `documentStates` example's repository.
+ * @returns The repository URL without `.git`.
+ */
+function statesRepository(): string {
+  return (statesSession().repoUrl ?? '').replace(/\.git$/, '');
+}
+
+/** The pull request states of the `documentStates` example, by number. */
+const STATE_PULLS = { 11: 'open', 12: 'draft', 13: 'merged', 14: 'closed' } as const;
+
+/** The issue states of the `documentStates` example, by number. */
+const STATE_ISSUES = {
+  21: { status: 'open', title: 'Echo on long calls' },
+  22: { status: 'closed', closedAs: 'completed', title: 'Reconnect after a network drop' },
+  23: { status: 'closed', closedAs: 'not_planned', title: 'Voice changer presets' },
+} as const;
+
 export default {
-  eventStreams: ({ beamVoiceLinks }) => {
-    if (beamVoiceLinks !== true) return {};
-    const status = beamVoiceSessionDetail();
+  eventStreams: ({ beamVoiceLinks, documentStates }) => {
+    if (beamVoiceLinks !== true && documentStates !== true) return {};
+    const status = documentStates === true ? statesSession() : beamVoiceSessionDetail();
+    const repository = statesRepository();
     const events = [
       makeEvent(1, 'turn.started', { turnId: 'repository-links' }),
       makeEvent(2, 'assistant.delta', {
         turnId: 'repository-links',
         messageId: 'repository-links-reply',
-        text: `PR : ${BEAM_VOICE_REPO}/pull/3 — Issue : ${BEAM_VOICE_REPO}/issues/2`,
+        text:
+          documentStates === true
+            ? [
+                'Pull requests:',
+                ...Object.keys(STATE_PULLS).map((number) => `- ${repository}/pull/${number}`),
+                '',
+                'Issues:',
+                ...Object.keys(STATE_ISSUES).map((number) => `- ${repository}/issues/${number}`),
+              ].join('\n')
+            : `PR : ${BEAM_VOICE_REPO}/pull/3 — Issue : ${BEAM_VOICE_REPO}/issues/2`,
       }),
     ];
     return {
@@ -134,9 +184,47 @@ export default {
   routes: [
     {
       method: 'GET',
+      path: /^\/api\/projects\/[^/]+\/pull-requests\/lookup$/,
+      // The chips' previews: by state in the documentStates example, unknown otherwise.
+      respond: (request, options) =>
+        json(
+          200,
+          request.searchParams.getAll('url').map((url) => {
+            const number = Number(url.slice(`${statesRepository()}/pull/`.length));
+            const state = (STATE_PULLS as Partial<Record<number, PullRequestState>>)[number];
+            return options.documentStates !== true || state === undefined
+              ? null
+              : {
+                  title: `${state[0]!.toUpperCase()}${state.slice(1)}: audio pipeline change`,
+                  state,
+                  head: `feature/${state}`,
+                  base: 'main',
+                  author: 'beam-dev',
+                  checks: null,
+                  reviewState: 'none',
+                  updatedAt: '2026-12-20T10:00:00.000Z',
+                };
+          }),
+        ),
+    },
+    {
+      method: 'GET',
       path: /^\/api\/sessions\/([^/]+)\/issue$/,
-      respond: (request, options, match) =>
-        request.searchParams.get('ref') === '2'
+      respond: (request, options, match) => {
+        const ref = request.searchParams.get('ref');
+        const state = (
+          STATE_ISSUES as Partial<Record<number, (typeof STATE_ISSUES)[keyof typeof STATE_ISSUES]>>
+        )[Number(ref)];
+        if (options.documentStates === true && state !== undefined) {
+          return json(200, {
+            ...repositoryIssue,
+            id: `${ref}:90${ref}`,
+            key: `#${ref}`,
+            url: `${statesRepository()}/issues/${ref}`,
+            ...state,
+          });
+        }
+        return request.searchParams.get('ref') === '2'
           ? json(
               200,
               options.beamVoiceLinks === true
@@ -147,7 +235,8 @@ export default {
                   }
                 : repositoryIssue,
             )
-          : issueResponse(decodeURIComponent(match[1]!), options.documentIssue),
+          : issueResponse(decodeURIComponent(match[1]!), options.documentIssue);
+      },
     },
     {
       method: 'GET',

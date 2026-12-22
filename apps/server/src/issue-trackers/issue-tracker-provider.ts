@@ -34,6 +34,11 @@ export interface TrackerIssueDetail extends TrackerIssue {
   comments: TrackerIssueCommentEntry[];
   /** Comments the issue has in all; null when unknown. */
   commentCount: number | null;
+  /**
+   * How a closed issue was closed, on a git host that tells (GitHub):
+   * completed or not planned. Absent when open or unknown.
+   */
+  closedAs?: 'completed' | 'not_planned';
 }
 
 /** An open issue listed by label, with what a Task Sync rule filters on. */

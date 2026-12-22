@@ -273,6 +273,8 @@ export class PublicRepositoryReader {
         // Comments need another call; the count says how many there are.
         comments: [],
         commentCount: raw.user_notes_count ?? null,
+        // GitLab has no "not planned": a closed issue is completed.
+        ...(raw.state === 'closed' ? { closedAs: 'completed' as const } : {}),
       };
     });
   }

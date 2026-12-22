@@ -158,6 +158,8 @@ export interface FakeIssue {
   labels?: string[];
   /** Logins of the assignees (none when absent). */
   assignees?: string[];
+  /** Why a closed issue was closed (`completed`, `not_planned`). */
+  stateReason?: string;
 }
 
 /** A file a fake pull request changes, as `GET /pulls/{number}/files` lists it. */
@@ -1279,6 +1281,7 @@ export class FakeGitHub {
       title: issue.title,
       body: issue.body,
       state: issue.state,
+      state_reason: issue.stateReason ?? null,
       html_url: `${this.web}/${repository.owner}/${repository.name}/issues/${String(issue.number)}`,
       user: { login: 'octocat' },
       labels: (issue.labels ?? []).map((name) => ({ name })),

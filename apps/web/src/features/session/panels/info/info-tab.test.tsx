@@ -108,7 +108,10 @@ describe('Info tab', () => {
     await waitFor(() => hasText(speedTrapPullRequest.title, pr));
     expect(hasText('ao/speed-trap/root → main', pr)).toBe(true);
     expect(named<HTMLAnchorElement>('a', 'PR #95')?.href).toBe(speedTrapPullRequest.url);
-    expect(hasText('open', pr)).toBe(true);
+    expect(hasText('Open', pr)).toBe(true);
+    // The state's icon and colour, as on the chips and the view.
+    const glyph = pr.querySelector('svg[data-icon="pull-request"]');
+    expect(glyph?.getAttribute('class')).toContain('text-green');
     expect(hasText('cctf-maintainer', pr)).toBe(true);
     expect(hasText('50 files · +862', pr)).toBe(true);
     expect(hasText('Checks running', pr)).toBe(true);

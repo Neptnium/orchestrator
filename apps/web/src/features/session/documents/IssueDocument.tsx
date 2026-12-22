@@ -7,7 +7,10 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { errorMessage } from '../../../lib/http';
 import { formatRelativeTime } from '../../../lib/format';
+import { cx } from '../../../ui/cx';
+import { ISSUE_STATE_LOOK, issueStateOf } from '../../../ui/document-state';
 import { Icon } from '../../../ui/Icon';
+import { TONE_TEXT_CLASS } from '../../../ui/tone';
 import { PanelMessage } from '../panels/files/PanelMessage';
 import { AgentText } from '../timeline/AgentText';
 import { issueRefOf } from './document-ref';
@@ -83,6 +86,8 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
     return <div className="flex min-h-0 flex-1 flex-col">{message}</div>;
   }
 
+  const state = issueStateOf(issue);
+  const look = state === null ? null : ISSUE_STATE_LOOK[state];
   const more =
     issue.commentCount !== null && issue.commentCount > issue.comments.length
       ? issue.commentCount - issue.comments.length
@@ -92,10 +97,22 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
       <article className="mx-auto flex w-full max-w-[880px] min-w-0 flex-col gap-5 px-6 pt-6 pb-10 mobile:px-4 mobile:pt-4">
         <header className="flex min-w-0 flex-col gap-2.5">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-            <span className="inline-flex items-center gap-1.5 rounded-pill bg-selected px-2 py-0.5 text-meta font-medium text-ink-2">
-              <IssueGlyph size={12} />
-              {issue.status ?? 'Issue'}
-            </span>
+            {look === null ? (
+              <span className="inline-flex items-center gap-1.5 rounded-pill bg-selected px-2 py-0.5 text-meta font-medium text-ink-2">
+                <IssueGlyph size={12} />
+                {issue.status ?? 'Issue'}
+              </span>
+            ) : (
+              <span
+                className={cx(
+                  'inline-flex items-center gap-1.5 rounded-pill bg-selected px-2 py-0.5 text-meta font-medium',
+                  TONE_TEXT_CLASS[look.tone],
+                )}
+              >
+                <Icon name={look.icon} size={12} />
+                {look.label}
+              </span>
+            )}
             <span className="text-secondary text-ink-3">{issue.key}</span>
             <a
               href={issue.url}
