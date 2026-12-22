@@ -9,6 +9,7 @@ import {
   killSwitchPath,
   runnerAgentLoginResultPath,
   type Me,
+  SANDBOX_SETTINGS_ROUTE,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -162,7 +163,8 @@ describe('model catalog refresh', () => {
   });
 
   it('reserves one sandbox for a CLI probe and stops probes when the kill switch engages', async () => {
-    test.config.sandbox.maxActive = 1;
+    // The limit is a setting (Settings › Sandboxes): saved like an administrator would.
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.maxRunning': 1 });
     const owner = await test.api.json<Me>('GET', '/api/auth/me');
     const organization = owner.currentOrganization;
     if (organization == null) throw new Error('Missing test organization');

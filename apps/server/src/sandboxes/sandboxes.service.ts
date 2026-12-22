@@ -78,6 +78,7 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
 import { sandboxResizeFloor } from '../sandbox/sandbox-resources.js';
 import { idleCandidates, sleepConfirmed } from './idle-queries.js';
+import { readSandboxSettings, readSandboxSettingsAtStart } from './sandbox-settings.js';
 import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
@@ -179,16 +180,18 @@ export class SandboxesService {
    *
    * @remarks
    * Only the flags of servers that are gone are cleared: with several
-   * servers, the runners another live server holds stay connected.
+   * servers, the runners another live server holds stay connected. The
+   * workers' concurrency follows the sandbox settings read here: a change
+   * on Settings › Sandboxes reaches it at the next start.
    */
   async start(): Promise<void> {
     await this.releaseGoneRunners();
-    const customImages =
-      this.config.sandbox.dockerfileBuilds || this.config.sandbox.allowedRegistries.size > 0;
+    const settings = await readSandboxSettingsAtStart(this.db, this.config, this.logger);
+    const customImages = settings.dockerfileBuilds || settings.allowedRegistries.size > 0;
     await this.jobs.work(
       'sandbox.provision',
       (data, job) => this.provision(data, job),
-      customImages ? Math.min(3, this.config.sandbox.maxActive) : 1,
+      customImages ? Math.min(3, settings.maxActive) : 1,
     );
     await this.jobs.work('sandbox.sleep', (data, job) => this.sleepSandbox(data, job));
     await this.jobs.work('sandbox.reset', (data, job) => this.startAfterReset(data.sandboxId, job));
@@ -196,7 +199,7 @@ export class SandboxesService {
     await this.jobs.work(
       'sandbox.stop',
       (data, job) => this.stopForSession(data, job),
-      this.config.sandbox.maxActive,
+      settings.maxActive,
     );
     this.monitorTimer = setInterval(
       () => void this.monitorTick(),
@@ -673,8 +676,9 @@ export class SandboxesService {
     lock: boolean,
   ) {
     const { layers, settings, session } = await this.policies.forSandbox(db, sandbox.id, lock);
+    const installation = await readSandboxSettings(db, this.config);
     const violations = [
-      ...projectPolicyViolations(layers, settings, this.config),
+      ...projectPolicyViolations(layers, settings, this.config, installation),
       ...imagePolicyViolations(layers, sandbox.image_source),
       ...(session === undefined
         ? []
@@ -695,8 +699,8 @@ export class SandboxesService {
         );
       }
     }
-    const defaults = sandboxResourcesFor(layers, limits, this.config);
-    const profile = sandboxProfileFor(layers, this.config.sandbox.profile);
+    const defaults = sandboxResourcesFor(layers, limits, this.config, installation);
+    const profile = sandboxProfileFor(layers, installation.profile);
     if (
       !sandbox.resources_resized ||
       sandbox.resource_cpus === null ||
@@ -705,7 +709,7 @@ export class SandboxesService {
       return { resources: defaults, profile };
     }
     // A resized sandbox wakes with its granted limits, within the current approval maximum.
-    const maximum = resolveSandboxTiers(layers, limits, this.config).tiers.approvalMax;
+    const maximum = resolveSandboxTiers(layers, limits, installation).tiers.approvalMax;
     const minimum = sandboxResizeFloor(defaults);
     const cpuCap = maximum.cpus;
     const memoryCap = maximum.memoryBytes;
@@ -1549,7 +1553,7 @@ export class SandboxesService {
               userId: sandbox.owner_id,
             },
             await this.policies.layers(tx, sandbox.organization_id, true),
-            this.config.sandbox.maxActive,
+            (await readSandboxSettings(tx, this.config)).maxActive,
             'wake',
           );
         } catch (error) {
@@ -1699,7 +1703,7 @@ export class SandboxesService {
       });
       if (requested) this.commands.notify(sandboxId);
     }
-    const minutes = this.config.sandbox.idleStopMinutes;
+    const { idleStopMinutes: minutes } = await readSandboxSettings(this.db, this.config);
     for (const { sandboxId } of await idleCandidates(this.db, minutes)) {
       const requested = await this.db.transaction().execute(async (tx) => {
         const sandbox = await this.lockForEnd(tx, sandboxId, true);
@@ -1993,7 +1997,7 @@ export class SandboxesService {
           userId: sandbox.owner_id,
         },
         await this.policies.layers(tx, sandbox.organization_id, true),
-        this.config.sandbox.maxActive,
+        (await readSandboxSettings(tx, this.config)).maxActive,
         'wake',
       );
     } catch (error) {

@@ -15,10 +15,13 @@ import {
   agentAllowlistViolation,
   effectiveApprovalsToMerge,
   parseEgressRule,
+  defaultInstallationSettings,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { type AppConfig, loadConfig } from '../config/config.js';
+import { type SandboxSettings, sandboxSettingsFrom } from '../sandboxes/sandbox-settings.js';
+import { sandboxesArea } from '../settings/areas/sandboxes.js';
 import { foldInstancePolicy } from '../db/migrations/0938-merge-instance-policy.js';
 import {
   type SandboxTierResolution,
@@ -116,6 +119,10 @@ const refused = (violations: readonly PolicyViolation[]) =>
 const config = (env: Record<string, string> = {}): AppConfig =>
   loadConfig({ ORCH_DATABASE_URL: 'postgres://unused', NODE_ENV: 'production', ...env });
 
+/** The sandbox settings an installation with this configuration imports into the store. */
+const sandboxOf = (appConfig: AppConfig): SandboxSettings =>
+  sandboxSettingsFrom({ ...defaultInstallationSettings(), ...sandboxesArea.fromConfig(appConfig) });
+
 const settings = (input: unknown = {}): ProjectSettings => ProjectSettingsSchema.parse(input);
 
 describe('allowedAgents', () => {
@@ -183,8 +190,24 @@ describe.each(['requireRestrictedEgress', 'requireHardenedSandbox'] as const)('%
     // An open-egress Kubernetes server without a pod PID limit breaks both requirements.
     const server = config({ ORCH_SANDBOX_PROVIDER: 'kubernetes' });
     expect(
-      refused(projectPolicyViolations(after(layers[0]!, layers[1]!), settings(), server)),
-    ).toEqual(refused(projectPolicyViolations(before(layers[0]!, layers[1]!), settings(), server)));
+      refused(
+        projectPolicyViolations(
+          after(layers[0]!, layers[1]!),
+          settings(),
+          server,
+          sandboxOf(server),
+        ),
+      ),
+    ).toEqual(
+      refused(
+        projectPolicyViolations(
+          before(layers[0]!, layers[1]!),
+          settings(),
+          server,
+          sandboxOf(server),
+        ),
+      ),
+    );
     expect(sandboxProfileFor(after(layers[0]!, layers[1]!), 'standard')).toBe(
       sandboxProfileFor(before(layers[0]!, layers[1]!), 'standard'),
     );
@@ -520,7 +543,7 @@ describe('sandboxResources', () => {
           for (const project of projects) {
             const projectLimits = limits(project);
             expect(
-              resolveSandboxTiers(folded, projectLimits, appConfig).tiers,
+              resolveSandboxTiers(folded, projectLimits, sandboxOf(appConfig)).tiers,
               JSON.stringify({ instanceTiers, organizationTiers, project }),
             ).toEqual(
               legacyResolveSandboxTiers(before(instance, organization), projectLimits, appConfig)
@@ -546,7 +569,12 @@ describe('sandboxResources', () => {
         withField('sandboxResources', organization),
       ] as const;
       const resources = (policies: PolicyLayers) => {
-        const { pidsLimit, diskBytes } = sandboxResourcesFor(policies, undefined, pidsServer);
+        const { pidsLimit, diskBytes } = sandboxResourcesFor(
+          policies,
+          undefined,
+          pidsServer,
+          sandboxOf(pidsServer),
+        );
         return { pidsLimit, diskBytes };
       };
       // `legacy` only differs from the current resolver in the tiers, not in these caps.
@@ -555,9 +583,23 @@ describe('sandboxResources', () => {
       );
       const project = settings({ sandboxResources: { pidsLimit: 200, diskBytes: 8 * GIB } });
       expect(
-        refused(projectPolicyViolations(after(layers[0], layers[1]), project, pidsServer)),
+        refused(
+          projectPolicyViolations(
+            after(layers[0], layers[1]),
+            project,
+            pidsServer,
+            sandboxOf(pidsServer),
+          ),
+        ),
       ).toEqual(
-        refused(projectPolicyViolations(before(layers[0], layers[1]), project, pidsServer)),
+        refused(
+          projectPolicyViolations(
+            before(layers[0], layers[1]),
+            project,
+            pidsServer,
+            sandboxOf(pidsServer),
+          ),
+        ),
       );
     }
   });

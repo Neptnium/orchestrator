@@ -2360,6 +2360,17 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('PATCH', '/api/settings/agents', 'instance', 'instance.model_routing.manage', 'new'),
   route('GET', '/api/settings/sign-in', 'instance', 'instance.sso.read', 'new'),
   route('PATCH', '/api/settings/sign-in', 'instance', 'instance.sso.manage', 'new'),
+  // Organization administrators read the sandbox settings next to the
+  // policy's size tiers; only an instance administrator changes them.
+  route('GET', '/api/settings/sandboxes', 'audit_filter', 'sandboxes.read', 'new'),
+  route('PUT', '/api/settings/sandboxes', 'instance', 'instance.policies.manage', 'new'),
+  route(
+    'PUT',
+    '/api/organizations/:id/policies/sandbox-size',
+    'organization',
+    'organization.policies.manage',
+    'new',
+  ),
   // Sessions.
   route('GET', '/api/sessions', 'project_filter', 'session.read'),
   route('POST', '/api/sessions', 'body_project', 'session.create'),

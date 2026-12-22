@@ -26,6 +26,7 @@ import { apiError } from '../common/api-error.js';
 import type { AppConfig } from '../config/config.js';
 import type { DbOrTx } from '../db/database.js';
 import type { SandboxResources } from '../sandbox/sandbox-provider.js';
+import type { SandboxSettings } from '../sandboxes/sandbox-settings.js';
 
 // CPU and memory are tiers. Project values above a policy tier are clamped, not refused.
 const RESOURCE_FIELDS = ['diskBytes', 'pidsLimit'] as const;
@@ -152,12 +153,14 @@ export function mcpPolicyViolations(
  * @param layers - Applicable policies.
  * @param settings - Project settings with legacy defaults filled in.
  * @param config - Deployment capabilities and defaults.
+ * @param sandbox - The installation's sandbox settings (its process limit).
  * @returns The violations that would block a session.
  */
 export function projectPolicyViolations(
   layers: PolicyLayers,
   settings: ProjectSettings | null,
   config: AppConfig,
+  sandbox: Pick<SandboxSettings, 'pidsLimit'>,
 ): PolicyViolation[] {
   const violations = [
     ...imagePolicyViolations(layers, settings?.sandboxImage ?? null),
@@ -188,7 +191,7 @@ export function projectPolicyViolations(
       policy.requireHardenedSandbox === true &&
       config.sandbox.provider === 'kubernetes' &&
       (config.sandbox.kubernetes.podPidsLimit === undefined ||
-        config.sandbox.kubernetes.podPidsLimit > config.sandbox.pidsLimit)
+        config.sandbox.kubernetes.podPidsLimit > sandbox.pidsLimit)
     ) {
       violations.push({
         scope,
@@ -281,8 +284,9 @@ function lowest(candidates: readonly (Candidate | undefined)[]): Candidate {
  * Resolves the three CPU and memory tiers of a sandbox.
  *
  * The organization's policy sets each tier up to the installation ceiling
- * (`ORCH_SANDBOX_RESOURCE_MAX`). An unset default is the installation's
- * starting value (`ORCH_SANDBOX_CPUS`, `ORCH_SANDBOX_MEMORY_MB`), an unset
+ * (`sandboxes.resourceMax`, Settings › Sandboxes). An unset default is the
+ * installation's starting value (`sandboxes.defaultCpus`,
+ * `sandboxes.defaultMemoryBytes`), an unset
  * automatic maximum is the larger of that starting value and the
  * organization's default, and an unset approval maximum is the ceiling. A
  * project's values only lower a tier. Each tier is then capped by the one
@@ -295,13 +299,13 @@ function lowest(candidates: readonly (Candidate | undefined)[]): Candidate {
  * as it did with two layers.
  * @param layers - The applicable policy.
  * @param settings - Optional project limits.
- * @param config - Installation starting values and ceiling.
+ * @param sandbox - Installation starting values and ceiling.
  * @returns The effective tiers with the scope of each value.
  */
 export function resolveSandboxTiers(
   layers: PolicyLayers,
   settings: SandboxResourceLimits | undefined,
-  config: AppConfig,
+  sandbox: Pick<SandboxSettings, 'cpus' | 'memoryBytes' | 'resourceMax'>,
 ): SandboxTierResolution {
   const organization = layers.find(({ scope }) => scope === 'organization')?.policy
     .sandboxResources;
@@ -329,8 +333,8 @@ export function resolveSandboxTiers(
   for (const resource of SANDBOX_TIER_RESOURCES) {
     const own = (tier: SandboxResourceTier) => from(organization, 'organization', tier, resource);
     const project = (tier: SandboxResourceTier) => from(settings, 'project', tier, resource);
-    const ceiling: Candidate = [config.sandbox.resourceMax[resource], 'installation'];
-    const installation: Candidate = [config.sandbox[resource], 'installation'];
+    const ceiling: Candidate = [sandbox.resourceMax[resource], 'installation'];
+    const installation: Candidate = [sandbox[resource], 'installation'];
     const seed = own('default') ?? installation;
     const approval = lowest([own('approvalMax'), project('approvalMax'), ceiling]);
     const auto = lowest([
@@ -381,13 +385,15 @@ export function sandboxTierRefusals(
  * Resolves the limits passed to the sandbox provider and custom build.
  * @param layers - Applicable policies.
  * @param settings - Optional project overrides.
- * @param config - Installation resource limits.
+ * @param config - Deployment capabilities (the volume size of Kubernetes sandboxes).
+ * @param sandbox - The installation's sandbox settings.
  * @returns The default tier's CPU and memory and the smallest disk and process limits.
  */
 export function sandboxResourcesFor(
   layers: PolicyLayers,
   settings: SandboxResourceLimits | undefined,
   config: AppConfig,
+  sandbox: Pick<SandboxSettings, 'cpus' | 'memoryBytes' | 'resourceMax' | 'pidsLimit'>,
 ): SandboxResources {
   const limit = (field: (typeof RESOURCE_FIELDS)[number], fallback: number) =>
     Math.min(
@@ -396,11 +402,11 @@ export function sandboxResourcesFor(
       ...layers.map(({ policy }) => policy.sandboxResources?.[field] ?? Infinity),
     );
   const diskBytes = limit('diskBytes', Infinity);
-  const starting = resolveSandboxTiers(layers, settings, config).tiers.default;
+  const starting = resolveSandboxTiers(layers, settings, sandbox).tiers.default;
   return {
     cpus: starting.cpus,
     memoryBytes: starting.memoryBytes,
-    pidsLimit: limit('pidsLimit', config.sandbox.pidsLimit),
+    pidsLimit: limit('pidsLimit', sandbox.pidsLimit),
     ...(Number.isFinite(diskBytes)
       ? { diskBytes: Math.min(diskBytes, config.sandbox.kubernetes.volumeMiB * 1024 ** 2) }
       : {}),

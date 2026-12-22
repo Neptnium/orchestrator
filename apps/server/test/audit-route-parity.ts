@@ -373,6 +373,10 @@ const delegated = new Map<string, AuditDelegate>([
       ] as const,
   ),
   [
+    'PUT /api/settings/sandboxes',
+    delegate('sandboxes', 'saveSettings', AdminSandboxesService.prototype),
+  ],
+  [
     'POST /api/agent-accounts/logins',
     delegate('logins', 'begin', AgentLoginsService.prototype, loginAudit),
   ],

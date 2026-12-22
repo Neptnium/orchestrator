@@ -1,0 +1,74 @@
+import {
+  GIB,
+  INSTALLATION_SETTINGS,
+  SANDBOX_SETTING_KEYS,
+  type SandboxSettingKey,
+  type SandboxSettingOrigin,
+  type SandboxSettingsView,
+  SandboxSettingsViewSchema,
+} from '@app/protocol';
+import { resourceCeiling } from '../sandbox-resources/data.ts';
+
+const variables = Object.fromEntries(
+  SANDBOX_SETTING_KEYS.map((key) => [key, INSTALLATION_SETTINGS[key].legacyVariable]),
+) as Record<SandboxSettingKey, string>;
+
+const origins = (
+  set: Partial<Record<SandboxSettingKey, SandboxSettingOrigin>>,
+): Record<SandboxSettingKey, SandboxSettingOrigin> =>
+  Object.fromEntries(SANDBOX_SETTING_KEYS.map((key) => [key, set[key] ?? 'default'])) as Record<
+    SandboxSettingKey,
+    SandboxSettingOrigin
+  >;
+
+/**
+ * An upgraded installation, as its instance administrator sees it: the
+ * ceiling and the registries came from its environment, the idle stop was
+ * saved on the page. The ceiling is the one the policy fixtures use.
+ */
+export const sandboxSettings: SandboxSettingsView = SandboxSettingsViewSchema.parse({
+  values: {
+    'sandboxes.defaultCpus': 2,
+    'sandboxes.defaultMemoryBytes': 2 * GIB,
+    'sandboxes.resourceMax': resourceCeiling,
+    'sandboxes.pidsLimit': 512,
+    'sandboxes.maxRunning': 12,
+    'sandboxes.idleStopMinutes': 30,
+    'sandboxes.isolation': 'standard',
+    'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'],
+    'sandboxes.dockerfileBuilds': false,
+  },
+  origins: origins({
+    'sandboxes.resourceMax': 'imported',
+    'sandboxes.maxRunning': 'imported',
+    'sandboxes.imageRegistries': 'imported',
+    'sandboxes.idleStopMinutes': 'user',
+  }),
+  variables,
+  ceiling: resourceCeiling,
+  provider: 'docker',
+  canManage: true,
+});
+
+/** The same settings for an organization administrator: read only. */
+export const sandboxSettingsReadOnly: SandboxSettingsView = SandboxSettingsViewSchema.parse({
+  ...sandboxSettings,
+  canManage: false,
+});
+
+/**
+ * A fresh installation: every value at its default, so the largest sandbox
+ * is the starting size.
+ */
+export const sandboxSettingsDefaults: SandboxSettingsView = SandboxSettingsViewSchema.parse({
+  ...sandboxSettings,
+  values: {
+    ...sandboxSettings.values,
+    'sandboxes.resourceMax': null,
+    'sandboxes.maxRunning': 5,
+    'sandboxes.idleStopMinutes': 0,
+    'sandboxes.imageRegistries': [],
+  },
+  origins: origins({}),
+  ceiling: { cpus: 2, memoryBytes: 2 * GIB },
+});
