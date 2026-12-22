@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type AgentAccountHolder,
+  agentAccountHolderSentence,
   type AgentCatalogRefresh,
   type AgentModel,
   KILL_SWITCH_ERROR_CODE,
@@ -11,6 +13,7 @@ import type { JobWithMetadata } from 'pg-boss';
 import { checkQuotas, lockSandboxCapacity } from '../budgets/budget-accounting.js';
 import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { apiError } from '../common/api-error.js';
+import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { AgentAccountRow } from '../db/schema.js';
@@ -25,11 +28,12 @@ import {
   usableAgentAccounts,
 } from './agent-account-access.js';
 import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
+import { AgentLoginsService } from './agent-logins.service.js';
 import {
-  accountHasMountedHome,
-  accountHasRunningSession,
+  accountHolder,
   BUSY_CATALOG_SESSION_STATUSES,
   CLI_CATALOG_MANAGEMENT_REQUIRED,
+  mountsAccountHome,
   storeAccountCatalog,
 } from './model-catalog.js';
 import {
@@ -41,19 +45,38 @@ import {
 const MINUTE_MS = 60_000;
 const REQUEST_STALE_MS = 5 * MINUTE_MS;
 const PROBE_TTL = '2 minutes';
-const BUSY = "This account has a running session. Try again when it's idle.";
+/** Stale accounts looked at in one scan, and refreshes it queues at most. */
+const SCAN_CANDIDATES = 80;
+const SCAN_BATCH = 40;
 const SIGNED_OUT = 'Sign in again to refresh this account’s models.';
+
+/**
+ * The refusal of a refresh while something holds the account
+ * (`AgentCatalogBusyErrorSchema`): what holds it, in a sentence and as data.
+ *
+ * @param holder - What holds the account, as the caller may see it.
+ * @returns The 409 to throw.
+ */
+function accountBusy(holder: AgentAccountHolder): HttpException {
+  return apiError(409, agentAccountHolderSentence(holder), { code: 'account_busy', holder });
+}
 
 /** Refreshes model lists independently of user sessions. */
 @Injectable()
 export class ModelCatalogRefreshService {
+  private readonly logger: JsonLogger;
+
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
+    @Inject(AgentLoginsService) private readonly logins: AgentLoginsService,
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
-  ) {}
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('model-catalog');
+  }
 
   /** Registers the scheduled scan and the account refresh worker. */
   async start(): Promise<void> {
@@ -96,6 +119,14 @@ export class ModelCatalogRefreshService {
     accountId: string,
     organizationId?: string,
   ): Promise<AgentCatalogRefresh> {
+    // A sign-in nobody finished, or one whose container the periodic pass has
+    // not removed yet, is ended now instead of holding the account until then.
+    await this.authorizedAccount(
+      this.db,
+      await this.scope(this.db, userId, organizationId),
+      accountId,
+    );
+    await this.logins.release(accountId);
     return this.db.transaction().execute(async (tx) => {
       const scope = await this.scope(tx, userId, organizationId);
       await lockAccountPolicy(tx, scope.organizationId);
@@ -106,13 +137,33 @@ export class ModelCatalogRefreshService {
 
   /**
    * Queues a bounded batch of accounts with stale or missing catalogs.
-   * @returns The number of candidates considered.
+   *
+   * @remarks
+   * An account that something holds (a session at work, a container that
+   * may still mount its credential volume, a sign-in) is left for a later
+   * scan, and the log says what holds it. Held accounts come last in the
+   * selection, so they never take the place of the ones that can refresh.
+   * @returns The number of candidates considered, held accounts excluded.
    */
   async scan(): Promise<number> {
     const stale = `${this.config.modelGateway.catalogRefreshHours.toString()} hours`;
-    const { rows } = await sql<{ id: string; user_id: string; organization_id: string | null }>`
-      select account.id, coalesce(account.user_id, manager.user_id) as user_id,
-        coalesce(account.organization_id, owner.current_organization_id) as organization_id
+    const { rows } = await sql<{
+      id: string;
+      kind: AgentAccountRow['kind'];
+      user_id: string;
+      organization_id: string | null;
+      held: boolean;
+    }>`
+      select account.id, account.kind, coalesce(account.user_id, manager.user_id) as user_id,
+        coalesce(account.organization_id, owner.current_organization_id) as organization_id,
+        (
+          exists (
+            select 1 from sessions s where s.agent_account_id = account.id and s.status in (${sql.join(BUSY_CATALOG_SESSION_STATUSES)})
+          )
+          or (account.kind = 'cli_login' and exists (
+            select 1 from sandboxes b where b.agent_home_account_id = account.id and ${mountsAccountHome('b', true)}
+          ))
+        ) as held
       from agent_accounts account
       left join users owner on owner.id = account.user_id
       left join lateral (
@@ -133,16 +184,15 @@ export class ModelCatalogRefreshService {
           where k.organization_id = coalesce(account.organization_id, owner.current_organization_id)
             and k.lifted_at is null
         )
-        and not exists (
-          select 1 from sessions s where s.agent_account_id = account.id and s.status in (${sql.join(BUSY_CATALOG_SESSION_STATUSES)})
-        )
-        and (account.kind <> 'cli_login' or not exists (
-          select 1 from sandboxes b where b.agent_home_account_id = account.id and b.provider_ref is not null
-        ))
-      order by refresh.requested_at nulls first, catalog.fetched_at nulls first, account.id
-      limit 40
+      order by held, refresh.requested_at nulls first, catalog.fetched_at nulls first, account.id
+      limit ${SCAN_CANDIDATES}
     `.execute(this.db);
-    for (const candidate of rows) {
+    for (const { id, kind } of rows.filter(({ held }) => held)) {
+      const holder = await accountHolder(this.db, { id, kind }, null);
+      if (holder !== null) this.skipped(id, holder.kind);
+    }
+    const candidates = rows.filter(({ held }) => !held).slice(0, SCAN_BATCH);
+    for (const candidate of candidates) {
       await this.db.transaction().execute(async (tx) => {
         const scope = { userId: candidate.user_id, organizationId: candidate.organization_id };
         await lockAccountPolicy(tx, scope.organizationId);
@@ -157,7 +207,16 @@ export class ModelCatalogRefreshService {
         if (account !== undefined) await this.reserve(tx, account, scope, false);
       });
     }
-    return rows.length;
+    return candidates.length;
+  }
+
+  /**
+   * Logs why the periodic refresh left an account for later.
+   * @param accountId - The account.
+   * @param reason - What holds it (`AGENT_ACCOUNT_HOLDER_KINDS`) or why it was refused; never a session's name.
+   */
+  private skipped(accountId: string, reason: string): void {
+    this.logger.info('model catalog refresh skipped', { accountId, reason });
   }
 
   private scope(db: DbOrTx, userId: string, organizationId?: string): Promise<AgentAccountScope> {
@@ -225,19 +284,6 @@ export class ModelCatalogRefreshService {
     return { state: error === null ? 'idle' : 'failed', fetchedAt, error };
   }
 
-  private async busy(db: DbOrTx, account: AgentAccountRow): Promise<boolean> {
-    const accountId = account.id;
-    if (await accountHasRunningSession(db, accountId)) return true;
-    if (account.kind === 'cli_login' && (await accountHasMountedHome(db, accountId))) return true;
-    const login = await db
-      .selectFrom('agent_logins')
-      .select('id')
-      .where('account_id', '=', accountId)
-      .where('cleaned_at', 'is', null)
-      .executeTakeFirst();
-    return login !== undefined;
-  }
-
   private async reserve(
     tx: Tx,
     account: AgentAccountRow,
@@ -259,9 +305,16 @@ export class ModelCatalogRefreshService {
       if (account.kind === 'cli_login' && !account.signed_in) throw apiError(409, SIGNED_OUT);
       if (age < MINUTE_MS)
         throw apiError(429, 'Wait a minute before refreshing this account again.');
-      if (await this.busy(tx, account)) throw apiError(409, BUSY);
+      // Named to the person who asks; the periodic refresh names no session.
+      const holder = await accountHolder(tx, account, manual ? scope.userId : null);
+      if (holder !== null) {
+        if (manual) throw accountBusy(holder);
+        this.skipped(account.id, holder.kind);
+        return state;
+      }
     } catch (error) {
       if (manual || !(error instanceof HttpException)) throw error;
+      this.skipped(account.id, error.message);
       return state;
     }
     if (!manual) {
@@ -346,7 +399,10 @@ export class ModelCatalogRefreshService {
       try {
         await this.authorizedAccount(tx, scope, accountId);
         await assertAgentsAllowed(tx, scope.organizationId);
-        if (await this.busy(tx, account)) throw apiError(409, BUSY);
+        // The reason is stored with the refresh, which every user of the
+        // account may read: it names no session.
+        const holder = await accountHolder(tx, account, null);
+        if (holder !== null) throw accountBusy(holder);
         if (account.kind === 'cli_login' && !account.signed_in) throw apiError(409, SIGNED_OUT);
         if (account.kind !== 'api_key') {
           const layers = await this.policies.layers(tx, scope.organizationId, true);

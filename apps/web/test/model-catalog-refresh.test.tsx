@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { AgentCatalogRefreshSchema, DriverInfoSchema } from '@app/protocol';
+import {
+  AgentAccountHolderSchema,
+  agentAccountHolderSentence,
+  AgentCatalogBusyErrorSchema,
+  AgentCatalogRefreshSchema,
+  DriverInfoSchema,
+} from '@app/protocol';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelRefreshButton } from '../src/features/agent-accounts/ModelRefreshButton';
@@ -93,6 +99,50 @@ describe('model catalog refresh', () => {
     await vi.waitFor(() => {
       expect(container.querySelector('[role=alert]')?.textContent).toContain('Sign in again');
     });
+  });
+
+  it('says what holds the account, and links to the session the caller can open', async () => {
+    const sessionId = fixtureId(95, 7);
+    const refusal = (holder: Record<string, unknown>) =>
+      AgentCatalogBusyErrorSchema.parse({
+        statusCode: 409,
+        code: 'account_busy',
+        message: agentAccountHolderSentence(AgentAccountHolderSchema.parse(holder)),
+        holder,
+      });
+    let answer = refusal({ kind: 'open_session', sessionId, name: 'Refactor the importer' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(Response.json(answer, { status: 409 }))),
+    );
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ModelRefreshButton accountId={accountId} label="Test account" />
+      </QueryClientProvider>,
+    );
+    const alert = () => container.querySelector('[role=alert]');
+    click(button('Refresh models for Test account'));
+    await vi.waitFor(() => {
+      expect(alert()?.textContent).toContain('idle session “Refactor the importer”');
+    });
+    // Idle is not running: the sentence does not say it is.
+    expect(alert()?.textContent).not.toContain('running session');
+    expect(alert()?.querySelector('a')?.getAttribute('href')).toBe(`/sessions/${sessionId}`);
+
+    // A session the caller cannot read is not named, and nothing links to it.
+    answer = refusal({ kind: 'running_session', sessionId: null, name: null });
+    click(button('Refresh models for Test account'));
+    await vi.waitFor(() => {
+      expect(alert()?.textContent).toContain('has a running session');
+    });
+    expect(alert()?.querySelector('a')).toBeNull();
+
+    answer = refusal({ kind: 'sign_in', sessionId: null, name: null });
+    click(button('Refresh models for Test account'));
+    await vi.waitFor(() => {
+      expect(alert()?.textContent).toContain('A sign-in to this account is in progress');
+    });
+    expect(alert()?.querySelector('a')).toBeNull();
   });
 
   it('shows a provider failure after the picker refresh starts', async () => {

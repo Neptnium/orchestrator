@@ -560,6 +560,82 @@ export const AgentCatalogRefreshSchema = z.strictObject({
 export type AgentCatalogRefresh = z.infer<typeof AgentCatalogRefreshSchema>;
 
 /**
+ * What can hold an agent account while its models cannot be refreshed.
+ *
+ * @remarks
+ * A refresh of a CLI sign-in starts the CLI in a container of its own, on
+ * the account's credential volume. It must never run beside another CLI on
+ * that volume: a refresh token one of them rotates would sign the other
+ * out.
+ *
+ * - `running_session`: a session of the account is starting, running a turn
+ *   or waiting for a permission.
+ * - `open_session`: an idle session of the account still has its sandbox
+ *   started (or starting again), with the account's volume mounted.
+ * - `sandbox_stopping`: a sandbox that mounted the account's volume is being
+ *   stopped or removed.
+ * - `sign_in`: a sign-in to the account is in progress.
+ * - `model_refresh`: the container of an earlier refresh is not removed yet.
+ *
+ * A session that ended, and a session whose sandbox is suspended, hold
+ * nothing: their container is gone.
+ */
+export const AGENT_ACCOUNT_HOLDER_KINDS = [
+  'running_session',
+  'open_session',
+  'sandbox_stopping',
+  'sign_in',
+  'model_refresh',
+] as const;
+
+/** Schema of what holds an account, see {@link AGENT_ACCOUNT_HOLDER_KINDS}. */
+export const AgentAccountHolderSchema = z.strictObject({
+  kind: z.enum(AGENT_ACCOUNT_HOLDER_KINDS),
+  /** The session that holds it; null when there is none, or the caller cannot read it. */
+  sessionId: IdSchema.nullable(),
+  /** That session's name, under the same rule. */
+  name: z.string().nullable(),
+});
+
+/** What holds an account, see {@link AgentAccountHolderSchema}. */
+export type AgentAccountHolder = z.infer<typeof AgentAccountHolderSchema>;
+
+/**
+ * Says what holds an account, for the refusal of a model refresh.
+ *
+ * @param holder - What holds the account.
+ * @returns One or two sentences; "has a running session" only for a session at work.
+ */
+export function agentAccountHolderSentence(holder: AgentAccountHolder): string {
+  const named = holder.name === null ? '' : ` (“${holder.name}”)`;
+  switch (holder.kind) {
+    case 'running_session':
+      return `This account has a running session${named}. Try again when it's idle.`;
+    case 'open_session':
+      return holder.name === null
+        ? 'This account is in use by an idle session whose sandbox is still started. Try again once it is stopped or suspended.'
+        : `This account is in use by the idle session “${holder.name}”, whose sandbox is still started. Try again once it is stopped or suspended.`;
+    case 'sandbox_stopping':
+      return 'A sandbox that used this account is still shutting down. Try again in a moment.';
+    case 'sign_in':
+      return 'A sign-in to this account is in progress. Finish or cancel it, then try again.';
+    case 'model_refresh':
+      return 'The previous model refresh of this account is still being cleaned up. Try again in a moment.';
+  }
+}
+
+/** Schema of the refusal of a model refresh while something holds the account (HTTP 409). */
+export const AgentCatalogBusyErrorSchema = z.object({
+  statusCode: z.literal(409),
+  code: z.literal('account_busy'),
+  message: z.string(),
+  holder: AgentAccountHolderSchema,
+});
+
+/** The refusal of a model refresh while something holds the account. */
+export type AgentCatalogBusyError = z.infer<typeof AgentCatalogBusyErrorSchema>;
+
+/**
  * Builds the read and refresh route of an account's model catalog.
  * @param accountId - Account ID.
  * @param organizationId - Tenant for a shared account.

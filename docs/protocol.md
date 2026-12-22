@@ -3180,7 +3180,38 @@ after queuing a refresh. Both accept `organizationId` for account sharing
 and check the caller's access. The status contains `state` (`idle`,
 `refreshing` or `failed`), `fetchedAt` and a user-facing `error` when applicable.
 Concurrent requests join the active refresh. Another attempt within one minute
-returns HTTP 429. A running session blocks a new probe for its account.
+returns HTTP 429.
+
+A refresh is refused while something holds the account: HTTP 409 with
+`code: account_busy`, a sentence that says what, and `holder`
+(`AgentAccountHolder`: `kind`, and `sessionId` and `name` when the caller can
+read the session). The rule behind it: a refresh of a CLI sign-in starts the
+CLI in a container of its own on the account's credential volume, and two CLIs
+must never run on one volume, since a refresh token one of them rotates signs
+the other out.
+
+| Holder                                                                      | `kind`             | Refresh |
+| --------------------------------------------------------------------------- | ------------------ | ------- |
+| A session of the account is starting, runs a turn or waits for a permission | `running_session`  | Refused |
+| An idle session whose sandbox is started, starting, or being suspended      | `open_session`     | Refused |
+| A suspended session that is waking                                          | `open_session`     | Refused |
+| A sandbox whose stop or removal is not finished                             | `sandbox_stopping` | Refused |
+| A sign-in to the account in progress                                        | `sign_in`          | Refused |
+| The container of an earlier refresh not removed yet                         | `model_refresh`    | Refused |
+| A session that ended (stopped, crashed, failed and cleaned up)              | none               | Allowed |
+| A session whose sandbox is suspended                                        | none               | Allowed |
+
+The sandbox rows apply to a CLI sign-in only: an API key or a pasted token has
+no volume. A suspended sandbox has no container (it was stopped and removed,
+its volume kept), so no process holds a token in memory; when it wakes, the
+CLI reads the credential file again. A session that wakes or starts while a
+probe runs waits for it, and does not stop it. A sign-in past its lifetime, or
+one that ended and whose container is still there, is ended and removed when a
+refresh is asked for, instead of holding the account until the next periodic
+pass. The sentence says "has a running session" only for `running_session`.
+The periodic refresh leaves a held account for a later scan and logs
+`model catalog refresh skipped` with the account and the holder's `kind`,
+never a session's name.
 
 The scheduled job scans every ten minutes. `ORCH_MODEL_CATALOG_REFRESH_HOURS`
 sets the age at which a catalog becomes stale (default 24 hours, from 1 to 8760).
