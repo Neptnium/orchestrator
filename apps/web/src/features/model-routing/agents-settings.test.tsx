@@ -86,11 +86,7 @@ it('does not request the settings for an account that is not an admin', async ()
     respond: (request) =>
       request.pathname === '/api/auth/me' ? json(200, { ...account, admin: false }) : undefined,
   });
-  await waitFor(
-    () =>
-      document.querySelector('[role=alert]')?.textContent ===
-      'Only an admin can manage model routing.',
-  );
+  await waitFor(() => hasText('The server administrator sets model access and routing.'));
   expect(app.requests.some(({ path }) => path === AGENTS_SETTINGS_PATH)).toBe(false);
 });
 

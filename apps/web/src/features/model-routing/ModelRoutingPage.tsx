@@ -101,7 +101,10 @@ export function ModelRoutingSettings({ before }: { before?: ReactNode }) {
           {errorMessage(me.error)}
         </p>
       ) : !canManage ? (
-        <p role="alert">Only an admin can manage model routing.</p>
+        // An organization administrator edits what may run above it.
+        <p className="m-0 text-secondary text-ink-3">
+          The server administrator sets model access and routing.
+        </p>
       ) : settings.data === undefined ? (
         <div>
           <p role="alert" className="text-red">

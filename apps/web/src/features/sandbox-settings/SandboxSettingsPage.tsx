@@ -828,7 +828,7 @@ function ServerCard({
     key === 'sandboxes.pidsLimit' && legacyPidsCap(view)
       ? `The workspace policy caps processes at ${String(view.policy.pidsLimit)}, below the ${String(PIDS_SETTING_MIN)} this field accepts: that cap stays in effect.`
       : decidedByPolicy[key] === true
-        ? 'Set by the workspace policy (Policies page): saving here makes this the one setting.'
+        ? 'Set by the workspace policy: saving here makes this the one setting.'
         : originText(view.origins[key], view.variables[key]);
   // The save the fields describe: the settings changed, and the policy
   // refinements it replaces (explicitly, `fold`), never a policy cap the

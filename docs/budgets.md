@@ -46,12 +46,15 @@ The page runs one SQL statement over an index range of
 
 ## Limits
 
-| Scope         | Tokens and USD, daily and monthly | Concurrent sessions | Concurrent sandboxes |
-| ------------- | --------------------------------- | ------------------- | -------------------- |
-| Organization  | yes                               | yes                 | yes                  |
-| Project       | yes                               | no                  | yes                  |
-| Member        | yes                               | yes                 | yes                  |
-| Agent account | yes                               | no                  | no                   |
+| Scope         | Tokens and USD, daily and monthly |
+| ------------- | --------------------------------- |
+| Organization  | yes                               |
+| Project       | yes                               |
+| Member        | yes                               |
+| Agent account | yes                               |
+
+Sessions and sandboxes running at once are not budgets: they are limited on
+Settings › Sandboxes › Running at once ([installing](install.md#sandbox-capacity)).
 
 An agent account limit caps one connected account or organization key across
 every session that bills it: turns of sessions whose owner selected the

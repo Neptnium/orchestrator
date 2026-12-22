@@ -36,7 +36,7 @@ export const adminMemberKeys = {
    */
   teams: (organizationId: string) => ['organization-teams', organizationId] as const,
   /**
-   * The policy settings, shared with the Policies page.
+   * The policy settings, shared with the pages that read the policy.
    *
    * @param organizationId - Organization.
    * @returns The key.

@@ -298,17 +298,33 @@ export function useSettingsSections() {
           rows: [
             'Size',
             'Server limits',
+            'Processes in one sandbox',
+            'Disk of one sandbox',
             'Running at once',
+            'Sandboxes per person',
+            'Sandboxes per project',
             'Stop when idle',
             'Isolation',
+            'Isolation of new sandboxes',
             'Project images',
+            'Registries projects may pull their image from',
+            'Build from a Dockerfile',
           ],
-          // The page's former name, and the size's names on Policies.
+          // The page's former name, and the names these fields had on the
+          // former Policies page and in the budgets.
           former: [
             'Sandbox settings',
             'Sandbox resources',
             'Automatic approval maximum',
             'Approval maximum',
+            'Disk',
+            'Processes',
+            'Require hardened sandboxes',
+            'Active sandboxes per user',
+            'Active sandboxes per project',
+            'Concurrent sessions',
+            'Custom image registries',
+            'Block Dockerfile builds',
           ],
           visible: instanceCan('sandboxes.read') || (inOrganization && can('sandboxes.read')),
         },
@@ -397,7 +413,6 @@ export function useSettingsSections() {
             'Daily limits',
             'Monthly tokens',
             'Monthly cost',
-            'Concurrent sessions',
           ],
           visible: manager && can('budgets.read'),
         },
@@ -409,8 +424,20 @@ export function useSettingsSections() {
       pages: [
         {
           path: ORGANIZATION_DATA_SETTINGS_PATH,
-          rows: ['Retention', 'Installation defaults', 'Storage limits', 'Export data'],
-          visible: manager && can('organization.data.read'),
+          rows: [
+            'Retention',
+            'Installation defaults',
+            'Storage limits',
+            'Export data',
+            'Public links',
+            'Anonymous artifact links',
+          ],
+          // The name this field had on the former Policies page.
+          former: ['Block anonymous artifact links'],
+          // Owners read the data settings; an admin who may change the
+          // policy edits the public links rule on the same page.
+          visible:
+            manager && (can('organization.data.read') || can('organization.policies.manage')),
         },
       ],
     },
@@ -422,39 +449,6 @@ export function useSettingsSections() {
           path: AUDIT_LOG_SETTINGS_PAGE_PATH,
           rows: ['Filters', 'Export CSV'],
           visible: instanceCan('audit_log.read') || (manager && can('audit_log.read')),
-        },
-      ],
-    },
-    {
-      // Temporary, not one of the sixteen subjects: the policy fields with
-      // no subject page yet (allowed agents and models and the approval
-      // mode ceiling go to Agents and models, anonymous artifact links to
-      // Data; the policy's sandbox caps, isolation, registries, Dockerfile
-      // builds and active sandboxes are still to be merged with the
-      // server's values on Sandboxes). When they move, this entry and its
-      // route go, and `/settings/organization/policies` joins
-      // SETTINGS_REDIRECTS, to Agents and models.
-      label: 'Policies',
-      icon: 'shield',
-      pages: [
-        {
-          path: '/settings/organization/policies',
-          rows: [
-            'Projects blocked by policy',
-            'Allowed agents',
-            'Allowed models',
-            'Maximum approval mode',
-            'Disk',
-            'Processes',
-            'Require hardened sandboxes',
-            'Active sandboxes per user',
-            'Active sandboxes per project',
-            'Custom image registries',
-            'Block Dockerfile builds',
-            'Anonymous artifact links',
-          ],
-          former: ['Policy defaults'],
-          visible: manager,
         },
       ],
     },
@@ -489,6 +483,10 @@ export function useSettingsSections() {
         {
           path: AGENTS_SETTINGS_PAGE_PATH,
           rows: [
+            'What may run',
+            'Limit the agents',
+            'Limit the models',
+            'Maximum approval mode',
             'Model access',
             'Agents use the model gateway only',
             'Providers',
@@ -500,8 +498,20 @@ export function useSettingsSections() {
             'Processing regions',
             'Model ID mapping',
           ],
-          former: ['Model routing'],
-          visible: instanceCan('instance.model_routing.read'),
+          // The page's former name, and the names these fields had on the
+          // former Policies page.
+          former: [
+            'Model routing',
+            'Allowed agents',
+            'Allowed models',
+            'Limit the allowed agents',
+            'Require an explicitly allowed model',
+          ],
+          // What may run is for whoever may change the organization's
+          // policy; the routing below it is an instance administrator's.
+          visible:
+            instanceCan('instance.model_routing.read') ||
+            (manager && can('organization.policies.manage')),
         },
       ],
     },

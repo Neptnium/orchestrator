@@ -294,9 +294,9 @@ function WhatMayRunForm({
  * @remarks
  * A save sends these three fields only (`PUT …/policies/agents`): the
  * server replaces them in the stored policy and keeps the rest, so what
- * another page changed meanwhile is never written back. Shown to those who
- * could open the Policies page (organization administrators) and to those
- * who may change the policy; editable by the latter only.
+ * another page changed meanwhile is never written back. Shown to
+ * organization administrators and to those who may change the policy;
+ * editable by the latter only.
  *
  * The policy settings' `affectedProjects` are not counted here: they do not
  * apply the session start's filtering (a role that keeps the legacy Fake

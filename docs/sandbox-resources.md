@@ -20,7 +20,7 @@ reports matching limits already granted within the current policy bounds.
 ## Ceilings and approval
 
 CPU and memory have three tiers, edited on **Settings → Sandboxes** (the
-organization's policy; also shown on **Settings → Policies**):
+organization's policy):
 
 - `default`: what a new sandbox starts with;
 - `autoApproveMax`: a request up to this is granted with no human;
