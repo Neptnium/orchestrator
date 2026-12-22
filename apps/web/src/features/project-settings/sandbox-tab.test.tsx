@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { GIB, type PolicySettings } from '@app/protocol';
+import { GIB, SANDBOX_SETTINGS_PAGE_PATH, type PolicySettings } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
@@ -134,7 +134,8 @@ describe('Sandbox tab inherited fields', () => {
     const link = settingsDialog()!.querySelector<HTMLAnchorElement>(
       'section[aria-label="Size"] a',
     )!;
-    expect(link.getAttribute('href')).toBe('/settings/organization/sandboxes');
+    expect(link.getAttribute('href')).toBe(SANDBOX_SETTINGS_PAGE_PATH);
+    expect(link.textContent).toBe('Settings › Sandboxes › Size');
     // The removed per-project caps are gone.
     for (const gone of ['without asking', "person's approval", 'Disk', 'Processes']) {
       expect(sizeText()).not.toContain(gone);
@@ -297,7 +298,7 @@ describe('Sandbox tab inherited fields', () => {
       settingsDialog()?.querySelector<HTMLAnchorElement>('section[aria-label="Size"] a'),
     );
     click(link);
-    await waitFor(() => app.router.state.location.pathname === '/settings/organization/sandboxes');
+    await waitFor(() => app.router.state.location.pathname === SANDBOX_SETTINGS_PAGE_PATH);
     await waitFor(() => settingsDialog() === null);
   });
 

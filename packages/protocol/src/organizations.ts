@@ -2620,6 +2620,21 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     'new',
   ),
   route(
+    'PUT',
+    '/api/organizations/:id/policies/agents',
+    'organization',
+    'organization.policies.manage',
+    'new',
+  ),
+  // The service also requires the organization owner's role to change the rule.
+  route(
+    'PUT',
+    '/api/organizations/:id/policies/public-links',
+    'organization',
+    'organization.policies.manage',
+    'new',
+  ),
+  route(
     'GET',
     '/api/organizations/:id/agent-instructions',
     'organization',

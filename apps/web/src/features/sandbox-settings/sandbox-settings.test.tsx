@@ -54,6 +54,135 @@ const emptyPolicy: PolicySettings = PolicySettingsSchema.parse({
   affectedProjects: [],
 });
 
+/**
+ * A field of the Size form.
+ * @param name - `<tier>.<resource>`, as `autoApproveMax.cpus`.
+ * @returns The input.
+ */
+function tierInput(name: string): HTMLInputElement {
+  const found = document.querySelector<HTMLInputElement>(
+    `form[aria-label="Size"] input[name="${name}"]`,
+  );
+  if (found === null) throw new Error(`Missing input ${name}`);
+  return found;
+}
+
+/**
+ * Opens the page on the 4 vCPU, 4 GiB server, with an organization policy.
+ * @param policy - The policy's sandbox resources.
+ * @returns The app, once the Size form is there.
+ */
+async function openSize(policy?: PolicySettings['policy']['sandboxResources']) {
+  const settings = PolicySettingsSchema.parse({
+    ...emptyPolicy,
+    policy: policy === undefined ? {} : { sandboxResources: policy },
+  });
+  const app = await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) => {
+      if (request.pathname === SANDBOX_SETTINGS_ROUTE) return json(200, fourCpus);
+      if (request.pathname === sizePath && request.method === 'PUT') {
+        return json(200, { ...settings, policy: { sandboxResources: request.body } });
+      }
+      return request.pathname === policyPath ? json(200, settings) : undefined;
+    },
+  });
+  await waitFor(() => sizeInputs().length === 6);
+  return app;
+}
+
+/**
+ * The body of the size save.
+ * @param app - The app.
+ * @returns The body sent to the tier-only route.
+ */
+function sizeSave(app: Awaited<ReturnType<typeof openSize>>): unknown {
+  return app.requests.find(({ method, path }) => method === 'PUT' && path === sizePath)?.body;
+}
+
+// The next five came with the tier editor from the Policies page
+// (`PolicyResourceFields.test.tsx`, removed with it in ST10).
+
+it('shows the three tiers with units, the server limit and the values a blank field gets', async () => {
+  await openSize();
+  for (const text of [
+    'A new sandbox starts with',
+    'An agent may grow it without asking, up to',
+    'With a person’s approval, up to',
+    'Largest sandbox this server allows:',
+    '4 vCPU, 4 GiB',
+  ]) {
+    expect(hasText(text), text).toBe(true);
+  }
+  expect(
+    Array.from(document.querySelectorAll('form[aria-label="Size"] label'), (label) =>
+      label.textContent.trim(),
+    ).slice(0, 2),
+  ).toEqual(['CPU (vCPU)', 'Memory (GiB)']);
+  expect(tierInput('approvalMax.cpus').placeholder).toBe('4');
+  expect(tierInput('default.memoryBytes').placeholder).toBe('2');
+});
+
+it('shows the value a blank tier resolves to, as the server resolves it', async () => {
+  await openSize();
+  expect(tierInput('autoApproveMax.cpus').placeholder).toBe('2');
+  typeInto(tierInput('default.cpus'), '3');
+  expect(tierInput('autoApproveMax.cpus').placeholder).toBe('3');
+  expect(tierInput('approvalMax.cpus').placeholder).toBe('4');
+  // A default below the server's starting size keeps the automatic maximum there.
+  typeInto(tierInput('default.cpus'), '1');
+  expect(tierInput('autoApproveMax.cpus').placeholder).toBe('2');
+  // A lower approval maximum caps the tiers under it.
+  typeInto(tierInput('approvalMax.memoryBytes'), '1.5');
+  expect(tierInput('autoApproveMax.memoryBytes').placeholder).toBe('1.5');
+  expect(tierInput('default.memoryBytes').placeholder).toBe('1.5');
+});
+
+it('validates inline against the server limit and refuses what is not a positive number', async () => {
+  await openSize();
+  typeInto(tierInput('approvalMax.cpus'), '5');
+  expect(hasText('The server allows 4 vCPU at most.')).toBe(true);
+  expect(button('Save size').disabled).toBe(true);
+  // Above the server's starting size, under its limit: accepted.
+  typeInto(tierInput('approvalMax.cpus'), '');
+  typeInto(tierInput('autoApproveMax.memoryBytes'), '3');
+  expect(hasText('The server allows 4 GiB at most.')).toBe(false);
+  expect(button('Save size').disabled).toBe(false);
+  typeInto(tierInput('autoApproveMax.cpus'), '-1');
+  expect(hasText('Enter a positive number.')).toBe(true);
+  typeInto(tierInput('autoApproveMax.cpus'), '4');
+  expect(hasText('Enter a positive number.')).toBe(false);
+});
+
+it('sends GiB fields as bytes and leaves blank fields out, inherited', async () => {
+  const app = await openSize({ default: { cpus: 0.5 }, approvalMax: { memoryBytes: 3 * GIB } });
+  expect(tierInput('default.cpus').value).toBe('0.5');
+  expect(tierInput('approvalMax.memoryBytes').value).toBe('3');
+  typeInto(tierInput('autoApproveMax.memoryBytes'), '1.5');
+  click(button('Save size'));
+  await waitFor(() => document.querySelector('[role=status]')?.textContent === 'Size saved.');
+  expect(sizeSave(app)).toEqual({
+    default: { cpus: 0.5 },
+    autoApproveMax: { memoryBytes: 1.5 * GIB },
+    approvalMax: { memoryBytes: 3 * GIB },
+  });
+});
+
+it('keeps saved memory byte counts when another field is saved', async () => {
+  const saved = {
+    default: { memoryBytes: 1000 * 1024 ** 2 },
+    autoApproveMax: { memoryBytes: 3 * GIB + 1 },
+    approvalMax: { cpus: 1.5, memoryBytes: 3_456_789_012 },
+  };
+  const app = await openSize(saved);
+  expect(tierInput('default.memoryBytes').value).toBe('0.9765625');
+  typeInto(tierInput('default.cpus'), '1');
+  click(button('Save size'));
+  await waitFor(() => document.querySelector('[role=status]')?.textContent === 'Size saved.');
+  expect(sizeSave(app)).toEqual({ ...saved, default: { ...saved.default, cpus: 1 } });
+});
+
 function sizeInputs(): HTMLInputElement[] {
   return Array.from(
     document.querySelectorAll<HTMLInputElement>('form[aria-label="Size"] input[type=number]'),
@@ -146,7 +275,7 @@ it('links the settings and the running sandboxes both ways', async () => {
   await renderApp({ route: page, mock: instanceAdmin });
   const running = await waitFor(() => named<HTMLAnchorElement>('a', 'Running sandboxes'));
   expect(running.getAttribute('href')).toBe(ADMIN_SANDBOXES_SETTINGS_PAGE_PATH);
-  expect(named<HTMLAnchorElement>('nav a', 'Sandbox settings')?.getAttribute('href')).toBe(page);
+  expect(named<HTMLAnchorElement>('nav a', 'Sandboxes')?.getAttribute('href')).toBe(page);
   click(running);
   const back = await waitFor(() => named<HTMLAnchorElement>('main a, a', 'Sandbox settings'));
   expect(back.getAttribute('href')).toBe(page);

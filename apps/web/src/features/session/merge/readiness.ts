@@ -62,14 +62,7 @@ export function approvalsState(
   const { required, sources } = approvals;
   const current = approvals.headSha === headSha ? approvals.current : null;
   const strictest = sources.find((source) => source.approvals === required);
-  const by =
-    strictest === undefined
-      ? ''
-      : strictest.scope === 'team'
-        ? strictest.name === null
-          ? ' · set by a team policy'
-          : ` · set by the team ${strictest.name}`
-        : ` · set by the ${strictest.scope}`;
+  const by = strictest === undefined ? '' : ` · set by the ${strictest.scope}`;
   const noun = required === 1 ? 'approval' : 'approvals';
   if (current === null) return { line: `${String(required)} ${noun} needed${by}`, block: null };
   const line = `${String(current)} of ${String(required)} ${noun}${by}`;

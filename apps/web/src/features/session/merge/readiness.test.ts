@@ -15,16 +15,25 @@ describe('approvalsRefreshMs', () => {
 });
 
 describe('approvalsState', () => {
-  it('says "a team policy" when the team name is hidden from the viewer', () => {
+  it('names the layer that asks for the most', () => {
     const approvals = mergeOptions['needs-approvals'].approvals!;
-    const hidden = {
+    expect(approvalsState(approvals, approvals.headSha ?? '').line).toBe(
+      '1 of 2 approvals · set by the project',
+    );
+  });
+
+  it('reads the team layer an older server still sends, without its name', () => {
+    const approvals = mergeOptions['needs-approvals'].approvals!;
+    const older = {
       ...approvals,
       sources: approvals.sources.map((source) =>
-        source.scope === 'team' ? { ...source, name: null } : source,
+        source.scope === 'project'
+          ? { ...source, scope: 'team' as const, name: 'Platform' }
+          : source,
       ),
     };
-    expect(approvalsState(hidden, approvals.headSha ?? '').line).toBe(
-      '1 of 2 approvals · set by a team policy',
+    expect(approvalsState(older, approvals.headSha ?? '').line).toBe(
+      '1 of 2 approvals · set by the team',
     );
   });
 });
