@@ -9,6 +9,7 @@ import {
   type AgentAccount,
   type AgentCatalogRefresh,
   type AgentLogin,
+  type DriverInfo,
   type Me,
   runnerAgentLoginCodePath,
   runnerAgentLoginResultPath,
@@ -120,11 +121,11 @@ function probeOf(accountId: string): Promise<string> {
   }, 'probe provisioning');
 }
 
-async function finishProbe(probeId: string): Promise<void> {
+async function finishProbe(probeId: string, models: readonly object[] = [OLD]): Promise<void> {
   const result = await test.api.request(
     'POST',
     runnerAgentLoginResultPath(probeId),
-    { outcome: 'succeeded', models: [OLD] },
+    { outcome: 'succeeded', models },
     { Authorization: `Bearer ${test.provider.tokenOf(probeId)}`, ...RUNNER_EPOCH_HEADERS },
   );
   expect(result.status).toBe(204);
@@ -500,5 +501,58 @@ describe('a suspended session that wakes during a refresh', () => {
       'the sandbox to wake once the probe is done',
     );
     expect(test.provider.specs.get(sandboxId)?.agentHome).toEqual({ accountId });
+  });
+});
+
+describe('what a refresh of a signed-in account stores', () => {
+  it('keeps the reported names and the older versions, also once a session reports its own list', async () => {
+    const accountId = await signedIn();
+    await stale(accountId);
+    expect((await refresh(accountId)).status).toBe(202);
+    // What the runner's probe reports: the adapter's names with their version,
+    // the default named after the model it runs, and the versions Claude Code
+    // knows outside its picker.
+    const picker = [
+      { id: 'default', label: 'Default (Opus 5.5)', isDefault: true, featured: true },
+      { id: 'opus', label: 'Opus 5.5', featured: true, supportedEfforts: ['high'] },
+    ];
+    const older = [
+      { id: 'claude-opus-5-4', label: 'Opus 5.4', featured: false },
+      { id: 'claude-opus-4-8', label: 'Opus 4.8', featured: false },
+    ];
+    await finishProbe(await probeOf(accountId), [...picker, ...older]);
+    const listed = async () =>
+      (await test.api.json<DriverInfo[]>('GET', `/api/drivers?accountId=${accountId}`))
+        .find(({ id }) => id === 'claude-code')
+        ?.models.map(({ id, label, featured }) => [id, label, featured]);
+    const stored = [
+      ['default', 'Default (Opus 5.5)', true],
+      ['opus', 'Opus 5.5', true],
+      ['claude-opus-5-4', 'Opus 5.4', false],
+      ['claude-opus-4-8', 'Opus 4.8', false],
+    ];
+    await waitFor(
+      async () => ((await listed())?.length === stored.length ? true : undefined),
+      'the probe result to be stored',
+    );
+    expect(await listed()).toEqual(stored);
+
+    // A session reports the picker's rows only (no `featured`): the older
+    // versions of the account stay after them.
+    await storeAccountCatalog(
+      test.db,
+      accountId,
+      [
+        { id: 'default', label: 'Default (Opus 5.5)', isDefault: true, supportedEfforts: [] },
+        { id: 'opus', label: 'Opus 5.5', isDefault: false, supportedEfforts: ['high'] },
+      ],
+      false,
+    );
+    expect(await listed()).toEqual([
+      ['default', 'Default (Opus 5.5)', undefined],
+      ['opus', 'Opus 5.5', undefined],
+      ['claude-opus-5-4', 'Opus 5.4', false],
+      ['claude-opus-4-8', 'Opus 4.8', false],
+    ]);
   });
 });

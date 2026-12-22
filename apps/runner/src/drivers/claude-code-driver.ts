@@ -17,6 +17,7 @@ import {
   AUTO_COMPACT_WINDOWS,
   choosePermissionOption,
   DEFAULT_PLAN_ID,
+  DEFAULT_SETTING_LABEL,
   MAX_PLAN_ENTRIES,
   LocalIdSchema,
   MAX_TOOL_PATHS,
@@ -1464,18 +1465,88 @@ function defaultClaudeModel(model: AcpSelect | undefined): string | null {
     : (model?.currentValue ?? null);
 }
 
+const CLAUDE_MODEL_ID = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?(?:\[\d+m\])?$/;
+
+/**
+ * The family and version a concrete Claude model id names.
+ *
+ * @remarks
+ * Read from the id alone, never from a table: `claude-opus-5-5` gives
+ * "Opus 5.5", `claude-sonnet-5` gives "Sonnet 5". A date suffix and a context
+ * hint (`[1m]`) are ignored.
+ *
+ * @param id - A model id, as Claude Code reports it (`resolvedModel`).
+ * @returns The name, or null for an id of another shape (an alias, a gateway id).
+ */
+export function claudeModelName(id: string): string | null {
+  const match = CLAUDE_MODEL_ID.exec(id.trim().toLowerCase());
+  const family = match?.[1];
+  const major = match?.[2];
+  if (family === undefined || major === undefined) return null;
+  const version = match?.[3] === undefined ? major : `${major}.${match[3]}`;
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version}`;
+}
+
+/**
+ * The name of the `default` row: "Default (Opus 5.5)".
+ *
+ * @remarks
+ * The adapter describes the row with the model it runs: the bare name of a
+ * listed row ("Opus", for the row it named "Opus 5.5") or a concrete model
+ * id. Any other description (free text) leaves Claude Code's own name.
+ *
+ * @param row - The `default` row.
+ * @param rows - Every row of the model option.
+ * @returns The name to show.
+ */
+function defaultRowName(
+  row: acp.SessionConfigSelectOption,
+  rows: readonly acp.SessionConfigSelectOption[],
+): string {
+  const target = row.description?.trim() ?? '';
+  if (target === '') return row.name;
+  const named = rows.filter(
+    ({ value, name }) =>
+      value !== 'default' &&
+      (name === target ||
+        (name.startsWith(`${target} `) && /^\d+(\.\d+)?$/.test(name.slice(target.length + 1)))),
+  );
+  const runs = named.length === 1 ? named[0]?.name : claudeModelName(target);
+  return runs == null ? row.name : `${DEFAULT_SETTING_LABEL} (${runs})`;
+}
+
+/**
+ * A model Claude Code knows outside its picker, as "More models" lists it.
+ *
+ * @param id - The concrete model id, which a session passes to Claude Code as is.
+ * @param label - Claude Code's own name for it.
+ * @returns The entry, or null when the id or the name is not valid.
+ */
+export function secondaryClaudeModel(id: string, label: string): AgentModel | null {
+  const supportedOptions = claudeModelOptions(id, label, undefined);
+  const row = AgentModelSchema.safeParse({
+    id,
+    label,
+    featured: false,
+    ...(supportedOptions === undefined ? {} : { supportedOptions }),
+  });
+  return row.success ? row.data : null;
+}
+
 function claudeModelEntries(
   model: AcpSelect | undefined,
   defaultModel: string | null,
   efforts: ReadonlyMap<string, AgentEffort[]>,
   toggles: ReadonlyMap<string, ClaudeToggles> = new Map(),
 ): AgentModel[] {
-  return selectRows(model)
-    .flatMap(({ value, name }) => {
+  const rows = selectRows(model);
+  return rows
+    .flatMap((option) => {
+      const { value, name } = option;
       const supportedOptions = claudeModelOptions(value, name, toggles.get(value));
       const row = AgentModelSchema.safeParse({
         id: value,
-        label: name,
+        label: value === 'default' ? defaultRowName(option, rows) : name,
         isDefault: value === defaultModel,
         supportedEfforts: efforts.get(value) ?? [],
         ...(supportedOptions === undefined ? {} : { supportedOptions }),

@@ -3218,9 +3218,32 @@ sets the age at which a catalog becomes stale (default 24 hours, from 1 to 8760)
 An unsuccessful attempt waits that interval before the next automatic try.
 The organization kill switch blocks admission. CLI probes use the normal
 sandbox concurrency limits. A model lookup sends no inference prompt and uses
-no token budget. Claude subscription probes read the primary model options
-through ACP and call Claude Code's native `list_models` control request for
-the secondary rows. Only the CLI receives the subscription credential.
+no token budget. Only the CLI receives the subscription credential.
+
+A Claude sign-in or subscription probe builds the account's list from three
+answers of Claude Code, in this order, one process at a time:
+
+- The adapter's sessionless `_providers/models` request gives the versions
+  outside Claude Code's picker (`featured: false`, **More models**). The runner
+  sends candidate ids built from the concrete ids Claude Code reported itself
+  (`claude-opus-5-5` gives the family `opus`): every version of the reported
+  major and of the one before, 100 ids at most. Claude Code names the ones in
+  the catalog built into its version, and the others are left out. The adapter
+  passes all candidates to one start of Claude Code, whatever their number. No
+  list of Claude versions is kept in code. A refusal or a timeout leaves the
+  rest of the list as it is, and the runner logs
+  `Claude Code did not list its other models`.
+- The adapter's `model` option of an empty ACP session gives the picker's rows.
+  The `id` is the alias (`opus`). The `label` is the adapter's name, which
+  carries the version (`Opus 5.5`). The `default` row is named after the model
+  it runs (`Default (Opus 5.5)`) when the adapter says which; a session's
+  `agent.models` report names it the same way.
+- Claude Code's native `list_models` control request adds each row's effort
+  levels, and any row the adapter left out. It never renames a row the adapter
+  reported: its own names are the bare aliases (`Opus`). For a row only it
+  reports, the version is read in the row's `resolvedModel`.
+
+The public Models API is never called with a subscription credential.
 Anthropic API keys use the paginated Models API. An account owner or an
 organization admin can refresh a CLI sign-in. Shared members can use its list
 and see why the refresh control is disabled.

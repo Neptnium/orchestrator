@@ -9,7 +9,7 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelRefreshButton } from '../src/features/agent-accounts/ModelRefreshButton';
-import { agentChoices } from '../src/features/session/composer/catalog';
+import { agentChoices, modelListFor } from '../src/features/session/composer/catalog';
 import { ModelPicker } from '../src/features/session/composer/ModelPicker';
 import { typeInto } from './app';
 import { button, cleanup, click, press, render } from './dom';
@@ -242,5 +242,84 @@ describe('model catalog refresh', () => {
     press(search, 'ArrowDown');
     press(search, 'Enter');
     expect(onChange).toHaveBeenCalledWith({ driver: 'claude-code', model: 'older', effort: null });
+  });
+
+  // What a Claude sign-in account's refresh stores (apps/runner
+  // `login-metadata.ts`): the adapter's names with their version, the default
+  // named after the model it runs, and the older versions Claude Code knows.
+  const signIn = DriverInfoSchema.array().parse([
+    {
+      id: 'claude-code',
+      available: true,
+      reason: null,
+      modelsSource: 'reported',
+      models: [
+        { id: 'default', label: 'Default (Opus 5.5)', isDefault: true, featured: true },
+        { id: 'opus', label: 'Opus 5.5', featured: true },
+        { id: 'sonnet', label: 'Sonnet 5.5', featured: true },
+        { id: 'claude-opus-5-4', label: 'Opus 5.4', featured: false },
+        { id: 'claude-opus-4-8', label: 'Opus 4.8', featured: false },
+      ],
+    },
+  ]);
+
+  it('shows each version, what the default runs, and the older versions under "More models"', () => {
+    const onChange = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ModelPicker
+          agents={agentChoices({ catalog: { drivers: signIn, failed: false } })}
+          value={{ driver: 'claude-code', model: null, effort: null }}
+          onChange={onChange}
+          defaultOpen
+        />
+      </QueryClientProvider>,
+    );
+    const shown = () =>
+      Array.from(document.querySelectorAll('[role=option]'), (el) => el.textContent);
+    expect(shown()).toEqual(['Default (Opus 5.5)', 'Opus 5.5', 'Sonnet 5.5']);
+    click(button('More models'));
+    expect(shown()).toEqual([
+      'Default (Opus 5.5)',
+      'Opus 5.5',
+      'Sonnet 5.5',
+      'Opus 5.4',
+      'Opus 4.8',
+    ]);
+    const older = Array.from(document.querySelectorAll<HTMLElement>('[role=option]')).find(
+      (el) => el.textContent === 'Opus 4.8',
+    );
+    if (older === undefined) throw new Error('Missing older version');
+    click(older);
+    // The concrete id is what the session passes to Claude Code.
+    expect(onChange).toHaveBeenCalledWith({
+      driver: 'claude-code',
+      model: 'claude-opus-4-8',
+      effort: null,
+    });
+  });
+
+  it('keeps the older versions when a session reports its own, shorter list', () => {
+    // A session reports the adapter's picker rows only; the account's older
+    // versions stay after them.
+    const list = modelListFor(
+      'claude-code',
+      { drivers: signIn, failed: false },
+      {
+        driver: 'claude-code',
+        models: [
+          { id: 'default', label: 'Default (Opus 5.5)', isDefault: true, supportedEfforts: [] },
+          { id: 'opus', label: 'Opus 5.5', isDefault: false, supportedEfforts: ['high'] },
+        ],
+        currentModelId: 'default',
+      },
+    );
+    if (list.state !== 'known') throw new Error('Expected a model list');
+    expect(list.models.map(({ id, label, featured }) => [id, label, featured])).toEqual([
+      ['default', 'Default (Opus 5.5)', undefined],
+      ['opus', 'Opus 5.5', undefined],
+      ['claude-opus-5-4', 'Opus 5.4', false],
+      ['claude-opus-4-8', 'Opus 4.8', false],
+    ]);
   });
 });
