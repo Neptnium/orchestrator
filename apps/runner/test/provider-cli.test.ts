@@ -298,3 +298,160 @@ describe('which repository the CLI reaches (several checkouts)', () => {
     expect(requests).toEqual([]);
   });
 });
+
+describe('writes go through the app, never with a write token', () => {
+  let root: string;
+  let socket: string;
+  let server: ToolServer;
+  let requests: ParsedToolRequest[];
+  const sessionId = randomUUID();
+
+  async function run(cli: 'gh' | 'glab', args: string[]) {
+    let stdout = '';
+    let stderr = '';
+    const sink = (write: (text: string) => void) =>
+      new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          write(chunk.toString());
+          done();
+        },
+      });
+    const code = await runProviderCli(cli, args, {
+      binary: join(root, 'no-such-cli'),
+      cwd: root,
+      env: { [RUNNER_SOCKET_ENV]: socket, [SESSION_ID_ENV]: sessionId },
+      stdout: sink((text) => (stdout += text)),
+      stderr: sink((text) => (stderr += text)),
+    });
+    return { code, stdout, stderr };
+  }
+
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), 'orch-cli-writes-')));
+    socket = join(root, 'tools.sock');
+    requests = [];
+    server = await ToolServer.listen(
+      socket,
+      (request) => {
+        requests.push(request);
+        return Promise.resolve({
+          exitCode: 0,
+          stdout:
+            'Pull request #7 is open: Fix it\nfeature → main\nhttps://github.com/acme/one/pull/7\n',
+          stderr: '',
+        });
+      },
+      createLogger('silent'),
+    );
+  });
+
+  afterEach(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const sent = () =>
+    requests.map((request) => {
+      const {
+        v: _v,
+        sessionId: _session,
+        ...rest
+      } = request as ParsedToolRequest & {
+        v: number;
+        sessionId: string;
+      };
+      return rest;
+    });
+
+  it.each([
+    ['gh', ['pr', 'create', '--title', 'Fix it', '--body', 'Why', '--draft']],
+    ['gh', ['pr', 'create', '-t', 'Fix it', '-b', 'Why', '-d']],
+    ['glab', ['mr', 'create', '--title', 'Fix it', '--description', 'Why', '--draft', '--yes']],
+    ['glab', ['mr', 'create', '-t', 'Fix it', '-d', 'Why', '--wip', '-y']],
+  ] as const)('%s %j opens the pull request through the app', async (cli, args) => {
+    const result = await run(cli, [...args]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(sent()).toEqual([{ tool: 'pull-request', title: 'Fix it', body: 'Why', draft: true }]);
+    // The URL on standard output, as the CLI prints it; the app's lines on standard error.
+    expect(result.stdout).toBe('https://github.com/acme/one/pull/7\n');
+    expect(result.stderr).toContain('Pull request #7 is open');
+  });
+
+  it('reads the description from a file', async () => {
+    await writeFile(join(root, 'body.md'), 'From a file');
+    const result = await run('gh', ['pr', 'create', '-t', 'Fix it', '--body-file', 'body.md']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(sent()).toEqual([
+      { tool: 'pull-request', title: 'Fix it', body: 'From a file', draft: false },
+    ]);
+  });
+
+  it.each([
+    ['gh', ['pr', 'edit', '12', '--title', 'New title'], { number: 12, title: 'New title' }],
+    ['gh', ['pr', 'edit', '--body', 'New body'], { body: 'New body' }],
+    [
+      'gh',
+      ['pr', 'edit', 'https://github.com/acme/one/pull/12', '-t', 'T'],
+      { number: 12, title: 'T' },
+    ],
+    ['gh', ['pr', 'ready'], { draft: false }],
+    ['gh', ['pr', 'ready', '12', '--undo'], { number: 12, draft: true }],
+    ['glab', ['mr', 'update', '12', '--ready', '-d', 'D'], { number: 12, body: 'D', draft: false }],
+    ['glab', ['mr', 'update', '--draft', '--title', 'T'], { title: 'T', draft: true }],
+  ] as const)('%s %j edits the session pull request through the app', async (cli, args, change) => {
+    const result = await run(cli, [...args]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(sent()).toEqual([{ tool: 'pull-request-edit', ...change }]);
+  });
+
+  it.each([
+    ['gh', ['pr', 'create', '--title', 'T', '--base', 'dev'], '--base'],
+    ['gh', ['pr', 'create', '--title', 'T', '--label', 'bug'], '--label'],
+    ['gh', ['pr', 'create', '--fill'], '--fill'],
+    ['gh', ['--repo', 'acme/one', 'pr', 'create', '--title', 'T'], '--repo'],
+    ['gh', ['pr', 'create', '--body', 'no title'], '--title'],
+    ['glab', ['mr', 'create', '-t', 'T', '--target-branch', 'dev'], '--target-branch'],
+    ['glab', ['mr', 'create', '-t', 'T', '--reviewer', 'ana'], '--reviewer'],
+    ['gh', ['pr', 'edit', '--add-label', 'bug'], '--add-label'],
+    ['gh', ['pr', 'edit', '--base', 'dev'], '--base'],
+    ['glab', ['mr', 'update', '--assignee', 'ana'], '--assignee'],
+    ['gh', ['pr', 'edit'], 'nothing to change'],
+  ] as const)('%s %j is refused by name', async (cli, args, named) => {
+    const result = await run(cli, [...args]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain(named);
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    ['gh', ['pr', 'merge', '7'], 'orch-merge'],
+    ['glab', ['mr', 'merge', '7'], 'orch-merge'],
+    ['gh', ['pr', 'close', '7'], 'does not offer'],
+    ['gh', ['issue', 'comment', '1', '--body', 'x'], 'does not offer'],
+    ['glab', ['issue', 'note', '1', '-m', 'x'], 'does not offer'],
+    ['gh', ['api', '-X', 'POST', 'repos/acme/one/issues'], 'only GET'],
+    ['gh', ['api', 'repos/acme/one/issues', '-f', 'title=x'], 'only GET'],
+    ['glab', ['api', '--method', 'PUT', 'projects/1'], 'only GET'],
+  ] as const)('%s %j is refused with the app command that does it', async (cli, args, text) => {
+    const result = await run(cli, [...args]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(text);
+    expect(requests).toEqual([]);
+  });
+
+  it('lets reads and GET API calls ask for the read credential', async () => {
+    for (const args of [
+      ['api', 'repos/acme/one/issues'],
+      ['api', '-X', 'GET', 'search/issues', '-f', 'q=bug'],
+      ['pr', 'view', '7'],
+      ['issue', 'list', '--label', 'create'],
+    ]) {
+      requests = [];
+      await run('gh', args);
+      // Not a checkout: refused before the credential, not by the write rules.
+      expect(requests, args.join(' ')).toEqual([]);
+    }
+    const result = await run('gh', ['pr', 'view', '7']);
+    expect(result.stderr).toContain('no repository checkout');
+  });
+});

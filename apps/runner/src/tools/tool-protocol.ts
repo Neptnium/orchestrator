@@ -181,6 +181,25 @@ export type ToolRequest =
   | {
       /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
       v: typeof TOOL_PROTOCOL_VERSION;
+      /**
+       * Changes the session's own pull request (`gh pr edit`, `gh pr ready`,
+       * `glab mr update`): the server refuses any other one.
+       */
+      tool: 'pull-request-edit';
+      /** Session that asks. */
+      sessionId: string;
+      /** The pull request the command named; absent: the session's own. */
+      number?: number;
+      /** New title. */
+      title?: string;
+      /** New description (Markdown). */
+      body?: string;
+      /** True: back to draft; false: ready for review. */
+      draft?: boolean;
+    }
+  | {
+      /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
+      v: typeof TOOL_PROTOCOL_VERSION;
       /** The review submission command. */
       tool: 'submit-review';
       /** Session that asks. */

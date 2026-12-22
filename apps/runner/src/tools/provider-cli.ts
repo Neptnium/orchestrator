@@ -1,17 +1,26 @@
 import { spawn } from 'node:child_process';
 import type { Dirent } from 'node:fs';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Transform, type Writable } from 'node:stream';
-import { RepoUrlSchema, SecretRedactor, SecretStream } from '@app/protocol';
+import {
+  MAX_PULL_REQUEST_BODY_LENGTH,
+  RepoUrlSchema,
+  SecretRedactor,
+  SecretStream,
+} from '@app/protocol';
 import { parseGitCredentialInput } from '../git/credential-broker.js';
 import { runGit } from '../git/git-command.js';
-import { ask } from './tool-client.js';
+import { classifyCliCommand, type CliCommand } from './provider-cli-writes.js';
+import { ask, readStdin } from './tool-client.js';
 import {
   parseCliCredentialRefusal,
+  PULL_REQUEST_ANSWER_WAIT_MS,
+  PULL_REQUEST_RECORD_WAIT_MS,
   RUNNER_SOCKET_ENV,
   SESSION_ID_ENV,
+  TOOL_EXIT_USAGE,
   TOOL_PROTOCOL_VERSION,
   type ToolResponse,
 } from './tool-protocol.js';
@@ -306,6 +315,11 @@ export async function runProviderCli(
       `${cli}: not running in a session (${SESSION_ID_ENV} and ${RUNNER_SOCKET_ENV} are not set).`,
     );
   }
+  const command = classifyCliCommand(cli, args);
+  if (command.kind === 'refuse') return fail(command.message);
+  if (command.kind !== 'pass') {
+    return throughApp(cli, command, { socket, sessionId, cwd: options.cwd, stdout, stderr });
+  }
   const resolved = await resolveCliRepository(cli, args, options.cwd ?? process.cwd());
   if ('error' in resolved) return fail(resolved.error);
   const { checkout } = resolved;
@@ -348,6 +362,92 @@ export async function runProviderCli(
   } finally {
     await rm(config, { recursive: true, force: true });
   }
+}
+
+/**
+ * Opens or changes the session's pull request through the app's flow, for
+ * `gh pr create`, `gh pr edit`, `gh pr ready`, `glab mr create` and
+ * `glab mr update` ({@link classifyCliCommand}): the request `orch-pr`
+ * sends, or its edit. Prints the pull request's URL on standard output, as
+ * the CLI does, and the app's other lines on standard error.
+ *
+ * @param cli - Provider CLI.
+ * @param command - The mapped command.
+ * @param io - Tool socket, session, working directory and output streams.
+ * @returns The exit code the runner chose, 1 when it did not answer, 2 for
+ *   an unreadable description file.
+ */
+async function throughApp(
+  cli: ProviderCli,
+  command: Extract<CliCommand, { kind: 'create' | 'edit' }>,
+  io: {
+    socket: string;
+    sessionId: string;
+    cwd: string | undefined;
+    stdout: Writable;
+    stderr: Writable;
+  },
+): Promise<number> {
+  let body: string | undefined;
+  if (command.body !== undefined) {
+    if ('text' in command.body) body = command.body.text;
+    else {
+      const file = command.body.file;
+      try {
+        body =
+          file === '-'
+            ? await readStdin(MAX_PULL_REQUEST_BODY_LENGTH * 4)
+            : await readFile(resolve(io.cwd ?? process.cwd(), file), 'utf8');
+      } catch (error) {
+        io.stderr.write(
+          `${cli}: cannot read ${file}: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+        return TOOL_EXIT_USAGE;
+      }
+    }
+  }
+  let answer: ToolResponse;
+  try {
+    answer = await ask(
+      io.socket,
+      command.kind === 'create'
+        ? {
+            v: TOOL_PROTOCOL_VERSION,
+            tool: 'pull-request',
+            sessionId: io.sessionId,
+            title: command.title,
+            body: body ?? '',
+            draft: command.draft,
+          }
+        : {
+            v: TOOL_PROTOCOL_VERSION,
+            tool: 'pull-request-edit',
+            sessionId: io.sessionId,
+            ...(command.number === undefined ? {} : { number: command.number }),
+            ...(command.title === undefined ? {} : { title: command.title }),
+            ...(body === undefined ? {} : { body }),
+            ...(command.draft === undefined ? {} : { draft: command.draft }),
+          },
+      command.kind === 'create'
+        ? { firstMs: PULL_REQUEST_RECORD_WAIT_MS, afterProgressMs: PULL_REQUEST_ANSWER_WAIT_MS }
+        : { firstMs: PULL_REQUEST_ANSWER_WAIT_MS },
+    );
+  } catch (error) {
+    io.stderr.write(
+      `${cli}: no answer from the runner (${error instanceof Error ? error.message : String(error)}).\n`,
+    );
+    return 1;
+  }
+  const lines = answer.stdout.split('\n').filter((line) => line !== '');
+  const urls = lines.filter((line) => /^https?:\/\//.test(line));
+  if (urls.length === 0) io.stdout.write(answer.stdout);
+  else {
+    const rest = lines.filter((line) => !urls.includes(line));
+    if (rest.length > 0) io.stderr.write(`${rest.join('\n')}\n`);
+    io.stdout.write(`${urls.join('\n')}\n`);
+  }
+  io.stderr.write(answer.stderr);
+  return answer.exitCode;
 }
 
 /**
