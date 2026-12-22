@@ -510,12 +510,12 @@ describe('sandboxResources', () => {
     names: SandboxResourceTier[],
   ) => tiers.every((value, index) => value === undefined || value <= bounds[names[index]!].cpus);
   const TIERS: SandboxResourceTier[] = ['default', 'autoApproveMax', 'approvalMax'];
+  // A project sets only its starting size, which may now exceed the
+  // workspace's (project-starting-size tests). Both resolvers agree at or
+  // below every starting size here, which is what the fold must keep.
   const projects: Tiers[] = [
     [undefined, undefined, undefined],
     [1, undefined, undefined],
-    [undefined, 2, undefined],
-    [1, 2, 4],
-    [4, 8, 8],
   ];
 
   it.each(servers)(
@@ -553,7 +553,7 @@ describe('sandboxResources', () => {
           }
         }
       }
-      expect(compared).toBeGreaterThan(300);
+      expect(compared).toBeGreaterThan(100);
     },
   );
 
@@ -581,7 +581,8 @@ describe('sandboxResources', () => {
       expect(resources(after(layers[0], layers[1]))).toEqual(
         resources(before(layers[0], layers[1])),
       );
-      const project = settings({ sandboxResources: { pidsLimit: 200, diskBytes: 8 * GIB } });
+      // A project no longer sets disk or processes: its starting size only.
+      const project = settings({ sandboxResources: { default: { cpus: 1 } } });
       expect(
         refused(
           projectPolicyViolations(

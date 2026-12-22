@@ -11,7 +11,6 @@ import {
   sandboxProfileFor,
   resolveSandboxTiers,
   sandboxResourcesFor,
-  supportsCap,
 } from '../organizations/policy-checks.js';
 import type { IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
@@ -692,13 +691,6 @@ export class SandboxesService {
       throw new SandboxImageError([...new Set(violations.map(({ message }) => message))].join(' '));
     }
     const limits = settings?.sandboxResources;
-    for (const resource of ['diskBytes', 'pidsLimit'] as const) {
-      if (limits?.[resource] !== undefined && !supportsCap(this.config, resource)) {
-        throw new SandboxImageError(
-          `The sandbox provider cannot enforce a per-project ${resource} limit.`,
-        );
-      }
-    }
     const defaults = sandboxResourcesFor(layers, limits, this.config, installation);
     const profile = sandboxProfileFor(layers, installation.profile);
     if (

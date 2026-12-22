@@ -15,6 +15,7 @@ import {
   type PolicyLayers,
   type PolicyViolation,
   type ProjectMcpServer,
+  type ProjectSandboxSize,
   projectsCanAddHosts,
   type ProjectSandboxImage,
   type ProjectSettings,
@@ -28,7 +29,7 @@ import type { DbOrTx } from '../db/database.js';
 import type { SandboxResources } from '../sandbox/sandbox-provider.js';
 import type { SandboxSettings } from '../sandboxes/sandbox-settings.js';
 
-// CPU and memory are tiers. Project values above a policy tier are clamped, not refused.
+// CPU and memory are tiers; disk and processes have one cap, the workspace's.
 const RESOURCE_FIELDS = ['diskBytes', 'pidsLimit'] as const;
 
 /** Resolves the installation profile with any stricter policy that applies.
@@ -211,23 +212,12 @@ export function projectPolicyViolations(
       }
     }
     for (const resource of RESOURCE_FIELDS) {
-      const ceiling = policy.sandboxResources?.[resource];
-      if (ceiling === undefined) continue;
-      const requested = settings?.sandboxResources?.[resource];
-      const field = `sandboxResources.${resource}`;
-      if (requested !== undefined && requested > ceiling) {
-        violations.push({
-          scope,
-          policy: 'sandboxResources',
-          field,
-          message: `The ${scope} policy caps ${resource} at ${String(ceiling)} (requested ${String(requested)}).`,
-        });
-      }
+      if (policy.sandboxResources?.[resource] === undefined) continue;
       if (!supportsCap(config, resource)) {
         violations.push({
           scope,
           policy: 'sandboxResources',
-          field,
+          field: `sandboxResources.${resource}`,
           message: `The sandbox provider cannot enforce the ${scope} policy limit on ${resource}.`,
         });
       }
@@ -288,9 +278,15 @@ function lowest(candidates: readonly (Candidate | undefined)[]): Candidate {
  * installation's starting value (`sandboxes.defaultCpus`,
  * `sandboxes.defaultMemoryBytes`), an unset
  * automatic maximum is the larger of that starting value and the
- * organization's default, and an unset approval maximum is the ceiling. A
- * project's values only lower a tier. Each tier is then capped by the one
- * above it, so default ≤ autoApproveMax ≤ approvalMax ≤ ceiling always holds.
+ * organization's default, and an unset approval maximum is the ceiling.
+ * Each tier is capped by the one above it, so default ≤ autoApproveMax ≤
+ * approvalMax ≤ ceiling always holds.
+ *
+ * A project sets only its starting size, which replaces the workspace's
+ * default: lower or higher, up to the automatic approval maximum. A stored
+ * value above it (the workspace lowered its maximum since) is clamped here,
+ * so a sandbox still starts. The automatic and approval maximums are the
+ * workspace's alone.
  *
  * @remarks
  * The organization's policy is the only policy layer: the instance defaults
@@ -298,25 +294,24 @@ function lowest(candidates: readonly (Candidate | undefined)[]): Candidate {
  * `merge-instance-policy`), with values chosen so that every tier resolves
  * as it did with two layers.
  * @param layers - The applicable policy.
- * @param settings - Optional project limits.
+ * @param settings - The project's starting size, if any.
  * @param sandbox - Installation starting values and ceiling.
  * @returns The effective tiers with the scope of each value.
  */
 export function resolveSandboxTiers(
   layers: PolicyLayers,
-  settings: SandboxResourceLimits | undefined,
+  settings: ProjectSandboxSize | undefined,
   sandbox: Pick<SandboxSettings, 'cpus' | 'memoryBytes' | 'resourceMax'>,
 ): SandboxTierResolution {
   const organization = layers.find(({ scope }) => scope === 'organization')?.policy
     .sandboxResources;
   const from = (
     limits: SandboxResourceLimits | undefined,
-    source: SandboxTierSource,
     tier: SandboxResourceTier,
     resource: keyof SandboxComputeLimits,
   ): Candidate | undefined => {
     const value = limits?.[tier]?.[resource];
-    return value === undefined ? undefined : [value, source];
+    return value === undefined ? undefined : [value, 'organization'];
   };
   const resolution: SandboxTierResolution = {
     tiers: {
@@ -331,18 +326,18 @@ export function resolveSandboxTiers(
     },
   };
   for (const resource of SANDBOX_TIER_RESOURCES) {
-    const own = (tier: SandboxResourceTier) => from(organization, 'organization', tier, resource);
-    const project = (tier: SandboxResourceTier) => from(settings, 'project', tier, resource);
+    const own = (tier: SandboxResourceTier) => from(organization, tier, resource);
     const ceiling: Candidate = [sandbox.resourceMax[resource], 'installation'];
     const installation: Candidate = [sandbox[resource], 'installation'];
     const seed = own('default') ?? installation;
-    const approval = lowest([own('approvalMax'), project('approvalMax'), ceiling]);
+    const approval = lowest([own('approvalMax'), ceiling]);
     const auto = lowest([
       own('autoApproveMax') ?? (seed[0] > installation[0] ? seed : installation),
-      project('autoApproveMax'),
       approval,
     ]);
-    const start = lowest([seed, project('default'), auto]);
+    const requested = settings?.default?.[resource];
+    // The project's own value wins a tie with the maximum: it is what applies.
+    const start = lowest([requested === undefined ? seed : [requested, 'project'], auto]);
     for (const [tier, [value, source]] of [
       ['default', start],
       ['autoApproveMax', auto],
@@ -382,25 +377,52 @@ export function sandboxTierRefusals(
 }
 
 /**
+ * Refuses a project starting size above the workspace's automatic approval
+ * maximum (Settings › Sandboxes › Size), which is never above the largest
+ * sandbox the server allows. A value equal to the stored one is accepted:
+ * when the workspace lowers its maximum later, the stored value is clamped
+ * at read ({@link resolveSandboxTiers}) and saving another field keeps it.
+ * @param layers - The applicable policy.
+ * @param size - The starting size being saved.
+ * @param previous - The stored starting size.
+ * @param sandbox - Installation starting values and ceiling.
+ * @returns One plain message per refused resource, naming the limit and where it is set.
+ */
+export function projectStartingSizeRefusals(
+  layers: PolicyLayers,
+  size: ProjectSandboxSize | undefined,
+  previous: ProjectSandboxSize | undefined,
+  sandbox: Pick<SandboxSettings, 'cpus' | 'memoryBytes' | 'resourceMax'>,
+): string[] {
+  const maximum = resolveSandboxTiers(layers, undefined, sandbox).tiers.autoApproveMax;
+  return SANDBOX_TIER_RESOURCES.flatMap((resource) => {
+    const value = size?.default?.[resource];
+    if (value === undefined || value === previous?.default?.[resource]) return [];
+    if (value <= maximum[resource]) return [];
+    const shown = (amount: number) =>
+      resource === 'cpus' ? `${String(amount)} vCPU` : formatSandboxMemory(amount);
+    return [
+      `A project's sandboxes can start with ${shown(maximum[resource])} of ${resource === 'cpus' ? 'CPU' : 'memory'} at most (requested ${shown(value)}): the automatic approval maximum, set in Settings › Sandboxes › Size.`,
+    ];
+  });
+}
+
+/**
  * Resolves the limits passed to the sandbox provider and custom build.
  * @param layers - Applicable policies.
- * @param settings - Optional project overrides.
+ * @param settings - The project's starting size, if any.
  * @param config - Deployment capabilities (the volume size of Kubernetes sandboxes).
  * @param sandbox - The installation's sandbox settings.
- * @returns The default tier's CPU and memory and the smallest disk and process limits.
+ * @returns The starting CPU and memory and the workspace's disk and process limits.
  */
 export function sandboxResourcesFor(
   layers: PolicyLayers,
-  settings: SandboxResourceLimits | undefined,
+  settings: ProjectSandboxSize | undefined,
   config: AppConfig,
   sandbox: Pick<SandboxSettings, 'cpus' | 'memoryBytes' | 'resourceMax' | 'pidsLimit'>,
 ): SandboxResources {
   const limit = (field: (typeof RESOURCE_FIELDS)[number], fallback: number) =>
-    Math.min(
-      fallback,
-      settings?.[field] ?? Infinity,
-      ...layers.map(({ policy }) => policy.sandboxResources?.[field] ?? Infinity),
-    );
+    Math.min(fallback, ...layers.map(({ policy }) => policy.sandboxResources?.[field] ?? Infinity));
   const diskBytes = limit('diskBytes', Infinity);
   const starting = resolveSandboxTiers(layers, settings, sandbox).tiers.default;
   return {
