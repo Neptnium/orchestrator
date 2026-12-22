@@ -209,12 +209,6 @@ export function useSettingsSections() {
   const addInstance = (visible: boolean, section: Definition) => {
     if (visible) instanceSections.push(section);
   };
-  addInstance(instanceCan('instance.policies.read'), {
-    path: '/settings/policy-defaults',
-    label: 'Policy defaults',
-    icon: 'sliders',
-    rows: POLICY_ROWS,
-  });
   addInstance(instanceCan('source_control.read'), {
     path: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
     label: 'Source control',

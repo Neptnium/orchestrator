@@ -969,8 +969,8 @@ it("hides another account's project-less clone URL, keeping the sandbox manageab
   expect(own?.repository).toBe('acme/app');
 });
 
-it("reports a chat's isolation from the policy its provisioning used, not its organization's", async () => {
-  // The organization requires hardened sandboxes; the instance default is standard.
+it("reports a chat's isolation from the organization policy, as for a project's session", async () => {
+  // The organization requires hardened sandboxes; the server's own default is standard.
   await test.api.json('PUT', `/api/organizations/${home}/policies`, {
     requireHardenedSandbox: true,
   });
@@ -980,10 +980,11 @@ it("reports a chat's isolation from the policy its provisioning used, not its or
   expect(rows.find((row) => row.sandboxId === project.sandboxId)?.isolation.profile).toBe(
     'hardened',
   );
-  // A project-less chat is provisioned with the instance policy only.
+  // A chat without a project follows the same policy, the one layer there
+  // is: it used to be provisioned with the instance defaults only.
   const chat = rows.find((row) => row.sandboxId === sandboxId);
   expect(chat?.organization?.id).toBe(home);
-  expect(chat?.isolation.profile).toBe('standard');
+  expect(chat?.isolation.profile).toBe('hardened');
 });
 
 it('leaves unpushed work unknown for a sandbox whose session has no repository', async () => {

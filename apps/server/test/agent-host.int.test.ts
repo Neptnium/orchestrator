@@ -230,11 +230,12 @@ it('keeps hosted shared sandboxes subject to hardening, resources and capacity l
   const project = await createProject(api);
   const projectPath = `/api/projects/${project.id}`;
   const policyPath = `/api/organizations/${project.organizationId}/policies`;
-  const instancePolicyPath = '/api/settings/policy-defaults';
   const limits = { cpus: 0.75, memoryBytes: 1024 ** 3 };
   await api.json('PATCH', projectPath, { settings: { sandboxResources: { default: limits } } });
-  await api.json('PUT', policyPath, { requireHardenedSandbox: true });
-  await api.json('PUT', instancePolicyPath, { sandboxConcurrency: { perUser: 1 } });
+  await api.json('PUT', policyPath, {
+    requireHardenedSandbox: true,
+    sandboxConcurrency: { perUser: 1 },
+  });
   try {
     const body = { name: 'Hosted shared sandbox', projectId: project.id, driver: 'fake' };
     const source = await api.json<SessionDetail>('POST', '/api/sessions', body);
@@ -279,7 +280,10 @@ it('keeps hosted shared sandboxes subject to hardening, resources and capacity l
     expect(resources.status).toBe(200);
     expect(await resources.json()).toMatchObject({ limits });
 
-    await api.json('PUT', instancePolicyPath, { sandboxConcurrency: { perProject: 1 } });
+    await api.json('PUT', policyPath, {
+      requireHardenedSandbox: true,
+      sandboxConcurrency: { perProject: 1 },
+    });
     const projectCapped = await api.request('POST', '/api/sessions', body);
     expect(projectCapped.status).toBe(429);
     expect(await projectCapped.json()).toMatchObject({ code: 'quota_exhausted', scope: 'project' });
@@ -288,7 +292,6 @@ it('keeps hosted shared sandboxes subject to hardening, resources and capacity l
     expect(mixed.status).toBe(409);
     expect(await mixed.text()).toContain('different agent execution mode');
   } finally {
-    await api.json('PUT', instancePolicyPath, {});
     await api.json('PUT', policyPath, {});
   }
 });

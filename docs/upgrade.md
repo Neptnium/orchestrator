@@ -84,6 +84,55 @@ If the copy fails, the server logs
 next start tries again. With several servers, give each the same environment,
 as before.
 
+## One policy layer
+
+The instance policy defaults (**Settings → Policy defaults**) are folded into
+the organization's policy (**Settings → Policies**), which becomes the only
+policy layer. The migration writes, for each field, the stricter of the two
+values, so every project keeps the limits it had. Nothing needs to be done
+before or after the upgrade.
+
+What changes:
+
+- The Policy defaults page is gone; its URL opens Policies.
+- Sandbox tiers are set in Policies up to the installation ceiling
+  (`ORCH_SANDBOX_RESOURCE_MAX`). They are no longer bounded by a second set of
+  instance values.
+- A session without a project follows the organization's policy. It used to
+  follow the instance defaults only.
+- `GET` and `PUT /api/settings/policy-defaults` keep answering for one
+  release, as aliases of the organization's policy routes. Scripts should move
+  to `/api/organizations/:id/policies`.
+
+The migration stops, and the new version does not start, in one case: both
+layers limit the extra egress hosts, and what the two lists both allow takes
+more than the 100 rules a policy holds (a wildcard of one list can cover many
+hosts of the other). The error names the number of rules. Nothing was
+committed: the migrations of a start run in one transaction, so the database
+is as it was and the previous version starts on it. Start the previous
+version, shorten one of the two lists in Settings, then upgrade again. A list
+of more than 100 rules is not written because a server of the previous
+version, still running during a rolling update, could not read the policy.
+
+During a rolling update, save policy changes once every server runs the new
+version: a server of the previous version still writes the instance defaults,
+which the new version no longer reads. Servers of the previous version that
+are already running keep working once the migration has committed: they still
+find their `instance_policy_defaults` table, and applying it on top of the
+folded policy changes nothing.
+
+Going back after the migration has committed is another matter. A new process
+of the previous version does not start on the upgraded database: its migrator
+refuses the migration it does not know, before it reads any policy. Follow
+[Downgrade and recovery](#downgrade-and-recovery): stop every server, restore
+the pre-upgrade backup of Postgres, storage and secrets, then start the
+previous version. Policy changes saved after that backup are lost.
+
+One difference can show after the fold. If `ORCH_SANDBOX_CPUS` or
+`ORCH_SANDBOX_MEMORY_MB` was lowered below a tier the organization had already
+saved, the saved value was silently capped by the new starting value; it now
+applies as saved, still under the ceiling.
+
 ## Upgrading to one organization per deployment
 
 Schedule a maintenance window, stop all old server replicas, and take a

@@ -191,10 +191,13 @@ describe('members table', () => {
       row.textContent,
       row.nextElementSibling?.textContent,
     ]);
-    expect(rows).toContainEqual(['Approvals to merge', '0']);
-    expect(rows).toContainEqual(['Approvals to merge', '1']);
+    // One organization layer: no instance row above it.
+    expect(rows.filter(([label]) => label === 'Approvals to merge')).toEqual([
+      ['Approvals to merge', '1'],
+    ]);
     expect(rows).toContainEqual(['Red team · Approvals to merge', '2']);
     expect(card.textContent).toContain('never loosen it');
+    expect(card.textContent).toContain('Organization → Teams → Projects');
   });
 
   it('hides the directory pill when nothing is set up', async () => {
@@ -399,15 +402,15 @@ describe('agent identities', () => {
 });
 
 describe('policy inheritance', () => {
-  it('shows inherited restrictions on the organization layer without marking them as its own', async () => {
+  it('shows the organization policy as the one layer, with no instance layer above it', async () => {
     await renderApp({
       route: members,
-      mock: { organizationAccount: organizationAccount() },
+      mock: { organizationAccount: organizationAccount('owner', true) },
       respond: ({ method, pathname }) =>
         method === 'GET' && pathname === `/api/organizations/${team.id}/policies`
           ? json(200, {
-              policy: { maxApprovalMode: 'auto' },
-              instanceDefaults: { requirePullRequestReview: true, maxApprovalMode: 'auto_approve' },
+              policy: { requirePullRequestReview: true, maxApprovalMode: 'auto' },
+              instanceDefaults: {},
               affectedProjects: [],
             })
           : undefined,
@@ -417,13 +420,15 @@ describe('policy inheritance', () => {
         link.textContent.startsWith('Organization'),
       ),
     );
+    expect(layer.getAttribute('href')).toBe('/settings/organization/policies');
     const value = (label: string) =>
       [...layer.querySelectorAll('dt')].find((term) => term.textContent === label)
         ?.nextElementSibling;
     expect(value('Pull request review')?.textContent).toBe('Required');
-    expect(value('Pull request review')?.className).not.toContain('text-orange');
     expect(value('Approval mode')?.textContent).toBe('auto');
-    expect(value('Approval mode')?.className).toContain('text-orange');
+    const card = document.querySelector('section[aria-labelledby="inheritance-title"]');
+    expect(card?.textContent).not.toContain('Instance');
+    expect(card?.querySelector('a[href="/settings/policy-defaults"]')).toBeNull();
   });
 });
 

@@ -12,7 +12,7 @@ import { useId, useState } from 'react';
 import { TextField } from '../../ui/TextField';
 
 type TierResource = (typeof SANDBOX_TIER_RESOURCES)[number];
-type Scope = 'instance' | 'organization' | 'project';
+type Scope = 'organization' | 'project';
 type Values = Record<SandboxResourceTier, Record<TierResource, string>>;
 
 const TIERS: Record<SandboxResourceTier, { label: string; description: string }> = {
@@ -37,12 +37,9 @@ const RESOURCES: Record<TierResource, { label: string; unit: string; step: strin
 };
 
 const SCOPE_TEXT: Record<Scope, string> = {
-  instance:
-    'Applies to every organization and project. Leave a field blank to use the value shown in it.',
   organization:
-    'Organization values can only lower the instance values shown in the fields. Leave a field blank to inherit.',
-  project:
-    'Project values can only lower the organization and instance values. Leave a field blank to inherit.',
+    'Applies to every project. A value can go up to the installation ceiling. Leave a field blank to use the value shown in it.',
+  project: 'Project values can only lower the organization values. Leave a field blank to inherit.',
 };
 
 function fieldName(tier: SandboxResourceTier, resource: TierResource): string {
@@ -93,9 +90,10 @@ export function readResourceFields(data: FormData): SandboxResourceLimits {
 
 /**
  * What a blank field resolves to, with the server's rules
- * (`resolveSandboxTiers`): an instance automatic maximum falls back to the
- * instance default, an organization field to the instance tier, and each tier
- * is capped by the one above it and by the ceiling.
+ * (`resolveSandboxTiers`): a blank organization default is the
+ * installation's starting value, a blank automatic maximum the larger of
+ * that value and the default, and each tier is capped by the one above it
+ * and by the ceiling. A blank project field takes the organization's tier.
  * @param values - Current text of every tier field.
  * @param resource - Resource to resolve.
  * @param scope - Edited scope.
@@ -121,7 +119,9 @@ function effectiveTiers(
   const autoApproveMax = Math.min(
     approvalMax,
     typed('autoApproveMax') ??
-      (scope === 'instance' ? startingSeed : inherited.autoApproveMax[resource]),
+      (scope === 'organization'
+        ? Math.max(startingSeed, inherited.default[resource])
+        : inherited.autoApproveMax[resource]),
   );
   return { default: Math.min(autoApproveMax, startingSeed), autoApproveMax, approvalMax };
 }
@@ -131,7 +131,6 @@ function effectiveTiers(
  * @param values - Current text of every tier field.
  * @param tier - Field's tier.
  * @param resource - Field's resource.
- * @param scope - Edited scope.
  * @param bounds - Installation ceiling and inherited tiers, when known.
  * @returns The inline message.
  */
@@ -139,7 +138,6 @@ function tierError(
   values: Values,
   tier: SandboxResourceTier,
   resource: TierResource,
-  scope: Scope,
   bounds: SandboxResourceBounds | undefined,
 ): string | null {
   const value = fromInput(resource, values[tier][resource]);
@@ -148,10 +146,6 @@ function tierError(
   if (bounds !== undefined) {
     const ceiling = bounds.ceiling[resource];
     if (value > ceiling) return `Above the installation ceiling of ${shown(resource, ceiling)}.`;
-    const inherited = bounds.inherited[tier][resource];
-    if (scope === 'organization' && value > inherited) {
-      return `Above the instance value of ${shown(resource, inherited)}.`;
-    }
   }
   const index = SANDBOX_RESOURCE_TIERS.indexOf(tier);
   for (const lower of SANDBOX_RESOURCE_TIERS.slice(0, index).reverse()) {
@@ -200,7 +194,7 @@ function TierRow({
         </span>
       </div>
       {SANDBOX_TIER_RESOURCES.map((resource) => {
-        const error = tierError(values, tier, resource, scope, bounds);
+        const error = tierError(values, tier, resource, bounds);
         const inherited =
           bounds === undefined ? undefined : effectiveTiers(values, resource, scope, bounds)[tier];
         return (
@@ -230,7 +224,7 @@ function TierRow({
 }
 
 /**
- * Sandbox resource fields shared by the instance, organization and project
+ * Sandbox resource fields shared by the organization and project
  * settings: three CPU and memory tiers with units, the installation ceiling
  * and inline validation, then the disk and process caps. Invalid fields carry
  * a custom validity, so the browser blocks the form until they are fixed.

@@ -2360,50 +2360,64 @@ open project and session streams to recheck access from Postgres.
 
 ### Organization policies
 
-Organization owners and admins edit **Settings → Policies**. Instance admins
-edit **Settings → Policy defaults**. The API accepts a full policy object via
-`PUT`; `{}` clears the requirements at that scope. `GET` and `PUT` return
-`PolicySettings`, with the stored `policy`, `instanceDefaults` for organization
-views, and `affectedProjects`. Each affected project has its id, name and
-violations. Writes emit `organization.policy_update` or
-`instance.policy_defaults_update` audit events.
+Organization owners and admins edit **Settings → Policies**. The API accepts a
+full policy object via `PUT /api/organizations/:id/policies`; `{}` clears every
+requirement. `GET` and `PUT` return `PolicySettings`, with the stored `policy`,
+`sandboxResourceBounds` and `affectedProjects`. Each affected project has its
+id, name and violations. A write emits an `organization.policy_update` audit
+event.
 
-The instance policy applies to all projects and project-less sessions. An
-organization can tighten it. Both scopes' allowlists must admit a value, the
-lower ceiling applies, and a requirement at either scope is enforced. An
-omitted field adds no requirement. An empty allowlist denies all entries.
+The organization's policy is the only policy layer. It applies to every
+project, and to sessions without a project. An omitted field adds no
+requirement. An empty allowlist denies all entries.
 
-| Policy field               | Enforcement                                                                                                                                                             |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allowedAgents`            | Driver IDs permitted for project roles and session starts.                                                                                                              |
-| `allowedModels`            | Model IDs keyed by driver. An omitted driver entry allows zero models. A named model is required because the driver can change its default.                             |
-| `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                                      |
-| `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                                    |
-| `allowedExtraHosts`        | Limits only the project-added egress rules. Each hostname pattern and port must be covered by the policy. Installation and git-host allowances still apply.             |
-| `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. Scopes only lower them.             |
-| `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). The lower cap applies for each field. Omitted organization fields inherit any instance cap. |
-| `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                        |
-| `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                         |
-| `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                               |
-| `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                                    |
-| `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.                 |
-| `approvalsToMerge`         | Distinct approvals of a pull request's current head that every merge from the product needs, 0 to 10. See "Approvals to merge".                                         |
-| `teamApprovalsToMerge`     | Organization scope only: `{ teamId: 0-10 }`, the team layer of `approvalsToMerge`, applied to the projects each team is granted on.                                     |
+There used to be a second layer, the instance policy defaults, which an
+organization could only tighten. The migration `merge-instance-policy` folded
+it into the organization's policy: for each field the stricter of the two
+values (the entries both allowlists hold, a requirement either had, the lower
+cap, the higher number of approvals). What remains of it for one release:
+
+- `GET` and `PUT /api/settings/policy-defaults` are aliases of the
+  organization's routes for an instance admin. They leave out
+  `teamApprovalsToMerge`, which that route never carried: `GET` does not send
+  it, `PUT` refuses it (400 `team_policy_at_instance`) and keeps the stored
+  value. `allowAnonymousArtifactLinks` stays an organization owner's to
+  change, through this route too. A `PUT` is recorded as
+  `instance.policy_defaults_update`.
+- `PolicySettings.instanceDefaults` is still sent, always `{}`.
+- The table `instance_policy_defaults` is kept, and neither read nor written.
+
+| Policy field               | Enforcement                                                                                                                                                     |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allowedAgents`            | Driver IDs permitted for project roles and session starts.                                                                                                      |
+| `allowedModels`            | Model IDs keyed by driver. An omitted driver entry allows zero models. A named model is required because the driver can change its default.                     |
+| `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                              |
+| `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                            |
+| `allowedExtraHosts`        | Limits only the project-added egress rules. Each hostname pattern and port must be covered by the policy. Installation and git-host allowances still apply.     |
+| `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. A project only lowers them. |
+| `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). An omitted field adds no cap.                                                       |
+| `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                |
+| `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                 |
+| `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                       |
+| `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                            |
+| `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.         |
+| `approvalsToMerge`         | Distinct approvals of a pull request's current head that every merge from the product needs, 0 to 10. See "Approvals to merge".                                 |
+| `teamApprovalsToMerge`     | `{ teamId: 0-10 }`, the team layer of `approvalsToMerge`, applied to the projects each team is granted on.                                                      |
 
 #### Approvals to merge
 
-`approvalsToMerge` has four layers: the instance defaults, the organization,
-its teams (`teamApprovalsToMerge`, for the projects each team is granted on
-through `project_team_grants`) and the project (`settings.merges.approvalsToMerge`,
-the project settings' General tab). The merge needs the largest of them
+`approvalsToMerge` has three layers: the organization, its teams
+(`teamApprovalsToMerge`, for the projects each team is granted on through
+`project_team_grants`) and the project (`settings.merges.approvalsToMerge`,
+in the project settings). The merge needs the largest of them
 (`effectiveApprovalsToMerge`), so every layer tightens and none loosens; a
-project granted to several teams takes the largest team number. Saving
-`teamApprovalsToMerge` at instance scope answers 400 `team_policy_at_instance`;
-naming a team that is not one of the organization's answers 400
+project granted to several teams takes the largest team number. Sending
+`teamApprovalsToMerge` to the former instance route answers 400
+`team_policy_at_instance`; naming a team that is not one of the organization's answers 400
 `unknown_team`, except a team deleted since the policy was saved, whose key is
 dropped. The merge gate's count is described in "Merging a pull request".
 
-Explicit budget quotas and policy defaults both apply. An allocation above a
+Explicit budget quotas and the policy's caps both apply. An allocation above a
 sandbox quota returns HTTP 429 with `quota_exhausted`, the scope, resource,
 and limit. A wake refusal appears as `wake_failed` in the session sandbox
 status, with the quota in its reason. The retained workspace can be retried
@@ -2411,10 +2425,10 @@ when capacity becomes available.
 
 `PATCH /api/projects/:id` accepts `settings.sandboxResources` as a replacement
 for the project's resource overrides, or `null` to clear them. Project tier
-values above the inherited tiers are clamped. Policy settings responses carry
-`sandboxResourceBounds`: the installation `ceiling` and the `inherited` tiers.
-Saving an instance tier above the ceiling, or an organization tier above the
-inherited instance tier, returns HTTP 400 with
+values above the organization's tiers are clamped. Policy settings responses
+carry `sandboxResourceBounds`: the installation `ceiling`, and in `inherited`
+the tiers a policy that sets none gets from the installation. Saving a tier
+above the ceiling returns HTTP 400 with
 `code: "sandbox_resource_tier_above_bound"`. The General tab
 also edits the project-added egress rules. Settings changes that introduce a
 violation return HTTP 403 with `code: "policy_violation"`, a readable `message`,
@@ -2428,7 +2442,7 @@ An incompatible project can still be created and configured before first use.
 The server checks the resolved driver, model and approval mode before starting
 a session and on live model and approval changes. `GET /api/projects/:id/drivers`
 returns the caller's driver catalog with that project's policies applied.
-`GET /api/drivers` applies instance defaults for project-less sessions.
+`GET /api/drivers` applies the organization's policy for project-less sessions.
 `DriverInfo.explicitModelRequired` tells the composer to offer named choices
 only. Queued sandboxes recheck current project settings and the captured agent
 and image source before image preparation and again before container creation.
@@ -7375,7 +7389,7 @@ with `PATCH /api/projects/:id`:
   skips that server and reports a nonfatal `agent.error` (`mcp_configuration`).
   An older runner without the `project.mcp` capability cannot attach a project
   session with MCP declarations.
-- Organization and instance policies can limit the exact MCP declarations.
+- The organization's policy can limit the exact MCP declarations.
   A disallowed configuration blocks new sessions and is reported in
   **Settings → Policies**. The runner environment route checks again when
   delivering declarations.

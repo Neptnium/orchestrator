@@ -58,24 +58,33 @@ it('maps existing CPU and memory limits to the tiers that keep their behaviour',
       sandboxResources: { cpus: 4, diskBytes: 20 * GIB },
     })}::jsonb`.execute(db);
 
-    expect(await migrateToLatest(db)).toContain(tiers);
+    // This migration alone: later ones change the same rows (0938 folds the
+    // instance defaults into the organization's policy, checked at the end).
+    const through = Object.fromEntries(
+      Object.entries(migrations).filter(([name]) => name <= tiers),
+    );
+    const applied = await new Migrator({
+      db,
+      provider: { getMigrations: () => Promise.resolve(through) },
+    }).migrateToLatest();
+    expect(applied.error).toBeUndefined();
+    expect(applied.results?.map(({ migrationName }) => migrationName)).toEqual([tiers]);
 
-    const instance = await sql<{
-      policy: unknown;
-    }>`select policy from instance_policy_defaults`.execute(db);
-    expect(instance.rows[0]?.policy).toEqual({
+    const instancePolicy = async () =>
+      (await sql<{ policy: unknown }>`select policy from instance_policy_defaults`.execute(db))
+        .rows[0]?.policy;
+    const organizationPolicies = async () =>
+      (await sql<{ policy: unknown }>`select policy from organizations`.execute(db)).rows.map(
+        ({ policy }) => policy,
+      );
+    const migratedInstance = {
       maxApprovalMode: 'ask',
       sandboxResources: { autoApproveMax: { cpus: 5, memoryBytes: 7 * GIB } },
-    });
-    const organizations = await sql<{ policy: unknown }>`select policy from organizations`.execute(
-      db,
-    );
-    expect(organizations.rows.length).toBeGreaterThan(0);
-    for (const { policy } of organizations.rows) {
-      expect(policy).toEqual({
-        sandboxResources: { approvalMax: { cpus: 4 }, diskBytes: 20 * GIB },
-      });
-    }
+    };
+    expect(await instancePolicy()).toEqual(migratedInstance);
+    expect(await organizationPolicies()).toEqual([
+      { sandboxResources: { approvalMax: { cpus: 4 }, diskBytes: 20 * GIB } },
+    ]);
     const settings = async (id: string) =>
       (await sql<{ settings: unknown }>`select settings from projects where id = ${id}`.execute(db))
         .rows[0]?.settings;
@@ -95,6 +104,23 @@ it('maps existing CPU and memory limits to the tiers that keep their behaviour',
         and column_name = 'tiers'
     `.execute(db);
     expect(columns.rows).toEqual([{ data_type: 'jsonb', is_nullable: 'YES' }]);
+
+    // The rest of the migrations keep that behaviour. 0938 folds the instance
+    // defaults into the organization's policy: the instance's automatic
+    // maximum of 5 vCPU is capped by the organization's approval maximum of
+    // 4, as the two layers resolved it, and the instance row is left alone.
+    await migrateToLatest(db);
+    expect(await organizationPolicies()).toEqual([
+      {
+        maxApprovalMode: 'ask',
+        sandboxResources: {
+          autoApproveMax: { cpus: 4, memoryBytes: 7 * GIB },
+          approvalMax: { cpus: 4 },
+          diskBytes: 20 * GIB,
+        },
+      },
+    ]);
+    expect(await instancePolicy()).toEqual(migratedInstance);
   } finally {
     await db.destroy();
     await database.drop();

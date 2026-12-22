@@ -218,19 +218,16 @@ it('shares project and per-user sandbox limits across concurrent replicas', asyn
   await waitForStatus(primary.api, winner.id, 'stopped');
 });
 
-it('honors lower instance sandbox caps when organization caps are higher', async () => {
+it('honors the sandbox caps of the organization policy', async () => {
   const project = await createProject(primary.api, { organizationId: organization });
   const otherProject = await createProject(primary.api, { organizationId: organization });
   const session = await createSession(primary.api, { projectId: project.id });
-  const defaultsPath = '/api/settings/policy-defaults';
-  const { policy } = await primary.api.json<PolicySettings>('GET', defaultsPath);
+  const policyPath = `/api/organizations/${organization}/policies`;
+  const { policy } = await primary.api.json<PolicySettings>('GET', policyPath);
   try {
-    await primary.api.json('PUT', defaultsPath, {
+    await primary.api.json('PUT', policyPath, {
       ...policy,
       sandboxConcurrency: { perUser: 1, perProject: 1 },
-    });
-    await primary.api.json('PUT', `/api/organizations/${organization}/policies`, {
-      sandboxConcurrency: { perUser: 10, perProject: 10 },
     });
 
     const [userRefusal, projectRefusal] = await Promise.all([
@@ -257,7 +254,7 @@ it('honors lower instance sandbox caps when organization caps are higher', async
       limit: 1,
     });
   } finally {
-    await primary.api.json('PUT', defaultsPath, policy);
+    await primary.api.json('PUT', policyPath, policy);
     expect((await primary.api.request('POST', `/api/sessions/${session.id}/stop`)).ok).toBe(true);
     await waitForStatus(primary.api, session.id, 'stopped');
   }
