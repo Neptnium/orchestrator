@@ -12,11 +12,14 @@ import {
   type SandboxSizeUpdate,
   SandboxIdleMinutesSchema,
   SandboxRegistrySchema,
+  effectiveSandboxControls,
+  GIB,
+  SANDBOX_FOLDABLE_KEYS,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { type ReactNode, type SubmitEvent, useId, useState } from 'react';
-import { errorMessage } from '../../lib/http';
+import { ApiRequestError, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { InheritedField } from '../../ui/InheritedField';
 import { Pill } from '../../ui/Pill';
@@ -43,6 +46,7 @@ import {
   shownAmount,
   inheritedTiers,
   shownSize,
+  tierOrderError,
   type SizeResource,
   type TierDraft,
   toFieldText,
@@ -265,6 +269,10 @@ function SizeForm({
   const above = values.some(
     ({ resource, value }) => checkCeiling(resource, value, view.ceiling)?.kind === 'above',
   );
+  // The order the server checks before saving, shown under the field.
+  const outOfOrder = values.some(
+    ({ tier, resource }) => tierOrderError(draft, tier, resource) !== null,
+  );
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (values.some(({ value }) => value === null)) {
@@ -304,6 +312,7 @@ function SizeForm({
                     resource={resource}
                     text={text[tier][resource]}
                     inherited={inherited?.[tier][resource]}
+                    orderError={tierOrderError(draft, tier, resource)}
                     view={view}
                     canManage={view.canManage}
                     onRaiseLimit={focusCeiling}
@@ -334,7 +343,12 @@ function SizeForm({
       </SettingsGroup>
       {canEdit ? (
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" variant="primary" touchTarget disabled={above || save.isPending}>
+          <Button
+            type="submit"
+            variant="primary"
+            touchTarget
+            disabled={above || outOfOrder || save.isPending}
+          >
             {save.isPending ? 'Saving…' : 'Save size'}
           </Button>
           <Feedback feedback={feedback} />
@@ -353,6 +367,7 @@ function TierField({
   resource,
   text,
   inherited,
+  orderError,
   view,
   canManage,
   onRaiseLimit,
@@ -362,6 +377,7 @@ function TierField({
   resource: SizeResource;
   text: string;
   inherited: number | undefined;
+  orderError: string | null;
   view: SandboxSettingsView;
   canManage: boolean;
   onRaiseLimit: () => void;
@@ -400,7 +416,7 @@ function TierField({
             ? 'Enter a positive number.'
             : check?.kind === 'above'
               ? check.message
-              : undefined
+              : (orderError ?? undefined)
         }
         hint={check?.kind === 'at' ? check.message : undefined}
         onChange={(event) => {
@@ -425,8 +441,83 @@ function TierField({
 /** Draft text of the server's settings, by key. */
 type ServerDraft = Partial<Record<SandboxSettingKey, string>>;
 
+/**
+ * The field of the disk cap of one sandbox: a value of the workspace policy,
+ * edited on the Server limits card like a setting.
+ */
+const DISK = 'policy.diskBytes' as SandboxSettingKey;
+
+/**
+ * The removal of the workspace policy's process cap, where the provider
+ * cannot enforce one (Kubernetes): edited like a setting, sent as
+ * `removePolicyPidsLimit`.
+ */
+const PIDS_CAP = 'policy.pidsLimit' as SandboxSettingKey;
+
+/** The least processes the server setting accepts (`sandboxes.pidsLimit`). */
+const PIDS_SETTING_MIN = 16;
+
+/**
+ * Whether the workspace policy caps processes below what the server setting
+ * can hold (valid in the policy, for example 8): such a cap is never folded
+ * into the setting, it stays in effect on top of it.
+ * @param view - The settings.
+ * @returns True for such a cap.
+ */
+function legacyPidsCap(view: SandboxSettingsView): boolean {
+  return view.policy.pidsLimit !== null && view.policy.pidsLimit < PIDS_SETTING_MIN;
+}
+
+/**
+ * Says what a save would loosen of the workspace policy's restrictions,
+ * before it is made: the settings it folds and that let more run.
+ * @param view - The settings.
+ * @param update - The save the fields describe.
+ * @returns One phrase per restriction it replaces with a looser value.
+ */
+function loosened(view: SandboxSettingsView, update: SandboxSettingsUpdate): string[] {
+  const { policy } = view;
+  const fold = update.fold ?? [];
+  const out: string[] = [];
+  if (
+    fold.includes('sandboxes.isolation') &&
+    update['sandboxes.isolation'] === 'standard' &&
+    policy.requireHardenedSandbox
+  ) {
+    out.push('new sandboxes are no longer hardened');
+  }
+  const registries = update['sandboxes.imageRegistries'];
+  if (
+    fold.includes('sandboxes.imageRegistries') &&
+    registries !== undefined &&
+    policy.allowedImageRegistries !== null
+  ) {
+    const added = registries.filter((host) => !policy.allowedImageRegistries?.includes(host));
+    if (added.length > 0) out.push(`projects may pull images from ${added.join(', ')}`);
+  }
+  if (
+    fold.includes('sandboxes.dockerfileBuilds') &&
+    update['sandboxes.dockerfileBuilds'] === true &&
+    policy.allowDockerfileBuilds === false
+  ) {
+    out.push('projects may build their image from a Dockerfile');
+  }
+  const pids = update['sandboxes.pidsLimit'];
+  if (
+    fold.includes('sandboxes.pidsLimit') &&
+    pids !== undefined &&
+    policy.pidsLimit !== null &&
+    pids > policy.pidsLimit
+  ) {
+    out.push(`a sandbox may run ${String(pids)} processes instead of ${String(policy.pidsLimit)}`);
+  }
+  return out;
+}
+
 function draftOf(view: SandboxSettingsView): ServerDraft {
   const { values } = view;
+  // The four single-home controls show the value in effect.
+  const effective = effectiveSandboxControls(values, view.policy);
   const max = values['sandboxes.resourceMax'];
   return {
     'sandboxes.defaultCpus': toFieldText('cpus', values['sandboxes.defaultCpus']),
@@ -434,15 +525,20 @@ function draftOf(view: SandboxSettingsView): ServerDraft {
       'memoryBytes',
       values['sandboxes.defaultMemoryBytes'],
     ),
-    'sandboxes.pidsLimit': String(values['sandboxes.pidsLimit']),
+    // A policy cap below what the setting accepts stays the policy's: the
+    // field then edits the server's own cap.
+    'sandboxes.pidsLimit': String(
+      legacyPidsCap(view) ? values['sandboxes.pidsLimit'] : effective.pidsLimit.value,
+    ),
     'sandboxes.maxRunning': String(values['sandboxes.maxRunning']),
     ...Object.fromEntries(
       RUNNING_LIMIT_KEYS.map((key) => [key, values[key] === null ? '' : String(values[key])]),
     ),
     'sandboxes.idleStopMinutes': String(values['sandboxes.idleStopMinutes']),
-    'sandboxes.isolation': values['sandboxes.isolation'],
-    'sandboxes.imageRegistries': values['sandboxes.imageRegistries'].join('\n'),
-    'sandboxes.dockerfileBuilds': String(values['sandboxes.dockerfileBuilds']),
+    'sandboxes.isolation': effective.isolation.value,
+    'sandboxes.imageRegistries': effective.imageRegistries.value.join('\n'),
+    'sandboxes.dockerfileBuilds': String(effective.dockerfileBuilds.value),
+    [DISK]: view.policy.diskBytes === null ? '' : String(view.policy.diskBytes / GIB),
     // The two halves of the largest sandbox are edited as two fields.
     ...({
       'ceiling.cpus': toFieldText('cpus', max?.cpus),
@@ -628,9 +724,18 @@ interface ServerFields {
   dockerfileBuilds: () => ReactNode;
   ceiling: () => ReactNode;
   startingSize: () => ReactNode;
+  /** The disk cap of one sandbox (a value of the workspace policy). */
+  disk: () => ReactNode;
+  /** Where the provider cannot enforce it: the action that removes it. */
+  removeDisk: () => ReactNode;
+  /** Where the provider cannot enforce one: the policy's process cap, and its removal. */
+  policyPidsCap: () => ReactNode;
 }
 
 function ServerLimitsCard({ view }: { view: SandboxSettingsView }) {
+  // The disk cap only binds where the provider enforces it; elsewhere it is
+  // shown when the policy holds one, so that it can be removed.
+  const disk = view.disk.capped || view.policy.diskBytes !== null;
   return (
     <ServerCard
       title="Server limits"
@@ -644,6 +749,11 @@ function ServerLimitsCard({ view }: { view: SandboxSettingsView }) {
           {field.startingSize()}
           {view.provider !== 'kubernetes' &&
             field.number('sandboxes.pidsLimit', 'Processes in one sandbox', '1')}
+          {disk && field.disk()}
+          {disk && field.removeDisk()}
+          {view.provider === 'kubernetes' &&
+            view.policy.pidsLimit !== null &&
+            field.policyPidsCap()}
         </>
       )}
     />
@@ -685,6 +795,10 @@ function ServerCard({
     },
     onError: (error) => {
       setFeedback({ error: true, message: errorMessage(error) });
+      // The policy changed since this page was read: show what applies now.
+      if (error instanceof ApiRequestError && error.status === 409) {
+        void client.invalidateQueries({ queryKey: sandboxSettingsKeys.settings });
+      }
     },
   });
   const formId = useId();
@@ -703,20 +817,57 @@ function ServerCard({
     }));
     setEdited((current) => new Set([...current, setting]));
   };
+  const controls = effectiveSandboxControls(view.values, view.policy);
+  const decidedByPolicy: Partial<Record<SandboxSettingKey, boolean>> = {
+    'sandboxes.isolation': controls.isolation.source === 'policy',
+    'sandboxes.imageRegistries': controls.imageRegistries.source === 'policy',
+    'sandboxes.dockerfileBuilds': controls.dockerfileBuilds.source === 'policy',
+    'sandboxes.pidsLimit': controls.pidsLimit.source === 'policy' && !legacyPidsCap(view),
+  };
   const origin = (key: SandboxSettingKey): string =>
-    originText(view.origins[key], view.variables[key]);
+    key === 'sandboxes.pidsLimit' && legacyPidsCap(view)
+      ? `The workspace policy caps processes at ${String(view.policy.pidsLimit)}, below the ${String(PIDS_SETTING_MIN)} this field accepts: that cap stays in effect.`
+      : decidedByPolicy[key] === true
+        ? 'Set by the workspace policy (Policies page): saving here makes this the one setting.'
+        : originText(view.origins[key], view.variables[key]);
+  // The save the fields describe: the settings changed, and the policy
+  // refinements it replaces (explicitly, `fold`), never a policy cap the
+  // setting cannot hold.
+  const describe = (): SandboxSettingsUpdate | string => {
+    const changed = all.filter((key) => edited.has(key));
+    const update = updateOf(changed, { ...saved, ...draft });
+    if (typeof update === 'string') return update;
+    const fold = SANDBOX_FOLDABLE_KEYS.filter(
+      (key) => changed.includes(key) && !(key === 'sandboxes.pidsLimit' && legacyPidsCap(view)),
+    );
+    // A fold says which restrictions it saw: the server refuses it if the
+    // policy changed since.
+    return fold.length === 0 ? update : { ...update, fold, expected: view.policy };
+  };
+  const preview = describe();
+  const warnings = typeof preview === 'string' ? [] : loosened(view, preview);
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const changed = all.filter((key) => edited.has(key));
-    if (changed.length === 0) {
+    if (changed.length === 0 && !edited.has(DISK) && !edited.has(PIDS_CAP)) {
       setFeedback({ error: false, message: 'Nothing to save.' });
       return;
     }
-    const update = updateOf(changed, { ...saved, ...draft });
+    const update = describe();
     if (typeof update === 'string') {
       setFeedback({ error: true, message: update });
       return;
     }
+    if (edited.has(DISK)) {
+      const text = (draft[DISK] ?? '').trim();
+      const gib = Number(text);
+      if (text !== '' && (!Number.isFinite(gib) || gib <= 0)) {
+        setFeedback({ error: true, message: 'Enter the disk cap in GiB, or leave it empty.' });
+        return;
+      }
+      update.diskBytes = text === '' ? null : Math.round(gib * GIB);
+    }
+    if (edited.has(PIDS_CAP)) update.removePolicyPidsLimit = true;
     setFeedback(null);
     save.mutate(update);
   };
@@ -855,6 +1006,71 @@ function ServerCard({
         </p>
       </div>
     ),
+    disk: () => (
+      <TextField
+        key={DISK}
+        className="py-2.5 mobile:[&_input]:h-10"
+        type="number"
+        inputMode="decimal"
+        label="Disk of one sandbox (GiB)"
+        step="any"
+        min={0}
+        placeholder={
+          view.disk.volumeBytes === null
+            ? 'No cap'
+            : toFieldText('memoryBytes', view.disk.volumeBytes)
+        }
+        // Where it cannot be enforced, the only change is removing it.
+        readOnly={readOnly || !view.disk.capped}
+        value={value(DISK) ?? ''}
+        hint={
+          view.disk.capped
+            ? `Empty: the volume of a sandbox${view.disk.volumeBytes === null ? '' : ` (${shownAmount('memoryBytes', view.disk.volumeBytes)})`}.`
+            : 'This provider cannot enforce a disk cap, and sessions are refused while one is set: empty it.'
+        }
+        onChange={(event) => {
+          set(DISK, event.target.value);
+        }}
+      />
+    ),
+    policyPidsCap: () => (
+      <div key={PIDS_CAP} className="flex flex-col gap-1 py-2.5">
+        <TextField
+          type="number"
+          label="Process cap of the workspace policy"
+          readOnly
+          value={edited.has(PIDS_CAP) ? '' : String(view.policy.pidsLimit)}
+          placeholder="Removed when saved"
+          hint="Kubernetes cannot enforce a process cap per sandbox, and sessions are refused while one is set: remove it."
+        />
+        {view.canManage && !edited.has(PIDS_CAP) && (
+          <Button
+            variant="ghost"
+            touchTarget
+            className="self-start"
+            onClick={() => {
+              set(PIDS_CAP, 'remove');
+            }}
+          >
+            Remove the process cap
+          </Button>
+        )}
+      </div>
+    ),
+    removeDisk: () =>
+      !view.disk.capped && view.canManage && (value(DISK) ?? '') !== '' ? (
+        <Button
+          key="remove-disk"
+          variant="ghost"
+          touchTarget
+          className="self-start"
+          onClick={() => {
+            set(DISK, '');
+          }}
+        >
+          Remove the disk cap
+        </Button>
+      ) : null,
     startingSize: () => (
       <div className="flex flex-col gap-1 py-2.5">
         <p className="m-0 text-ui text-ink">Starting size when the policy sets none</p>
@@ -900,6 +1116,11 @@ function ServerCard({
         )}
         {render(fields)}
       </SettingsGroup>
+      {view.canManage && warnings.length > 0 && (
+        <p role="status" className="m-0 text-secondary text-ink-2">
+          This replaces the workspace restriction: {warnings.join('; ')}.
+        </p>
+      )}
       {view.canManage ? (
         <div className="flex flex-wrap items-center gap-3">
           <Button type="submit" variant="primary" touchTarget disabled={save.isPending}>

@@ -8666,8 +8666,26 @@ size tiers of the organization's policy. Schemas:
   `instance`), body `SandboxSettingsUpdate` (the settings to change, others
   kept): saves the changed values with the origin `user`, records one
   `settings.update` audit event naming them, and answers the
-  `SandboxSettingsView`. A largest sandbox below the starting size answers
-  400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
+  `SandboxSettingsView`. A save changes the server's values and leaves the
+  workspace policy alone, unless it lists in `fold` the settings
+  (`sandboxes.isolation`, `sandboxes.imageRegistries`,
+  `sandboxes.dockerfileBuilds`, `sandboxes.pidsLimit`) whose policy
+  refinement it also removes, so the value saved is the value in effect
+  (the page sends it for the control it saves, and says before saving when
+  that is looser than the policy). A fold carries `expected`, the
+  refinements the page showed: checked under the policy lock, a policy
+  changed since answers 409 `sandbox_policy_changed` (the page reloads).
+  `removePolicyPidsLimit: true` removes the policy's process cap without
+  setting the server's (on Kubernetes, which cannot enforce one).
+  `diskBytes` (null removes it) sets the
+  policy's disk cap; a provider that cannot enforce one answers 400
+  `sandbox_disk_cap_unsupported` to a value. The settings and the policy
+  part are written in one transaction, through the policy's own save (its
+  locks and checks; the size tiers are only checked when they change), with
+  `settings.update` naming the settings and the policy fields and
+  `organization.policy_update` the policy fields: a refused save changes
+  neither. A largest sandbox below the starting
+  size answers 400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
   answers 400 `sandbox_isolation_unsupported`: Docker's prerequisite check
   (seccomp) fails, or on Kubernetes `ORCH_KUBERNETES_POD_PIDS_LIMIT` is unset
   or above the processes of one sandbox (checked when isolation or processes
@@ -8678,6 +8696,14 @@ size tiers of the organization's policy. Schemas:
   Until the import has marked the `sandboxes` area, a setting that has no
   row saved in the app or imported keeps the environment's value (origin
   `environment`), never the default.
+  `policy` gives what the workspace policy adds on top
+  (`requireHardenedSandbox`, `allowedImageRegistries`,
+  `allowDockerfileBuilds`, and the caps `pidsLimit` and `diskBytes` of
+  `sandboxResources`), and `disk` whether the provider enforces a disk cap
+  (`capped`, Kubernetes with volume quotas) and the volume that bounds it.
+  The settings and the policy are read in one snapshot. The page shows the
+  value in effect of each control
+  (`effectiveSandboxControls`: the rule provisioning enforces).
   The limits of Running at once (`sandboxes.runningTotal`,
   `sandboxes.runningPerPerson`, `sandboxes.runningPerProject`,
   `sandboxes.sessionsTotal`, `sandboxes.sessionsPerPerson`; null: no limit)

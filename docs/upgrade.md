@@ -708,6 +708,15 @@ attempt to save one fails, since the migration removes them from the
 budgets and the policy and adds constraints that refuse a value there. Its
 other budget and policy saves keep working.
 
+## Sandboxes page: one place for isolation, images and caps
+
+Settings › Sandboxes shows the isolation, the project image registries, the
+Dockerfile builds and the process and disk caps in effect, the workspace
+policy's included, and a save there replaces the policy's restriction only
+when it says so. A server of the previous version answers this page without
+those values: upgrade within the release's maintenance window (stop the old
+servers first), and reload a tab left open.
+
 ## Docker Compose
 
 1. Back up the installation. Use the target release's Compose files in the
