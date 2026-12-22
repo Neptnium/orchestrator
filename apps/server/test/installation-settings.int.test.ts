@@ -387,7 +387,9 @@ describe('a lock held by someone else', () => {
     }
     // Nothing was written, and the next run does the work.
     expect(await rows()).toEqual({});
-    expect((await importEnvironmentSettings(db, config(OPERATOR))).mirrored).not.toEqual([]);
+    // Mirrored or imported for good, depending on which areas are read from the store.
+    const next = await importEnvironmentSettings(db, config(OPERATOR));
+    expect([...next.mirrored, ...next.imported]).not.toEqual([]);
   });
 
   it('makes a save from the app wait for the import, so neither overwrites the other', async () => {
