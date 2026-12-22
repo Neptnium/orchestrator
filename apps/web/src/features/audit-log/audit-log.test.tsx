@@ -135,6 +135,7 @@ describe('opening the audit log', () => {
       'Tokens',
       'Notifications',
       'Data',
+      'Network',
       'Sandboxes',
       'Audit log',
       'Source control',
