@@ -382,57 +382,72 @@ describe('creating and installing the App', () => {
       { account: { login: 'acme', type: 'organization' }, repositorySelection: 'selected' },
     ]);
 
-    // It serves its repository, before the environment's App.
+    // It serves its repository.
     const registry = server.app.get(SourceControlRegistry);
     const url = `https://${new URL(fake.origin).host}/acme/widgets`;
     const grant = await grantTestRepository(api, started.connectionId, 'acme/widgets');
-    await grantTestRepository(api, ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'acme/widgets');
-    const ranked = await registry.forRepository(url, grant.organizationId);
-    expect(ranked.map((serving) => [serving.provider.connectionId, serving.coverage])).toEqual([
-      [started.connectionId, 'repository'],
-      [ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'repository'],
-    ]);
+    const ranking = async () =>
+      (await registry.forRepository(url, grant.organizationId)).map((serving) => [
+        serving.provider.connectionId,
+        serving.coverage,
+      ]);
+    expect(await ranking()).toEqual([[started.connectionId, 'repository']]);
     const read = await registry.useRepository(url, grant.organizationId, (serving) =>
       Promise.resolve(serving.canonical),
     );
     expect(read).toMatchObject({ owner: 'acme', name: 'widgets', id: String(widgets.id) });
     const installation = fake.installations.find((candidate) => candidate.appId === app.id);
     expect(fake.tokens.at(-1)?.installationId).toBe(installation?.id);
+
+    // The App of the environment was imported when the server started: a
+    // stored connection like this one, and the older of the two, so it
+    // comes first once it is granted the same repository.
+    await grantTestRepository(api, ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'acme/widgets');
+    expect(await ranking()).toEqual([
+      [ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'repository'],
+      [started.connectionId, 'repository'],
+    ]);
   });
 
   it('falls back to the next connection when GitHub says the App is not installed', async () => {
     const { id, app } = await connectApp();
-    const installation = fake.addInstallation({
+    fake.addInstallation({
       appId: app.id,
       account: 'acme',
       repositorySelection: 'all',
       repositories: [widgets, gadgets],
     });
     await server.app.get(SourceControlService).check(id);
-    // The selection changed on GitHub since the last check.
-    installation.repositoryIds.delete(gadgets.id);
-    const registry = server.app.get(SourceControlRegistry);
-    const url = `https://${new URL(fake.origin).host}/acme/gadgets`;
-    const grant = await grantTestRepository(api, id, 'acme/gadgets');
-    await grantTestRepository(api, ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'acme/gadgets');
-    expect(
-      (await registry.forRepository(url, grant.organizationId))[0]?.provider.connectionId,
-    ).toBe(id);
-    const lookups = fake.requestsTo('GET', /^\/repos\/acme\/gadgets\/installation$/).length;
-    const read = await registry.useRepository(url, grant.organizationId, (serving) =>
-      Promise.resolve({
-        connection: serving.provider.connectionId,
-        repository: serving.canonical,
-      }),
+    // The App imported from the environment is the older connection: it is
+    // asked first. Its selection changed on GitHub since its last check.
+    const older = fake.installations.find(
+      (candidate) => candidate.appId === fake.appId && candidate.account === 'acme',
     );
-    expect(read).toMatchObject({
-      connection: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
-      repository: { name: 'gadgets' },
-    });
-    // The new App was asked first, and refused.
-    expect(fake.requestsTo('GET', /^\/repos\/acme\/gadgets\/installation$/).length).toBe(
-      lookups + 2,
-    );
+    if (older === undefined) throw new Error('no installation of the first App');
+    older.repositoryIds.delete(gadgets.id);
+    try {
+      const registry = server.app.get(SourceControlRegistry);
+      const url = `https://${new URL(fake.origin).host}/acme/gadgets`;
+      const grant = await grantTestRepository(api, id, 'acme/gadgets');
+      await grantTestRepository(api, ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'acme/gadgets');
+      expect(
+        (await registry.forRepository(url, grant.organizationId))[0]?.provider.connectionId,
+      ).toBe(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID);
+      const lookups = fake.requestsTo('GET', /^\/repos\/acme\/gadgets\/installation$/).length;
+      const read = await registry.useRepository(url, grant.organizationId, (serving) =>
+        Promise.resolve({
+          connection: serving.provider.connectionId,
+          repository: serving.canonical,
+        }),
+      );
+      expect(read).toMatchObject({ connection: id, repository: { name: 'gadgets' } });
+      // The older App was asked first, and refused.
+      expect(fake.requestsTo('GET', /^\/repos\/acme\/gadgets\/installation$/).length).toBe(
+        lookups + 2,
+      );
+    } finally {
+      older.repositoryIds.add(gadgets.id);
+    }
   });
 
   it('answers the failures of the callback with the settings page', async () => {

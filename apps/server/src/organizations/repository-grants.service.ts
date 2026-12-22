@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type CreateRepositoryGrantRequest,
-  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   exactGrantPattern,
   issuancesLosingCoverage,
   MAX_REPOSITORY_GRANTS,
@@ -227,7 +226,8 @@ export class RepositoryGrantsService {
  * @param id - Connection in scope.
  */
 export async function lockConnection(tx: Tx, id: string): Promise<void> {
-  if (id === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID) return;
+  // The environment's App has a row once it is imported as a stored
+  // connection; before that there is nothing to lock.
   await tx
     .selectFrom('source_control_connections')
     .select('id')

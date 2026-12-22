@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   grantedSourceControlMatches,
   isRepositoryGranted,
   rankSourceControlConnections,
@@ -20,6 +21,7 @@ import {
   type Repository,
 } from '../git-host/git-host-provider.js';
 import { UnconfiguredGitHostProvider } from '../git-host/unconfigured-git-host-provider.js';
+import { environmentConnectionImported } from './environment-connection.js';
 import {
   SOURCE_CONTROL_PROVIDER_KITS,
   type SourceControlProviderKit,
@@ -143,10 +145,7 @@ export class SourceControlRegistry {
       .orderBy('id')
       .execute();
     const stored = rows.map(recordOfRow);
-    const environment: SourceControlConnectionRecord[] = [];
-    for (const kit of this.kits.values()) {
-      environment.push(...((await kit.environmentConnections?.(db)) ?? []));
-    }
+    const environment = await this.environmentRecords(db);
     return [...stored, ...environment].sort(
       (a, b) =>
         a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
@@ -164,11 +163,8 @@ export class SourceControlRegistry {
     id: string,
     db: DbOrTx = this.db,
   ): Promise<SourceControlConnectionRecord | null> {
-    for (const kit of this.kits.values()) {
-      const records = await kit.environmentConnections?.(db);
-      const found = records?.find((record) => record.id === id);
-      if (found !== undefined) return found;
-    }
+    const found = (await this.environmentRecords(db)).find((record) => record.id === id);
+    if (found !== undefined) return found;
     const row = await db
       .selectFrom('source_control_connections')
       .selectAll()
@@ -179,15 +175,36 @@ export class SourceControlRegistry {
   }
 
   /**
+   * Reads the connections the environment configures, through the kits.
+   *
+   * @remarks
+   * Once the environment's GitHub App is imported as a stored connection
+   * (`importEnvironmentGitHubApp`), the stored row answers for its id, in
+   * use or removed: the record of the variables is left out, so variables
+   * still set do not serve it a second time or bring it back.
+   *
+   * @param db - Connection or transaction of the read.
+   * @returns The connections of the environment that are still served from it.
+   */
+  private async environmentRecords(db: DbOrTx): Promise<SourceControlConnectionRecord[]> {
+    const records: SourceControlConnectionRecord[] = [];
+    for (const kit of this.kits.values()) {
+      records.push(...((await kit.environmentConnections?.(db)) ?? []));
+    }
+    if (!records.some(({ id }) => id === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID)) return records;
+    return (await environmentConnectionImported(db))
+      ? records.filter(({ id }) => id !== ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID)
+      : records;
+  }
+
+  /**
    * Tells whether any connection is in use, so the pull request sync knows
    * whether there is anything to follow.
    *
    * @returns True when one is.
    */
   async hasConnections(): Promise<boolean> {
-    for (const kit of this.kits.values()) {
-      if (((await kit.environmentConnections?.(this.db))?.length ?? 0) > 0) return true;
-    }
+    if ((await this.environmentRecords(this.db)).length > 0) return true;
     const row = await this.db
       .selectFrom('source_control_connections')
       .select('id')
