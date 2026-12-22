@@ -19,6 +19,23 @@ export interface BlobLimits {
   maxStoreBytes: number;
 }
 
+/**
+ * The session and store byte limits, which an administrator changes in the
+ * app (Data › Storage limits) while the server runs.
+ */
+export type BlobQuotas = Pick<BlobLimits, 'maxSessionBytes' | 'maxStoreBytes'>;
+
+/** Options of a {@link LocalDiskBlobStore}. */
+export interface LocalDiskBlobStoreOptions {
+  /**
+   * Reads the session and store limits at each write. Absent: the limits
+   * given to the constructor hold.
+   */
+  quotas?: () => Promise<BlobQuotas>;
+  /** Releases what `quotas` holds (its database pool) when the server stops. */
+  onDestroy?: () => Promise<void>;
+}
+
 const STAGING = '.staging';
 
 interface BlobUsage {
@@ -45,6 +62,7 @@ export class LocalDiskBlobStore implements BlobStore {
    *
    * @param root - Directory holding the blobs; created on first write.
    * @param limits - Byte budgets for the local store.
+   * @param options - Where the session and store limits are read at each write.
    */
   constructor(
     private readonly root: string,
@@ -53,7 +71,13 @@ export class LocalDiskBlobStore implements BlobStore {
       maxSessionBytes: 512 * 1024 ** 2,
       maxStoreBytes: 8 * 1024 ** 3,
     },
+    private readonly options: LocalDiskBlobStoreOptions = {},
   ) {}
+
+  /** Releases the reader of the limits when the server stops. */
+  async onModuleDestroy(): Promise<void> {
+    await this.options.onDestroy?.();
+  }
 
   /**
    * Writes a blob atomically.
@@ -83,6 +107,8 @@ export class LocalDiskBlobStore implements BlobStore {
       throw new BlobLimitError('Blob object byte limit exceeded');
     }
     const sessionId = sessionOf(key);
+    // Read before the serialized section: a slow read must not hold other writes.
+    const quotas = this.options.quotas === undefined ? this.limits : await this.options.quotas();
     const stagedKey = `${STAGING}/${key}/${randomUUID()}`;
     const tmp = join(this.root, stagedKey);
     const file = await this.mutate(async () => {
@@ -91,11 +117,11 @@ export class LocalDiskBlobStore implements BlobStore {
       if (
         sessionId !== undefined &&
         (usage.sessions.get(sessionId) ?? 0) + (this.pending.sessions.get(sessionId) ?? 0) + bytes >
-          this.limits.maxSessionBytes
+          quotas.maxSessionBytes
       ) {
         throw new BlobLimitError('Session blob byte limit exceeded');
       }
-      if (usage.storeBytes + this.pending.storeBytes + bytes > this.limits.maxStoreBytes) {
+      if (usage.storeBytes + this.pending.storeBytes + bytes > quotas.maxStoreBytes) {
         throw new BlobLimitError('Blob store byte limit exceeded');
       }
       await mkdir(dirname(tmp), { recursive: true });

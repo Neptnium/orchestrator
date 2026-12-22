@@ -506,9 +506,9 @@ it('prunes whole terminal sessions and keeps files until their final reference i
     db,
   );
   const policy = { sessions: 1, attachments: 1, artifacts: 1, usage: 1, audit: 1 };
-  expect((await owner.request('PUT', `${path}/retention`, { ...policy, audit: 15 })).status).toBe(
-    400,
-  );
+  // The installation's audit retention (ORCH_AUDIT_RETENTION_DAYS=14, imported)
+  // no longer caps the organization's own period.
+  await owner.json('PUT', `${path}/retention`, { ...policy, audit: 15 }, [204]);
   await owner.json('PUT', `${path}/retention`, policy, [204]);
 
   await Promise.all([worker.sweep(), worker.sweep(), audit.prune()]);

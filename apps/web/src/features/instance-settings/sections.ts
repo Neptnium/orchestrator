@@ -208,7 +208,7 @@ export function useSettingsSections() {
     path: ORGANIZATION_DATA_SETTINGS_PATH,
     label: 'Data',
     icon: 'database',
-    rows: ['Retention', 'Export data'],
+    rows: ['Retention', 'Installation defaults', 'Storage limits', 'Export data'],
   });
 
   const instanceSections: Definition[] = [];

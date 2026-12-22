@@ -15,6 +15,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { Database } from '../db/schema.js';
+import { readDataSettings } from '../data-lifecycle/installation-data.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import {
   type AuditEntry,
@@ -35,8 +36,8 @@ export const AUDIT_EXPORT_BATCH = 1000;
 
 /**
  * The audit log (docs/protocol.md, "Audit log"): records security-relevant
- * actions, lists and exports them for admins, and prunes them after
- * `ORCH_AUDIT_RETENTION_DAYS`.
+ * actions, lists and exports them for admins, and prunes them after their
+ * retention (Settings › Data › Retention).
  *
  * @remarks
  * Recording fails open: {@link AuditService.record} never throws, so an
@@ -295,14 +296,21 @@ export class AuditService {
   }
 
   /**
-   * Deletes the events older than `ORCH_AUDIT_RETENTION_DAYS`, and records
-   * each deletion with it: one `audit.prune` event per transaction, which
-   * commits only with its deletion (fail closed).
+   * Deletes the events past their retention, and records each deletion with
+   * it: one `audit.prune` event per transaction, which commits only with its
+   * deletion (fail closed).
    *
-   * @returns How many events were deleted; 0 when retention is off.
+   * @remarks
+   * An event's period is its organization's own audit period when the
+   * organization sets one, the installation's default otherwise
+   * (`data.auditRetentionDays`, zero keeps); an organization that is being
+   * erased shortens it. The default no longer caps an organization's own
+   * period: it only fills a period the organization leaves to inherit.
+   *
+   * @returns How many events were deleted; 0 when nothing is past its period.
    */
   async prune(): Promise<number> {
-    const days = this.config.audit.retentionDays;
+    const days = (await readDataSettings(this.db, this.config))['data.auditRetentionDays'];
     let total = 0;
     for (;;) {
       const deleted = await this.db.transaction().execute(async (tx) => {
@@ -314,7 +322,10 @@ export class AuditService {
             left join organizations org on org.id = event.organization_id
             left join lifecycle_audit_retention erased on erased.organization_id = event.organization_id
             where event.occurred_at < now() - make_interval(
-              days => least(nullif(${days}::integer, 0), (org.retention ->> 'audit')::integer, erased.days)
+              days => least(
+                coalesce((org.retention ->> 'audit')::integer, nullif(${days}::integer, 0)),
+                erased.days
+              )
             )
             order by event.id
             limit ${PRUNE_BATCH}

@@ -2,8 +2,11 @@ import {
   DataDownloadSchema,
   DataExportSchema,
   DataSettingsSchema,
+  INSTALLATION_DATA_SETTINGS_API_PATH,
+  InstallationDataSettingsSchema,
   organizationPath,
   type DataRetention,
+  type InstallationDataUpdate,
 } from '@app/protocol';
 import { apiJson, apiVoid } from '../../lib/http';
 
@@ -21,4 +24,14 @@ export const lifecycleApi = {
   request: (id: string | null) => apiJson('POST', `${path(id)}/exports`, DataExportSchema),
   link: (id: string | null, exportId: string) =>
     apiJson('POST', `${path(id)}/exports/${exportId}/link`, DataDownloadSchema),
+  installation: (signal?: AbortSignal) =>
+    apiJson(
+      'GET',
+      INSTALLATION_DATA_SETTINGS_API_PATH,
+      InstallationDataSettingsSchema,
+      undefined,
+      signal,
+    ),
+  updateInstallation: (update: InstallationDataUpdate) =>
+    apiJson('PUT', INSTALLATION_DATA_SETTINGS_API_PATH, InstallationDataSettingsSchema, update),
 };

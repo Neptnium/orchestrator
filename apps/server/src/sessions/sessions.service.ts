@@ -126,6 +126,7 @@ import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { readSessionHistoryBytes } from '../data-lifecycle/installation-data.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type {
   AgentAccountRow,
@@ -695,7 +696,7 @@ export class SessionsService {
     const restart = current.last_seq > 0;
     const repoUrl = restart ? current.repo_url : project.repo_url;
     const repositories = restart ? [] : await projectRepositories(tx, project.id);
-    if (BigInt(current.history_bytes) >= BigInt(this.config.history.maxSessionBytes)) {
+    if (BigInt(current.history_bytes) >= BigInt(await readSessionHistoryBytes(tx, this.config))) {
       throw new ConflictException(
         'This conversation reached its history limit. Clear it to start again.',
       );

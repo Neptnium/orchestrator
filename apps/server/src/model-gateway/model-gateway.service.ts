@@ -40,6 +40,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { pruneModelRequests, recordModelRequest } from '../usage/usage-model-requests.js';
+import { readUsageRetentionDays } from '../data-lifecycle/installation-data.js';
 import {
   type ModelGatewayAccess,
   ModelGatewayTokensService,
@@ -233,7 +234,10 @@ export class ModelGatewayService implements OnModuleDestroy {
    */
   async retain(): Promise<void> {
     const tokens = await this.tokens.prune();
-    const usage = await pruneModelRequests(this.db, this.config.modelGateway.usageRetentionDays);
+    const usage = await pruneModelRequests(
+      this.db,
+      await readUsageRetentionDays(this.db, this.config),
+    );
     if (tokens > 0 || usage > 0) {
       this.logger.info('model gateway rows deleted', { tokens, usage });
     }

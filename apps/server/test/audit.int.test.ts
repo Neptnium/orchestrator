@@ -27,9 +27,8 @@ import { AuditService } from '../src/audit/audit.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 import { hashPassword } from '../src/auth/password.js';
 import { hashToken } from '../src/common/crypto.js';
-import { JsonLogger } from '../src/common/logger.js';
 import { DATABASE, type Db } from '../src/db/database.js';
-import { JobsService } from '../src/jobs/jobs.service.js';
+import { writeInstallationSetting } from '../src/settings/installation-settings-store.js';
 import {
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
@@ -743,7 +742,7 @@ describe('storage', () => {
     await expect(sql`truncate audit_events`.execute(db)).rejects.toThrow(/append-only/);
   });
 
-  it('prunes events older than ORCH_AUDIT_RETENTION_DAYS and records it', async () => {
+  it('prunes events older than the imported ORCH_AUDIT_RETENTION_DAYS and records it', async () => {
     const target = randomUUID();
     const insert = (days: number) =>
       test.db
@@ -780,18 +779,18 @@ describe('storage', () => {
       metadata: { retentionDays: 30 },
     });
 
-    // With retention off (0, the default), nothing goes.
+    // With retention off (0, the default), nothing goes. The variable was
+    // imported into the store (Data › Retention › Installation defaults).
     await insert(4000);
-    const keeper = new AuditService(
-      test.db,
-      { ...test.config, audit: { retentionDays: 0 } },
-      test.server.app.get(JobsService),
-      new JsonLogger('error'),
-    );
-    expect(await keeper.prune()).toBe(0);
-    expect(
-      await eventsOf('audit.export', { targetKind: 'audit_log', targetId: target }),
-    ).toHaveLength(2);
+    await writeInstallationSetting(test.db, 'data.auditRetentionDays', 0, adminId);
+    try {
+      expect(await audit.prune()).toBe(0);
+      expect(
+        await eventsOf('audit.export', { targetKind: 'audit_log', targetId: target }),
+      ).toHaveLength(2);
+    } finally {
+      await writeInstallationSetting(test.db, 'data.auditRetentionDays', 30, adminId);
+    }
   });
 
   it('never stores a secret', async () => {

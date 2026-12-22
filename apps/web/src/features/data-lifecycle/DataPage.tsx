@@ -1,32 +1,25 @@
-import {
-  DATA_DELETION_GRACE_DAYS,
-  type DataExport,
-  type DataRetention,
-  type DataSettings,
-} from '@app/protocol';
+import { DATA_DELETION_GRACE_DAYS, type DataExport, type DataSettings } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
-import { TextField } from '../../ui/TextField';
 import { meQuery } from '../auth/queries';
 import { SettingsRow } from '../../ui/SettingsRow';
 import { SettingsGroup } from '../instance-settings/SettingsGroup';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
-import { useOrganizationAccess } from '../organizations/access';
+import { actionReason, organizationActor, useOrganizationAccess } from '../organizations/access';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { FieldMessage } from '../project-settings/layout';
 import { lifecycleApi } from './api';
+import { formatSize, GIB, MIB } from './format';
+import {
+  DATA_LIFECYCLE_QUERY_KEY,
+  INSTALLATION_DATA_QUERY_KEY,
+  InstallationFields,
+  type InstallationFieldSpec,
+} from './InstallationFields';
+import { RetentionCard } from './RetentionCard';
 
-const LABELS = {
-  sessions: 'Session history',
-  attachments: 'Attachments',
-  artifacts: 'Artifacts',
-  audit: 'Audit log',
-  usage: 'Usage records',
-} satisfies Record<keyof DataRetention, string>;
-
-const FIELDS = Object.keys(LABELS) as (keyof DataRetention)[];
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const statusLabels = {
   pending: 'Preparing',
@@ -36,12 +29,41 @@ const statusLabels = {
   failed: 'Export failed',
 } satisfies Record<DataExport['status'], string>;
 
+/** The four storage limits of the installation. */
+const LIMIT_FIELDS: readonly InstallationFieldSpec[] = [
+  {
+    key: 'data.sessionHistoryBytes',
+    label: 'History per session',
+    unit: 'MiB',
+    scale: MIB,
+    format: formatSize,
+  },
+  {
+    key: 'data.sessionFileBytes',
+    label: 'Files per session',
+    unit: 'MiB',
+    scale: MIB,
+    format: formatSize,
+  },
+  { key: 'data.fileStoreBytes', label: 'All files', unit: 'GiB', scale: GIB, format: formatSize },
+  {
+    key: 'data.attachmentBytesPerUser',
+    label: 'Attachments per person',
+    unit: 'GiB',
+    scale: GIB,
+    format: formatSize,
+  },
+];
+
 function formatDate(value: string) {
   return DATE_FORMAT.format(new Date(value));
 }
 
 /**
- * Data settings for the account or the currently selected organization.
+ * Data settings for the account or the currently selected organization. The
+ * organization's page holds one Retention card (the organization's periods,
+ * and for the instance administrator the installation's defaults), the
+ * installation's storage limits for the instance administrator, and exports.
  * @param props - Whether this is the organization's Data page.
  * @returns Settings navigation and lifecycle controls.
  */
@@ -49,8 +71,12 @@ export function DataPage({ organization }: { organization: boolean }) {
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
   const access = useOrganizationAccess(undefined);
+  const instance = organizationActor(me, null);
   const canRead = !organization || access('organization.data.read') === null;
-  const canExport = !organization || access('organization.data.manage') === null;
+  const canManage = !organization || access('organization.data.manage') === null;
+  const instanceAdmin = organization && actionReason(instance, 'instance.policies.read') === null;
+  const canEditInstallation =
+    instanceAdmin && actionReason(instance, 'instance.policies.manage') === null;
   const id = organization ? (current?.id ?? null) : null;
 
   return (
@@ -58,123 +84,110 @@ export function DataPage({ organization }: { organization: boolean }) {
       title="Data"
       description={organization ? current?.name : 'Your account'}
     >
-      {organization && id === null ? null : !canRead ? (
+      {organization && id === null && !instanceAdmin ? null : !canRead && !instanceAdmin ? (
         <FieldMessage tone="note">An organization owner can manage these settings.</FieldMessage>
       ) : (
-        <Settings key={id ?? 'account'} id={id} canExport={canExport} />
+        <Settings
+          key={id ?? 'account'}
+          id={id}
+          organization={organization}
+          canRead={canRead}
+          canManage={canManage}
+          instanceAdmin={instanceAdmin}
+          canEditInstallation={canEditInstallation}
+        />
       )}
     </InstanceSettingsLayout>
   );
 }
 
-function Settings({ id, canExport }: { id: string | null; canExport: boolean }) {
+function Settings({
+  id,
+  organization,
+  canRead,
+  canManage,
+  instanceAdmin,
+  canEditInstallation,
+}: {
+  id: string | null;
+  organization: boolean;
+  canRead: boolean;
+  canManage: boolean;
+  instanceAdmin: boolean;
+  canEditInstallation: boolean;
+}) {
   const client = useQueryClient();
-  const key = ['data-lifecycle', id] as const;
+  const key = [...DATA_LIFECYCLE_QUERY_KEY, id] as const;
+  const readsScope = canRead && (!organization || id !== null);
   const settings = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => lifecycleApi.settings(id, signal),
+    enabled: readsScope,
     refetchInterval: (query) =>
       query.state.data?.exports.some(({ status }) => status === 'pending' || status === 'ready')
         ? 3000
         : false,
   });
-  const refresh = () => client.invalidateQueries({ queryKey: key });
+  const installation = useQuery({
+    queryKey: INSTALLATION_DATA_QUERY_KEY,
+    queryFn: ({ signal }) => lifecycleApi.installation(signal),
+    enabled: instanceAdmin,
+  });
+  const refresh = async () => {
+    await Promise.all([
+      client.invalidateQueries({ queryKey: key }),
+      ...(instanceAdmin
+        ? [client.invalidateQueries({ queryKey: INSTALLATION_DATA_QUERY_KEY })]
+        : []),
+    ]);
+  };
 
-  if (settings.isError) return <FieldMessage>{errorMessage(settings.error)}</FieldMessage>;
-  if (settings.data === undefined) return <p role="status">Loading data settings…</p>;
+  if (readsScope && settings.isError) {
+    return <FieldMessage>{errorMessage(settings.error)}</FieldMessage>;
+  }
+  if ((readsScope && settings.data === undefined) || (instanceAdmin && installation.isPending)) {
+    return <p role="status">Loading data settings…</p>;
+  }
   const data = settings.data;
+  const installed = installation.data?.settings ?? null;
   return (
     <div className="flex flex-col gap-6">
-      {id !== null && canExport && data.retention !== null && (
-        <RetentionForm
+      {instanceAdmin && installation.isError && (
+        <FieldMessage>{errorMessage(installation.error)}</FieldMessage>
+      )}
+      {id !== null && data !== undefined && data.retention !== null && (
+        <RetentionCard
           id={id}
           policy={data.retention}
-          max={data.auditMaximumDays}
+          defaults={data.retentionDefaults}
+          canManage={canManage}
+          installation={installed}
+          canEditInstallation={canEditInstallation}
           refresh={refresh}
         />
       )}
-      {canExport && <Exports id={id} exports={data.exports} refresh={refresh} />}
-      {id === null && <Deletion deadline={data.deleteAt} refresh={refresh} />}
+      {installed !== null && (
+        <SettingsGroup title="Storage limits" className="flex flex-col gap-4 py-4">
+          <p className="m-0 text-ink-2">
+            Limits for the whole installation. A session that reaches its history limit stops.
+          </p>
+          <InstallationFields
+            fields={LIMIT_FIELDS}
+            settings={installed}
+            canEdit={canEditInstallation}
+            saveLabel="Save limits"
+          />
+        </SettingsGroup>
+      )}
+      {canManage && data !== undefined && (
+        <Exports id={id} exports={data.exports} refresh={refresh} />
+      )}
+      {id === null && data !== undefined && <Deletion deadline={data.deleteAt} refresh={refresh} />}
     </div>
   );
 }
 
 type Refresh = () => Promise<void>;
-
-function RetentionForm({
-  id,
-  policy,
-  max,
-  refresh,
-}: {
-  id: string;
-  policy: DataRetention;
-  max: number | null;
-  refresh: Refresh;
-}) {
-  const [draft, setDraft] = useState<Partial<Record<keyof DataRetention, string>>>({});
-  const save = useMutation({
-    mutationFn: (next: DataRetention) => lifecycleApi.retention(id, next),
-    onSuccess: async () => {
-      await refresh();
-      setDraft({});
-    },
-  });
-  return (
-    <SettingsGroup title="Retention" className="flex flex-col gap-3 py-4">
-      <p className="m-0 text-ink-2">
-        Leave a field blank to inherit the instance policy. Session history is removed as a whole
-        after a session ends. Attachments stay available while a session references them.
-      </p>
-      <form
-        className="flex flex-col items-start gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const next = { ...policy };
-          for (const field of FIELDS) {
-            const value = draft[field];
-            if (value !== undefined) next[field] = value === '' ? null : Number(value);
-          }
-          save.mutate(next);
-        }}
-      >
-        <div className="grid w-full max-w-[500px] grid-cols-2 gap-3 mobile:grid-cols-1">
-          {FIELDS.map((field) => (
-            <TextField
-              key={field}
-              label={`${LABELS[field]} (days)`}
-              type="number"
-              min={1}
-              max={field === 'audit' ? (max ?? 36500) : 36500}
-              placeholder="Inherit instance policy"
-              value={draft[field] ?? policy[field] ?? ''}
-              onChange={(event) => {
-                setDraft({ ...draft, [field]: event.target.value });
-              }}
-              hint={
-                field === 'audit' && max !== null ? `Instance maximum of ${max} days` : undefined
-              }
-            />
-          ))}
-        </div>
-        <Button
-          type="submit"
-          variant="primary"
-          touchTarget
-          disabled={save.isPending || Object.keys(draft).length === 0}
-        >
-          Save retention
-        </Button>
-        {save.isError && <FieldMessage>{errorMessage(save.error)}</FieldMessage>}
-        {save.isSuccess && (
-          <p role="status" className="m-0 text-meta text-ink-3">
-            Retention saved.
-          </p>
-        )}
-      </form>
-    </SettingsGroup>
-  );
-}
 
 function Exports({
   id,

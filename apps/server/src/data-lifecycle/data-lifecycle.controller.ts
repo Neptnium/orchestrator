@@ -20,6 +20,8 @@ import {
   type DataDownload,
   type DataExport,
   type DataSettings,
+  type InstallationDataSettings,
+  InstallationDataUpdateSchema,
   type Me,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
@@ -75,6 +77,30 @@ export class DataLifecycleController {
     @Body() body: unknown,
   ): Promise<void> {
     return this.settings.update(user, resourceId(id), parseInput(DataRetentionSchema, body));
+  }
+
+  /**
+   * Reads the installation's data settings: storage limits and the retention
+   * defaults organizations inherit. Instance administrators only (route access).
+   * @returns Value, default and source of each setting.
+   */
+  @Get('settings/data')
+  installation(): Promise<InstallationDataSettings> {
+    return this.settings.installation();
+  }
+
+  /**
+   * Saves installation data settings. Instance administrators only (route access).
+   * @param user - Authenticated instance administrator.
+   * @param body - The settings to change; null puts one back to its default.
+   * @returns The settings as they now stand.
+   */
+  @Put('settings/data')
+  updateInstallation(
+    @CurrentUser() user: Me,
+    @Body() body: unknown,
+  ): Promise<InstallationDataSettings> {
+    return this.settings.updateInstallation(user, parseInput(InstallationDataUpdateSchema, body));
   }
 
   /**

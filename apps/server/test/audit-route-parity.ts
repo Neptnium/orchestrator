@@ -301,6 +301,14 @@ const delegated = new Map<string, AuditDelegate>([
     'PUT /api/organizations/:id/data/retention',
     { call: 'this.settings.update(', target: LifecycleSettings.prototype, method: 'update' },
   ],
+  [
+    'PUT /api/settings/data',
+    {
+      call: 'this.settings.updateInstallation(',
+      target: LifecycleSettings.prototype,
+      method: 'updateInstallation',
+    },
+  ],
   ['POST /api/auth/me/data/exports', requestArchive],
   ['POST /api/organizations/:id/data/exports', requestArchive],
   ['POST /api/auth/me/data/exports/:exportId/link', linkArchive],

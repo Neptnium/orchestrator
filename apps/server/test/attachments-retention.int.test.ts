@@ -14,13 +14,16 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { attachmentBlobKey } from '../src/blob/attachment-blob.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
-import { JsonLogger, LOGGER } from '../src/common/logger.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { AttachmentRetentionService } from '../src/jobs/attachment-retention.service.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import type { RunningServer } from '../src/server.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import { SessionsService } from '../src/sessions/sessions.service.js';
+import {
+  resetInstallationSetting,
+  writeInstallationSetting,
+} from '../src/settings/installation-settings-store.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -317,13 +320,9 @@ it('deletes unused attachments after the delay and those of deleted users, and k
   expect(await blobs.get(keyOf(used))).not.toBeNull();
 
   // An explicit limit only removes a file once its last session reference is gone.
-  const jobs = server.app.get(JobsService);
-  const limited = new AttachmentRetentionService(
-    db,
-    jobs,
-    { ...config, attachments: { ...config.attachments, referencedTtlHours: 24 * 7 } },
-    server.app.get<JsonLogger>(LOGGER),
-  );
+  // Data › Retention › Installation defaults › Attachments.
+  await writeInstallationSetting(db, 'data.attachmentRetentionHours', 24 * 7, owner.id);
+  const limited = retention;
   await limited.sweep();
   expect(await held()).toEqual([used, fresh, extra].sort());
   await db.deleteFrom('sessions').where('id', '=', session.id).execute();
@@ -335,6 +334,7 @@ it('deletes unused attachments after the delay and those of deleted users, and k
     },
     { timeout: 10_000 },
   );
+  await resetInstallationSetting(db, 'data.attachmentRetentionHours');
 
   // The scheduled job runs the same sweep.
   await db
@@ -342,7 +342,7 @@ it('deletes unused attachments after the delay and those of deleted users, and k
     .set({ created_at: sql<Date>`now() - interval '7 hours'` })
     .where('id', '=', extra)
     .execute();
-  await jobs.send('attachments.retain', {});
+  await server.app.get(JobsService).send('attachments.retain', {});
   await vi.waitFor(
     async () => {
       expect(await held()).toEqual([fresh]);
@@ -444,12 +444,9 @@ it('uses and deletes attachments stored before the per-attachment directory (fla
     .set({ referenced_at: sql<Date>`now() - interval '400 days'` })
     .where('id', '=', used)
     .execute();
-  await new AttachmentRetentionService(
-    db,
-    server.app.get(JobsService),
-    { ...config, attachments: { ...config.attachments, referencedTtlHours: 24 * 7 } },
-    server.app.get<JsonLogger>(LOGGER),
-  ).sweep();
+  await writeInstallationSetting(db, 'data.attachmentRetentionHours', 24 * 7, owner.id);
+  await server.app.get(AttachmentRetentionService).sweep();
+  await resetInstallationSetting(db, 'data.attachmentRetentionHours');
   await vi.waitFor(
     async () => {
       expect(await blobs.get(flatKey(used))).toBeNull();

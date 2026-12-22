@@ -18,7 +18,7 @@ import {
 import type { OnModuleDestroy } from '@nestjs/common';
 import { sql } from 'kysely';
 import type { S3BlobConfig } from '../config/config.js';
-import type { Db, DbOrTx } from '../db/database.js';
+import type { Db, DbOrTx, Tx } from '../db/database.js';
 import {
   assertBlobKey,
   BlobLimitError,
@@ -26,7 +26,7 @@ import {
   type BlobStore,
   exactSize,
 } from './blob-store.js';
-import type { BlobLimits } from './local-disk-blob-store.js';
+import type { BlobLimits, BlobQuotas } from './local-disk-blob-store.js';
 
 /** One lock for every reservation of the installation: limits are checked one write at a time. */
 const USAGE_LOCK = 'orch.blob.usage';
@@ -101,12 +101,15 @@ export class S3BlobStore implements BlobStore, OnModuleDestroy {
    *   in the server (`createBlobStore`), never the one its callers hold.
    * @param limits - Byte budgets per object, per session and for the store.
    * @param ownsDatabase - Whether the store closes `db` when the server stops.
+   * @param quotas - Reads the session and store limits in the transaction of
+   *   each reservation. Absent: those of `limits` hold.
    */
   constructor(
     config: S3BlobConfig,
     private readonly db: Db,
     private readonly limits: BlobLimits,
     private readonly ownsDatabase = false,
+    private readonly quotas?: (tx: Tx) => Promise<BlobQuotas>,
   ) {
     const options: S3ClientConfig = {
       region: config.region,
@@ -399,10 +402,11 @@ export class S3BlobStore implements BlobStore, OnModuleDestroy {
         .where('expires_at', '<=', sql<Date>`now()`)
         .execute();
       const used = await usedBytes(tx, sessionId);
-      if (sessionId !== null && used.session + bytes > this.limits.maxSessionBytes) {
+      const limits = this.quotas === undefined ? this.limits : await this.quotas(tx);
+      if (sessionId !== null && used.session + bytes > limits.maxSessionBytes) {
         throw new BlobLimitError('Session blob byte limit exceeded');
       }
-      if (used.store + bytes > this.limits.maxStoreBytes) {
+      if (used.store + bytes > limits.maxStoreBytes) {
         throw new BlobLimitError('Blob store byte limit exceeded');
       }
       const id = randomUUID();

@@ -2755,6 +2755,8 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `DELETE /api/sso/providers/:id`                            | `instance`            | `instance.sso.manage`              |
 | `GET /api/settings/policy-defaults`                        | `instance`            | `instance.policies.read`           |
 | `PUT /api/settings/policy-defaults`                        | `instance`            | `instance.policies.manage`         |
+| `GET /api/settings/data`                                   | `instance`            | `instance.policies.read`           |
+| `PUT /api/settings/data`                                   | `instance`            | `instance.policies.manage`         |
 | `GET /api/settings/model-routing`                          | `instance`            | `instance.model_routing.read`      |
 | `PUT /api/settings/model-routing`                          | `instance`            | `instance.model_routing.manage`    |
 | `GET /api/sessions`                                        | `project_filter`      | `session.read`                     |
@@ -3293,16 +3295,18 @@ valid. Event redaction keeps `sha256` as it is.
 Each user holds at most `ORCH_ATTACHMENT_MAX_USER_COUNT` attachments that no
 prompt has named yet, and `ORCH_ATTACHMENT_MAX_USER_BYTES` bytes of them (200
 and 1 GiB by default), and at most `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`
-attachments and `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES` bytes of them in all,
-named ones included (10000 and 2 GiB by default). An upload
+attachments and Data › Storage limits › Attachments per person
+(`data.attachmentBytesPerUser`) bytes of them in all, named ones included
+(10000 and 2 GiB by default). An upload
 above any of them answers 409 with the body of an
 artifact upload error, code `limit_reached` (final), and stores nothing. The
 server deletes an attachment no prompt named
 `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` after its upload (6 by default). One
 a prompt named stays while any retained session references it.
-`ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` (0, off, by default) makes the file
-eligible for deletion that long after its last use once all session
-references have gone. Organization policy can also expire it. A prompt that names a deleted
+The installation's attachment retention (`data.attachmentRetentionHours`,
+0, off, by default) makes the file eligible for deletion that long after its
+last use once all session references have gone. An organization's own
+attachment period replaces that default for the files it used. A prompt that names a deleted
 attachment answers 404, and a runner that fetches one gets `not_found`. A
 prompt that names an attachment whose upload has not finished (its bytes are
 not stored yet) answers 409.
@@ -5552,7 +5556,8 @@ when it does not stream), OpenAI's `response.completed` (or `incomplete`,
 `cache_creation_input_tokens`), OpenAI's includes them (`cached_tokens` in
 `cache_read_input_tokens`) and its `output_tokens` include the reasoning
 tokens. A count the vendor did not report is null, and token counting uses
-none. Rows older than `ORCH_MODEL_USAGE_RETENTION_DAYS` (400) are deleted by
+none. Rows older than the organization's usage period, or the installation's
+default when it sets none (`data.usageRetentionDays`, 400), are deleted by
 the retention job. A log line per request says the same, without a header,
 a body or a value.
 
@@ -8067,21 +8072,48 @@ Account exports and scheduled account erasure apply to the caller.
 
 `PUT /api/organizations/:id/data/retention` replaces the organization's
 policy with five values in whole days, from 1 to 36500, or `null` to
-inherit the instance policy. A successful update returns 204.
+inherit the installation's default. A successful update returns 204. No
+installation value caps a period: the organization's own period applies to
+its data, longer or shorter than the default. `GET
+/api/organizations/:id/data` gives the defaults an empty period inherits in
+`retentionDefaults` (`attachmentHours`, `auditDays`, `usageDays`; 0 keeps).
+Sessions and artifacts have no installation default: an empty period keeps
+them.
 
-| Field         | Age measured from      | Effect                                                                                                                                                                                                          |
-| ------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessions`    | Last activity          | Removes whole terminal sessions and their events, pending commands and session-scoped data. The current project orchestrator and sessions with a live reviewer are kept.                                        |
-| `attachments` | Last use               | Removes expired files after every referencing session is gone. An attachment shared by several sessions is kept until its last reference is removed.                                                            |
-| `artifacts`   | Upload                 | Marks artifacts deleted and removes their bytes. The deletion marker preserves upload identity for duplicate requests and delayed events.                                                                       |
-| `audit`       | Event time             | Removes audit records subject to the shorter of the organization's policy and `ORCH_AUDIT_RETENTION_DAYS`. If that setting is 0, the instance sets no maximum. A larger organization value is refused with 400. |
-| `usage`       | Report or request time | Removes usage snapshots and gateway request records. Their recorded organization survives session pruning. Legacy records whose sessions had already been removed have personal scope.                          |
+| Field         | Age measured from      | Effect                                                                                                                                                                                                                                                                                                                                                        |
+| ------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions`    | Last activity          | Removes whole terminal sessions and their events, pending commands and session-scoped data. The current project orchestrator and sessions with a live reviewer are kept.                                                                                                                                                                                      |
+| `attachments` | Last use               | Removes expired files after every referencing session is gone. An attachment shared by several sessions is kept until its last reference is removed.                                                                                                                                                                                                          |
+| `artifacts`   | Upload                 | Marks artifacts deleted and removes their bytes. The deletion marker preserves upload identity for duplicate requests and delayed events.                                                                                                                                                                                                                     |
+| `audit`       | Event time             | Removes audit records past the organization's period, or the installation's default (`data.auditRetentionDays`, 0 keeps) when it sets none. An organization being erased shortens it.                                                                                                                                                                         |
+| `usage`       | Report or request time | Removes usage snapshots and gateway request records. Gateway request records without an organization period follow the installation's default (`data.usageRetentionDays`); snapshots follow only the organization's period. Their recorded organization survives session pruning. Legacy records whose sessions had already been removed have personal scope. |
 
-The instance attachment and model gateway sweeps continue to apply their
-limits. Personal sessions have no organization retention. Jobs use the
+The installation's attachment default applies to files no organization
+used, and to files an organization that sets no attachment period used.
+Personal sessions have no organization retention. Jobs use the
 Postgres clock. Session deletion cascades to the append-only event log as
 a unit. Blob cleanup runs after the transaction releases references.
 A file shared with a live session survives a shorter attachment limit.
+
+### Installation data settings
+
+`GET /api/settings/data` (`instance.policies.read`) returns
+`InstallationDataSettings`: for each setting of the data area (the four
+storage limits in bytes and the three retention defaults), its `value`, its
+built-in `defaultValue` and its `source` (`default`, `environment`,
+`imported` or `user`). `PUT /api/settings/data` (`instance.policies.manage`)
+takes `InstallationDataUpdate`, some of those keys with a whole number or
+`null` for the built-in default; a value outside its setting's range, or a
+retention default above 100 years (36500 days, 876000 hours: what the sweeps
+can apply), answers 400. It records one `settings.update` audit event and
+returns the settings as they now stand. The limits apply from the next write.
+Until the first import of the data area commits (a start whose import failed),
+the server keeps the environment's values, except for a value saved in the
+app, and the GET says `environment` for them; a reset (`null`) then stores
+the built-in default as the administrator's value, so neither the
+environment nor a later import applies. `auditMaximumDays`, in both
+Data answers, is deprecated and always null; it stays one release for pages
+loaded before the upgrade.
 
 ### Exports
 

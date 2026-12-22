@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { readDataSettings } from '../data-lifecycle/installation-data.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { JobsService } from './jobs.service.js';
 
@@ -19,9 +20,16 @@ const SWEEP_BATCH = 500;
  * Deletes composer attachments nothing will use (SEC-08): uploads a crash
  * left pending, and uploads no prompt used within
  * `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`. One a prompt used stays while its
- * owner exists, unless `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` (off by
- * default) limits it to that long after its last use. A deleted user's
- * attachments go with the user (`on delete cascade`).
+ * owner exists, unless the installation's attachment retention
+ * (`data.attachmentRetentionHours`, off by default) limits it to that long
+ * after its last use. A deleted user's attachments go with the user
+ * (`on delete cascade`).
+ *
+ * The installation's retention is the default of each organization's own
+ * attachment period: it applies to an attachment no organization used, or
+ * one that an organization leaving its period to inherit used. An
+ * organization that sets its own period decides for the attachments it used
+ * (`DataRetentionWorker`): the default never shortens that period.
  *
  * @remarks
  * Deleting a row queues its blob in `blob_deletions` in the same transaction
@@ -54,11 +62,24 @@ export class AttachmentRetentionService {
    * @returns The number of attachments deleted.
    */
   async sweep(): Promise<number> {
-    const { unreferencedTtlHours, referencedTtlHours } = this.config.attachments;
+    const { unreferencedTtlHours } = this.config.attachments;
+    const referencedTtlHours = (await readDataSettings(this.db, this.config))[
+      'data.attachmentRetentionHours'
+    ];
     // Used attachments appear in session history: kept unless a limit is set.
+    // An organization with its own period decides for what it used, unless
+    // another organization that used it inherits this default.
     const usedExpired =
       referencedTtlHours > 0
-        ? sql`or referenced_at < now() - make_interval(hours => ${referencedTtlHours})`
+        ? sql`or (referenced_at < now() - make_interval(hours => ${referencedTtlHours})
+            and (not exists (
+              select 1 from attachment_organization_usage used
+              where used.attachment_id = attachments.id
+            ) or exists (
+              select 1 from attachment_organization_usage used
+              join organizations o on o.id = used.organization_id
+              where used.attachment_id = attachments.id and o.retention ->> 'attachments' is null
+            )))`
         : sql``;
     let deleted = 0;
     for (;;) {
