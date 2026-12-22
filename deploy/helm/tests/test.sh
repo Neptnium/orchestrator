@@ -48,6 +48,12 @@ reject() {
   fi
 }
 
+# Values written for the removed agent host mode still install and change nothing.
+helm template chart "$chart" --namespace chart-app --kube-version "$kube_version" \
+  -f "$tests/external.yaml" --set agentHost.enabled=true,agentHost.existingSecret=host \
+  > "$temp/legacy.snap"
+diff -u "$tests/external.snap" "$temp/legacy.snap"
+
 reject external database.url=inline-value 'additional properties'
 reject external server.fakeAgentEnabled=invalid /server/fakeAgentEnabled
 reject external sandbox.enabled=true 'sandbox.image must name the sandbox image'

@@ -264,7 +264,7 @@ async function commandStatus(commandId: string): Promise<string> {
 describe('runner token scopes', () => {
   it('issues an in-sandbox runner only its own scopes, for its first generation', async () => {
     const { sandboxId, token } = await started('issued');
-    const scopes = RUNNER_TOKEN_SCOPES.filter((scope) => scope !== 'agent_host');
+    const scopes = [...RUNNER_TOKEN_SCOPES];
     expect(await grantOf(sandboxId)).toEqual([{ generation: 1, scopes }]);
     expect((await sandboxes.find(sandboxId))?.generation).toBe(1);
     // The helper every runner route calls, `agent_credential` included.
@@ -276,7 +276,14 @@ describe('runner token scopes', () => {
         scopes,
       });
     }
-    expect(await authorize(token, 'agent_host')).toEqual({ ok: false, code: 'insufficient_scope' });
+    // A grant stored before the agent host mode was removed keeps its other scopes.
+    await db
+      .updateTable('runner_tokens')
+      .set({ scopes: ['events', 'agent_host'] })
+      .where('sandbox_id', '=', sandboxId)
+      .execute();
+    const legacy = await authorize(token, 'events');
+    expect(legacy.ok && legacy.grant.scopes).toEqual(['events']);
   });
 
   it('refuses a token without the scope each route and the WebSocket need', async () => {

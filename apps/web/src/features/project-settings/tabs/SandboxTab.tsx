@@ -1,5 +1,4 @@
 import {
-  AgentExecutionModeSchema,
   formatSandboxMemory,
   GIB,
   ProjectSettingsPatchSchema,
@@ -15,7 +14,6 @@ import { useId, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../../lib/http';
 import { Button } from '../../../ui/Button';
 import { InheritedField, type InheritedSource } from '../../../ui/InheritedField';
-import { Select } from '../../../ui/Select';
 import { TextField } from '../../../ui/TextField';
 import { Toggle } from '../../../ui/Toggle';
 import { InlineEditor, PencilButton, SavingIndicator, SettingRow, useRowEditor } from '../controls';
@@ -37,74 +35,16 @@ import { ScriptsTab } from './ScriptsTab';
 /*
  * The Sandbox tab (ST9): everything about the machine a session runs in,
  * gathered from General and Scripts. Image, size, idle stop, extra hosts,
- * the shared orchestrator sandbox, where agents run, then the setup and
- * cleanup scripts. Fields a project may leave empty say what they inherit
+ * the shared orchestrator sandbox, then the setup and cleanup scripts.
+ * Fields a project may leave empty say what they inherit
  * (`InheritedField`): the size comes from the organization's policy, the
- * idle timeout, the image and where agents run from the server.
+ * idle timeout and the image from the server.
  */
 
 /** Props of a Sandbox row. */
 interface RowProps {
   /** The project. */
   project: Project;
-}
-
-/**
- * "Agent execution": in the sandbox, or on the agent host; empty follows
- * the server.
- *
- * @param props - The project.
- * @returns The row.
- */
-function AgentExecutionRow({ project }: RowProps) {
-  const patch = useProjectPatch(project.id);
-  const mode = project.settings.agentExecutionMode;
-  const inheritedId = useId();
-  return (
-    <SettingRow
-      label="Agent execution"
-      description="Where the agent process runs."
-      message={
-        <div className="flex flex-col gap-1">
-          <InheritedField
-            id={inheritedId}
-            source={SERVER_DEFAULT}
-            overridden={mode !== undefined}
-            resetting={patch.isPending}
-            resetLabel="Reset agent execution to inherited"
-            onReset={() => {
-              patch.mutate({ settings: { agentExecutionMode: null } });
-            }}
-          />
-          {mode === 'agent_host' && (
-            <FieldMessage tone="note">
-              Experimental, not verified against the real agent.
-            </FieldMessage>
-          )}
-          {patch.isError && <FieldMessage>{errorMessage(patch.error)}</FieldMessage>}
-        </div>
-      }
-    >
-      <Select
-        aria-label="Agent execution"
-        aria-describedby={inheritedId}
-        value={mode ?? ''}
-        disabled={patch.isPending}
-        onChange={(event) => {
-          const value = event.currentTarget.value;
-          patch.mutate({
-            settings: {
-              agentExecutionMode: value === '' ? null : AgentExecutionModeSchema.parse(value),
-            },
-          });
-        }}
-      >
-        <option value="">Server default</option>
-        <option value="in_sandbox">In sandbox</option>
-        <option value="agent_host">Agent host (experimental)</option>
-      </Select>
-    </SettingRow>
-  );
 }
 
 /**
@@ -705,7 +645,6 @@ export function SandboxTab({ project }: RowProps) {
         <IdleStopRow project={project} />
         <ExtraHostsForm key={project.settings.egress.allowedHosts.join(',')} project={project} />
         <ShareOrchestratorSandboxRow project={project} />
-        <AgentExecutionRow project={project} />
       </section>
       <section aria-label="Setup and cleanup scripts">
         <SectionTitle>Setup and cleanup scripts</SectionTitle>

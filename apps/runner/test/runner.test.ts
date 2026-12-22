@@ -1049,3 +1049,23 @@ describe('F01: recovery after a storage failure', () => {
     expectCompleteLog(h.storage, sessionId);
   });
 });
+
+it('runs a session recorded in the removed agent host mode with its own driver in the sandbox', async () => {
+  const sessionId = randomUUID();
+  const runner = await h.startRunner();
+  await h.attach(sessionId);
+  await h.stopRunner(runner);
+  // A buffer written by a runner that still had the mode.
+  const statePath = join(sessionsRoot(h.dataDir), sessionId, STATE_FILE);
+  const legacy = JSON.parse(await readFile(statePath, 'utf8')) as {
+    session: Record<string, unknown>;
+  };
+  legacy.session.agentExecutionMode = 'agent_host';
+  await writeFile(statePath, JSON.stringify(legacy));
+  expect(SessionStateSchema.parse(legacy).session).not.toHaveProperty('agentExecutionMode');
+
+  await h.startRunner();
+  h.server.sendCommand(promptCommand(sessionId, '[fake:remember] snowdrop'));
+  await h.nth(sessionId, 'turn.completed', 1);
+  expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([]);
+});

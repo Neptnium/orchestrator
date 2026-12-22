@@ -8,8 +8,6 @@ import { TLSSocket } from 'node:tls';
 import { Inject, Injectable } from '@nestjs/common';
 import { SpanKind, trace } from '@opentelemetry/api';
 import {
-  AGENT_HOST_CAPABILITY,
-  AGENT_HOST_WS_PATH,
   EventChunkAssembler,
   isAutoFixSource,
   isCompatibleProtocol,
@@ -34,7 +32,6 @@ import {
   type WorkspaceRpcResult,
 } from '@app/protocol';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { AgentCredentialsService } from '../agent-credentials/agent-credentials.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -57,8 +54,6 @@ import {
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
-import { AgentHostGateway } from './agent-host-gateway.js';
-import { AgentHostMailbox } from './agent-host-mailbox.js';
 import { InboundBudget, type InboundHold } from './inbound-budget.js';
 import { recordSandboxUsage } from '../sandboxes/admin-sandboxes-usage.js';
 import { recoverSessions } from './recover-sessions.js';
@@ -177,8 +172,6 @@ export class RunnerGateway {
   private chunkBytes = 0;
   /** Runner frames received and not handled yet, across connections (SEC-02). */
   private readonly inbound: InboundBudget;
-  private readonly agentHostMailbox: AgentHostMailbox;
-  private readonly agentHostGateway: AgentHostGateway;
   /** Connections not read until their frames, and all frames, fit the inbound budget again. */
   private readonly paused = new Set<Connection>();
   /** Sandboxes waiting for their writes to settle to read their gated connection: one wake-up each. */
@@ -205,19 +198,12 @@ export class RunnerGateway {
     @Inject(Metrics) private readonly metrics: Metrics,
     @Inject(ServerInstances) servers: ServerInstances,
     @Inject(AllowedHosts) private readonly hosts: AllowedHosts,
-    @Inject(AgentCredentialsService) credentials: AgentCredentialsService,
   ) {
     this.logger = logger.child('runner-gateway');
     servers.onRejoin(() => {
       void this.reassert();
     });
     this.inbound = new InboundBudget(config.runnerInbound);
-    this.agentHostMailbox = new AgentHostMailbox(db, credentials);
-    this.agentHostGateway = new AgentHostGateway(
-      config.agentHost.token,
-      this.agentHostMailbox,
-      config.agentHost.claude,
-    );
   }
 
   /**
@@ -261,10 +247,6 @@ export class RunnerGateway {
     }, COMMAND_POLL_MS);
     this.pingTimer = setInterval(() => {
       this.pingAll();
-      this.agentHostGateway.ping();
-      void this.agentHostMailbox.sweep().catch(() => {
-        this.logger.warn('Agent host mailbox sweep failed');
-      });
     }, PING_INTERVAL_MS);
   }
 
@@ -340,7 +322,6 @@ export class RunnerGateway {
     this.connections.clear();
     this.metrics.runnerConnections.set(0);
     this.wss.close();
-    this.agentHostGateway.close();
   }
 
   private async handleUpgrade(
@@ -362,19 +343,6 @@ export class RunnerGateway {
       return;
     }
     const path = URL.parse(request.url ?? '/', 'http://localhost')?.pathname;
-    if (path === AGENT_HOST_WS_PATH) {
-      this.agentHostGateway.upgrade(
-        request,
-        socket,
-        head,
-        secure || this.config.sandbox.runnerTls === null,
-        secure,
-        () => {
-          socket.off('error', onError);
-        },
-      );
-      return;
-    }
     if (path !== RUNNER_WS_PATH) {
       // Another WebSocket of the server (the browser viewer stream): it added
       // its own error listener before answering that it takes the socket.
@@ -768,18 +736,6 @@ export class RunnerGateway {
           this.resetChunks(connection);
           await this.ingest(connection, message.sessionId, [event]);
         }
-        return;
-      }
-      case 'agent_host.host':
-        this.closeWithError(
-          connection,
-          'protocol_error',
-          'Agent host frame on a sandbox connection',
-        );
-        return;
-      case 'agent_host.sandbox': {
-        const reply = await this.agentHostMailbox.sandbox(connection.grant, message.request);
-        this.send(connection, reply);
         return;
       }
       case 'workspace.response':
@@ -1282,14 +1238,12 @@ export class RunnerGateway {
               ? 'The runner image does not support multiple repositories. Rebuild the sandbox image.'
               : command.sharedWorkspace && !supports(SHARED_SANDBOX_CAPABILITY)
                 ? 'The runner image does not support shared sandboxes.'
-                : command.agentExecutionMode === 'agent_host' && !supports(AGENT_HOST_CAPABILITY)
-                  ? 'The runner does not support agent_host mode. Rebuild the sandbox image.'
-                  : command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
-                    ? 'The runner does not support session recovery. Rebuild the sandbox image.'
-                    : command.requireBranch === true &&
-                        (!supports('session.transfer') || !supports('git.branches'))
-                      ? 'The runner image does not support session continuation.'
-                      : await this.projectSettings.attachRefusal(command, supports);
+                : command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
+                  ? 'The runner does not support session recovery. Rebuild the sandbox image.'
+                  : command.requireBranch === true &&
+                      (!supports('session.transfer') || !supports('git.branches'))
+                    ? 'The runner image does not support session continuation.'
+                    : await this.projectSettings.attachRefusal(command, supports);
           if (!this.isCurrent(connection)) return;
           if (refusal !== null) {
             this.logger.warn('runner cannot attach the session', {

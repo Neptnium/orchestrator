@@ -20,16 +20,14 @@ function isTrigger(select: HTMLSelectElement): boolean {
 }
 
 describe('selects use the select trigger', () => {
-  it('in project settings, Sandbox (Agent execution, Image source)', async () => {
+  it('in project settings, Sandbox (Image source)', async () => {
     await renderApp({ route: `/?settings=${project.id}&settingsTab=sandbox` });
-    const execution = await waitFor(() =>
-      document.querySelector<HTMLSelectElement>('select[aria-label="Agent execution"]'),
+    const source = await waitFor(() =>
+      [...document.querySelectorAll('label')]
+        .find((label) => label.textContent.trim().startsWith('Image source'))
+        ?.querySelector('select'),
     );
-    const source = [...document.querySelectorAll('label')]
-      .find((label) => label.textContent.trim().startsWith('Image source'))
-      ?.querySelector('select');
-    expect(source).toBeTruthy();
-    expect([execution, source!].map(isTrigger)).toEqual([true, true]);
+    expect(isTrigger(source)).toBe(true);
   });
 
   it('in the Jobs filters', async () => {

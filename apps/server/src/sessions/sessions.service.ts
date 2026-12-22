@@ -72,7 +72,6 @@ import {
   type AgentDriverId,
   AgentDriverIdSchema,
   agentAllowlistViolation,
-  type AgentExecutionMode,
   GitBranchNameSchema,
   GitRefNameSchema,
   INITIAL_SESSION_ACTIVITY,
@@ -455,7 +454,7 @@ export class SessionsService {
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, resolved);
     this.requireNewSessionDriver(agent.driver);
-    const { policies, executionMode } = await this.checkStartPolicy(tx, project, agent);
+    const { policies } = await this.checkStartPolicy(tx, project, agent);
     const scope =
       project === null
         ? await accountScope(tx, actor.id)
@@ -499,7 +498,6 @@ export class SessionsService {
     const sessionAccount = {
       owner_id: actor.id,
       driver: agent.driver,
-      agent_execution_mode: executionMode,
       agent_account_id: account?.id ?? null,
       agent_account_organization_id: scope.organizationId,
       agent_account_selected_by: actor.id,
@@ -523,7 +521,7 @@ export class SessionsService {
             actor.id,
             project,
             policies,
-            executionMode === 'agent_host' ? 'fake' : agent.driver,
+            agent.driver,
             sandboxImage,
             scope.organizationId,
           );
@@ -582,7 +580,6 @@ export class SessionsService {
       agent,
       fields,
       agentOptions,
-      executionMode,
       scripts,
       role: request.role,
       branches:
@@ -715,12 +712,7 @@ export class SessionsService {
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, 'orchestrator', resolved);
     if (!restart) this.requireNewSessionDriver(agent.driver);
-    const { policies, executionMode } = await this.checkStartPolicy(
-      tx,
-      project,
-      agent,
-      restart ? current.agent_execution_mode : undefined,
-    );
+    const { policies } = await this.checkStartPolicy(tx, project, agent);
     const scope = { userId: current.owner_id, organizationId: project.organization_id };
     const account = await this.accountForChoice(tx, scope, agent.driver, resolved.accountId, {
       savedAccountId:
@@ -737,7 +729,7 @@ export class SessionsService {
       actor.id,
       project,
       policies,
-      executionMode === 'agent_host' ? 'fake' : agent.driver,
+      agent.driver,
       sandboxImage,
       scope.organizationId,
     );
@@ -751,7 +743,6 @@ export class SessionsService {
         agent_account_selection_seq: current.last_seq,
         agent_account_organization_id: scope.organizationId,
         driver: agent.driver,
-        agent_execution_mode: executionMode,
         model: agent.model,
         model_gateway_api: gatewayApi,
         effort: agent.effort,
@@ -779,7 +770,6 @@ export class SessionsService {
       fields,
       // Same driver and model on a restart: the options still apply.
       agentOptions: restart ? normalizeAgentOptions(current.agent_options) : {},
-      executionMode,
       scripts,
       role: 'orchestrator',
       branches: {},
@@ -806,7 +796,6 @@ export class SessionsService {
     const scope = { userId, organizationId };
     const accountId = choice.accountId ?? undefined;
     const layers = await this.policies.layers(tx, organizationId, true);
-    const mode = settings.agentExecutionMode ?? this.config.agentHost.defaultMode;
     const catalog = await readDriverCatalog(tx, this.config, userId, scope, accountId);
     const defaults = await driverAvailabilityFor(tx, this.config, userId, scope, accountId);
     const selectedAccount =
@@ -817,8 +806,6 @@ export class SessionsService {
     const modelPolicy = layers.find(({ policy }) => policy.allowedModels !== undefined);
     for (const driver of catalog) {
       if (!driver.available) continue;
-      if (mode === 'agent_host' && (driver.id !== 'claude-code' || !this.config.agentHost.claude))
-        continue;
       const allowed = (id: string) =>
         agentAllowlistViolation(layers, driver.id, id) === undefined &&
         (!usesModelProvider(driver.id) ||
@@ -872,16 +859,10 @@ export class SessionsService {
     }
   }
 
-  private async checkStartPolicy(
-    tx: Tx,
-    project: ProjectRow | null,
-    agent: RoleAgent,
-    persistedMode?: AgentExecutionMode,
-  ) {
+  private async checkStartPolicy(tx: Tx, project: ProjectRow | null, agent: RoleAgent) {
     const settings = project === null ? null : projectSettingsOf(project);
     const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
-    const mode = persistedMode ?? settings?.agentExecutionMode ?? this.config.agentHost.defaultMode;
-    const projectViolations = projectPolicyViolations(layers, settings, this.config, mode);
+    const projectViolations = projectPolicyViolations(layers, settings, this.config, 'in_sandbox');
     requirePolicy(
       this.config.fakeAgentEnabled || settings === null
         ? projectViolations
@@ -894,20 +875,7 @@ export class SessionsService {
           ),
     );
     requirePolicy(agentPolicyViolations(layers, agent));
-    if (mode === 'agent_host') {
-      if (agent.driver === 'claude-code' && !this.config.agentHost.claude) {
-        throw new ConflictException('Hosted Claude Code requires the experimental Claude setting.');
-      }
-      if (agent.driver !== 'fake' && agent.driver !== 'claude-code') {
-        throw new ConflictException(
-          `Agent ${agent.driver} cannot run in agent_host mode because it can execute local tools.`,
-        );
-      }
-      if (this.config.agentHost.token === null) {
-        throw new ConflictException('Agent host mode requires a configured agent host service.');
-      }
-    }
-    return { policies: layers, executionMode: mode };
+    return { policies: layers };
   }
 
   private async requireActiveOwner(tx: Tx, ownerId: string): Promise<void> {
@@ -1025,7 +993,6 @@ export class SessionsService {
     sourceId: string,
     session: Parameters<SandboxesService['requiredAgentHome']>[1] & {
       driver: RoleAgent['driver'];
-      agent_execution_mode: AgentExecutionMode;
     },
     image: PreparedSession['sandboxImage'],
     policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
@@ -1033,7 +1000,7 @@ export class SessionsService {
   ): Promise<string> {
     const source = await tx
       .selectFrom('sessions')
-      .select(['status', 'archived_at', 'agent_execution_mode', 'repo_url', 'repository_snapshot'])
+      .select(['status', 'archived_at', 'repo_url', 'repository_snapshot'])
       .where('id', '=', sourceId)
       .where('sandbox_id', '=', sandbox.id)
       .where('owner_id', '=', sandbox.owner_id)
@@ -1074,15 +1041,11 @@ export class SessionsService {
     if (!sandbox.runner_capabilities.includes(SHARED_SANDBOX_CAPABILITY)) {
       throw new ConflictException('This sandbox runner does not support shared sessions');
     }
-    if (source.agent_execution_mode !== session.agent_execution_mode) {
-      throw new ConflictException('This sandbox uses a different agent execution mode');
-    }
-    const hosted = session.agent_execution_mode === 'agent_host';
     if (
       !isDeepStrictEqual(sandbox.image_source, image) ||
-      sandbox.image !== sandboxImageForDriver(this.config, hosted ? 'fake' : session.driver) ||
+      sandbox.image !== sandboxImageForDriver(this.config, session.driver) ||
       sandbox.agent_home_account_id !==
-        (hosted ? null : ((await this.sandboxes.requiredAgentHome(tx, session))?.accountId ?? null))
+        ((await this.sandboxes.requiredAgentHome(tx, session))?.accountId ?? null)
     ) {
       throw new ConflictException(
         'This session requires a different sandbox image or credential mount',
@@ -1185,7 +1148,6 @@ export class SessionsService {
       agent,
       fields,
       agentOptions = {},
-      executionMode,
       scripts,
       role,
       branches,
@@ -1202,7 +1164,6 @@ export class SessionsService {
       fields: ReturnType<ProjectSettingsService['prepareSession']>['fields'];
       /** Agent options that are on; absent: none. */
       agentOptions?: AgentOptions;
-      executionMode: AgentExecutionMode;
       scripts: ReturnType<ProjectSettingsService['prepareSession']>['scripts'];
       role: SessionRow['role'];
       branches: ReturnType<typeof attachBranches>;
@@ -1267,7 +1228,6 @@ export class SessionsService {
       sessionId,
       name,
       driver: agent.driver,
-      ...(executionMode === 'agent_host' ? { agentExecutionMode: executionMode } : {}),
       repoUrl,
       ...(repositories === null || repositories.length === 0 ? {} : { repositories }),
       nextSeq: event.seq + (continuedFrom === undefined ? 1 : 2),

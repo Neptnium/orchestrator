@@ -21,7 +21,7 @@ import {
 
 describe('runner token scopes', () => {
   it('names the scopes the server checks', () => {
-    expect(RUNNER_TOKEN_SCOPES).toEqual(['events', 'agent_credential', 'git', 'agent_host']);
+    expect(RUNNER_TOKEN_SCOPES).toEqual(['events', 'agent_credential', 'git']);
     expect(RunnerTokenScopeSchema.safeParse('admin').success).toBe(false);
   });
 

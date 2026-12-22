@@ -1,6 +1,5 @@
 import { openHandoff } from '../sessions/handoff/fence.js';
 import { BlockList, isIP } from 'node:net';
-import { setTimeout as delay } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type AgentDriverId,
@@ -30,8 +29,6 @@ export interface ModelGatewayTokenSubject {
   generation: number;
   /** Address of the runner that asked (checked against its sandbox's). */
   peerAddress: string;
-  /** Present for a model token issued to an authenticated host's active turn. */
-  hostLease?: { turnId: string; hostId: string };
   /** Owner observed before credential selection, to fence ownership changes. */
   ownerId?: string;
 }
@@ -117,7 +114,7 @@ export class ModelGatewayTokensService {
       // revokes, the token of the one before.
       const session = await tx
         .selectFrom('sessions')
-        .select(['sandbox_id', 'status', 'agent_execution_mode', 'owner_id'])
+        .select(['sandbox_id', 'status', 'owner_id'])
         .where('id', '=', subject.sessionId)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -138,21 +135,6 @@ export class ModelGatewayTokensService {
         handoff?.rotation_generation === subject.generation
       )
         return false;
-      if (subject.hostLease !== undefined) {
-        const lease = await tx
-          .selectFrom('agent_host_turns')
-          .select('turn_id')
-          .where('session_id', '=', subject.sessionId)
-          .where('turn_id', '=', subject.hostLease.turnId)
-          .where('host_id', '=', subject.hostLease.hostId)
-          .where('sandbox_id', '=', subject.sandboxId)
-          .where('generation', '=', subject.generation)
-          .where('expires_at', '>', sql<Date>`clock_timestamp()`)
-          .executeTakeFirst();
-        if (lease === undefined || session.agent_execution_mode !== 'agent_host') return false;
-      } else if (session.agent_execution_mode === 'agent_host') {
-        return false;
-      }
       await tx
         .updateTable('model_gateway_tokens')
         .set({ revoked_at: sql<Date>`now()` })
@@ -168,8 +150,6 @@ export class ModelGatewayTokensService {
           sandbox_id: subject.sandboxId,
           generation: subject.generation,
           peer_address: subject.peerAddress,
-          host_turn_id: subject.hostLease?.turnId ?? null,
-          host_connection_id: subject.hostLease?.hostId ?? null,
           expires_at: sql<Date>`now() + make_interval(secs => ${this.config.modelGateway.tokenIdleSeconds})`,
         })
         .execute();
@@ -197,13 +177,8 @@ export class ModelGatewayTokensService {
       return null;
     }
     const tokenHash = hashToken(token);
-    const query = validTokens(this.db, [tokenHash], false, true)
+    const row = await validTokens(this.db, [tokenHash])
       .leftJoin('projects as p', 'p.id', 's.project_id')
-      .leftJoin('agent_host_turns as ready', (join) =>
-        join
-          .onRef('ready.session_id', '=', 't.session_id')
-          .onRef('ready.turn_id', '=', 't.host_turn_id'),
-      )
       .select([
         't.peer_address',
         's.owner_id',
@@ -211,24 +186,11 @@ export class ModelGatewayTokensService {
         't.session_id',
         't.api',
         't.sandbox_id',
-        't.host_turn_id',
-        'ready.catalog_ready',
         's.project_id',
         'p.organization_id',
-      ]);
-    let row = await query.executeTakeFirst();
+      ])
+      .executeTakeFirst();
     if (row?.api !== api || !samePeer(row.peer_address, remoteAddress)) return null;
-    if (row.host_turn_id !== null && row.catalog_ready !== true) {
-      // CLI init and the first model request travel on independent connections.
-      // Hold the request body at the gateway until the host checks the CLI catalog.
-      const deadline = performance.now() + 2000;
-      do {
-        await delay(50);
-        row = await query.executeTakeFirst();
-        if (row === undefined) return null;
-      } while (!row.catalog_ready && performance.now() < deadline);
-      if (!row.catalog_ready) return null;
-    }
     const driver = AgentDriverIdSchema.safeParse(row.driver);
     if (!driver.success) return null;
     // At every request: the token expires the idle time after its last use.
@@ -330,15 +292,9 @@ export class ModelGatewayTokensService {
  * @param tokenHashes - Hashes to check, at least one.
  * @param inFlight - For requests already running: the idle expiry is not
  *   checked, their activity renews it.
- * @param allowUnready - Include live hosted turns whose CLI is still reporting its catalog.
  * @returns The query, to add the columns to.
  */
-function validTokens(
-  db: DbOrTx,
-  tokenHashes: readonly string[],
-  inFlight = false,
-  allowUnready = false,
-) {
+function validTokens(db: DbOrTx, tokenHashes: readonly string[], inFlight = false) {
   return db
     .selectFrom('model_gateway_tokens as t')
     .innerJoin('sessions as s', (join) =>
@@ -352,25 +308,6 @@ function validTokens(
     .where(inFlight ? sql<boolean>`true` : sql<boolean>`t.expires_at > now()`)
     .where('s.status', 'not in', [...TERMINAL_SESSION_STATUSES, 'stopping'])
     .where('b.status', 'in', RUNNER_STATUSES)
-    .where((eb) =>
-      eb.or([
-        eb.and([eb('t.host_turn_id', 'is', null), eb('s.agent_execution_mode', '=', 'in_sandbox')]),
-        eb.exists(
-          eb
-            .selectFrom('agent_host_turns as h')
-            .select('h.turn_id')
-            .whereRef('h.session_id', '=', 't.session_id')
-            .whereRef('h.turn_id', '=', 't.host_turn_id')
-            .whereRef('h.host_id', '=', 't.host_connection_id')
-            .whereRef('h.runner_connection_id', '=', 'b.runner_connection_id')
-            .whereRef('h.generation', '=', 'b.generation')
-            .where('h.expires_at', '>', sql<Date>`clock_timestamp()`)
-            .where(sql<boolean>`(h.step is null or h.step->>'kind' = 'tool')`)
-            .$if(!allowUnready, (query) => query.where('h.catalog_ready', '=', true))
-            .where('b.runner_connected', '=', true),
-        ),
-      ]),
-    )
     .where((eb) =>
       eb.not(
         eb.exists(

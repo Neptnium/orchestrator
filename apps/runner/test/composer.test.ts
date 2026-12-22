@@ -65,7 +65,6 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'network.denied',
     'workspace.seed',
     'session.recovery',
-    'agent_host',
     'git.repositories',
     'artifacts',
     'orchestrator.tools',

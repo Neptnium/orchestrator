@@ -896,10 +896,9 @@ Details, the metric list and a dashboard: docs/observability.md.
   as a bearer token on the WebSocket upgrade and on the routes under
   `/api/runner`. Docker authentication also checks the direct TCP peer
   against the running container's current address on the sandbox network.
-  A token carries scopes (`events`, `agent_credential`, `git`, `agent_host`),
-  stored with its hash. The WebSocket and each route check the one they need
-  (`insufficient_scope`). Hosted-session sandboxes get the tool channel
-  scope in place of the agent credential scope. A token is
+  A token carries scopes (`events`, `agent_credential`, `git`), stored with
+  its hash. The WebSocket and each route check the one they need
+  (`insufficient_scope`). A token is
   bound to its sandbox's generation, which provisioning and the sandbox's
   end (stopped, crashed, failed) move on: from then on the token is refused
   on every route and every server instance (`token_superseded`), and an
@@ -1091,23 +1090,13 @@ Details, the metric list and a dashboard: docs/observability.md.
   sandbox the server provisioned with a key, a `claude-code` session is never
   attached to an older one (it fails with "rebuild the agents image"), and a
   gateway token goes only to a runner that announces `model_gateway`.
-  **SEC-01.** In the default `in_sandbox` mode, the agent and the commands it
+  **SEC-01.** The agent and the commands it
   runs share one user (with passwordless sudo), so they can still read the
   token from the agent process, or the key from the container's
   environment, via `/proc`: a subscription token, or with an API key only the
   short-lived gateway token, never the key. Codex without an account logs in
   with a device code inside its sandbox and keeps its credentials on the
   sandbox volume; the device code is shown in the session history on purpose.
-  The optional [agent host mode](docs/agent-host.md) currently accepts the
-  scripted fake driver and experimental Claude Code with a confined,
-  sandbox-only MCP tool set. Each process has a private temporary home in the agent
-  host service, while its tools execute in the session sandbox. The sandbox
-  receives neither an agent credential grant nor a CLI account mount. The fake
-  needs no model credential. Experimental Claude uses a credential bound
-  to the active host lease at the model gateway. The host checks the CLI's
-  effective tool catalog before authorizing that lease for provider requests
-  or forwarding workspace calls. Its real CLI remains
-  unverified in hosted mode.
   See docs/real-agents.md and docs/protocol.md, "Agent credential", "Model
   gateway" and "Agent accounts".
 - **Git host credentials**: the GitHub App private key and webhook secret

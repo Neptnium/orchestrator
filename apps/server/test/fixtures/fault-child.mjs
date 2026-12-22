@@ -36,7 +36,6 @@ if (process.argv[2] === 'upgrade') {
     // ServerInstances: only told about rejoins.
     { onRejoin: () => undefined },
     { allows: () => true },
-    null, // AgentCredentialsService is unused for malformed upgrades.
   );
   gateway.attach(server);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

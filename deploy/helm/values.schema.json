@@ -4,15 +4,8 @@
   "additionalProperties": false,
   "properties": {
     "agentHost": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "enabled": { "type": "boolean" },
-        "experimentalClaude": { "type": "boolean" },
-        "image": { "type": "string" },
-        "existingSecret": { "$ref": "#/definitions/optionalName" },
-        "defaultMode": { "enum": ["in_sandbox", "agent_host"] }
-      }
+      "description": "Removed with the agent host execution mode: ignored, so that older values files still install. Sessions run in their sandbox.",
+      "type": "object"
     },
     "server": {
       "type": "object",

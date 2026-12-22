@@ -21,7 +21,6 @@ import {
   MAX_SANDBOX_SESSIONS,
 } from '@app/protocol';
 import { z } from 'zod';
-import { AgentExecutionModeSchema, type AgentExecutionMode } from '@app/protocol';
 import {
   DEFAULT_RELAY_BYTES_PER_SECOND,
   DEFAULT_RELAY_FRAMES_PER_SECOND,
@@ -270,9 +269,6 @@ const ConfigSchema = z.object({
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
   ORCH_FAKE_AGENT_ENABLED: bool.optional(),
-  ORCH_AGENT_EXECUTION_MODE: AgentExecutionModeSchema.default('in_sandbox'),
-  ORCH_AGENT_HOST_TOKEN: optional(z.string().min(32)),
-  ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: bool.default(false),
   ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
   ORCH_RUNNER_TLS_PORT: z.coerce.number().int().min(0).max(65535).default(3443),
   ORCH_RUNNER_CA_CERT: optional(z.string()),
@@ -539,8 +535,11 @@ export interface AppConfig {
   internalUrl: string | null;
   /** Offer the fake driver for new sessions. */
   fakeAgentEnabled: boolean;
-  /** Default agent location and the deployment-only host service bearer. */
-  agentHost: { defaultMode: AgentExecutionMode; token: string | null; claude: boolean };
+  /**
+   * Legacy: where sessions run. Always `in_sandbox` since the agent host mode
+   * was removed; kept for the organization policy check that still reads it.
+   */
+  agentHost: { readonly defaultMode: 'in_sandbox' };
   /** Sandbox settings. */
   sandbox: {
     idleStopMinutes: number;
@@ -768,6 +767,30 @@ export interface AppConfig {
 }
 
 /**
+ * Variables of the removed agent host execution mode: the server ignores
+ * them, see {@link retiredAgentHostVariables}.
+ */
+export const RETIRED_AGENT_HOST_VARIABLE = /^ORCH_AGENT_(EXECUTION_MODE$|HOST_)/;
+
+/**
+ * Names the variables of the removed agent host mode that are still set.
+ *
+ * @remarks
+ * The mode ran the agent process in a separate service; sessions now always
+ * run in their sandbox. The variables are ignored, whatever their value, so
+ * that an old `.env` never stops the server from starting; the server logs
+ * one warning that names them.
+ *
+ * @param env - Environment, usually `process.env`.
+ * @returns The names that are set, sorted; empty when none is.
+ */
+export function retiredAgentHostVariables(env: NodeJS.ProcessEnv): string[] {
+  return Object.keys(env)
+    .filter((name) => RETIRED_AGENT_HOST_VARIABLE.test(name) && env[name] !== undefined)
+    .sort();
+}
+
+/**
  * Reads and validates the configuration from environment variables.
  *
  * @param env - Environment, usually `process.env`.
@@ -923,11 +946,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     instanceId: c.ORCH_INSTANCE_ID,
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
     fakeAgentEnabled: c.ORCH_FAKE_AGENT_ENABLED ?? env.NODE_ENV !== 'production',
-    agentHost: {
-      defaultMode: c.ORCH_AGENT_EXECUTION_MODE,
-      token: c.ORCH_AGENT_HOST_TOKEN ?? null,
-      claude: c.ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE,
-    },
+    agentHost: { defaultMode: 'in_sandbox' },
     sandbox: {
       idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       suspendOnShutdown:

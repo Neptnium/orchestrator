@@ -113,9 +113,6 @@ export function changeApplied(
     checks.push(answer.defaultBranchAuto === request.defaultBranchAuto);
   }
   const settings = request.settings;
-  if (settings?.agentExecutionMode !== undefined) {
-    checks.push(answer.settings.agentExecutionMode === expected.settings.agentExecutionMode);
-  }
   if (settings?.mcpServers !== undefined) {
     checks.push(sameValue(answer.settings.mcpServers, expected.settings.mcpServers));
   }

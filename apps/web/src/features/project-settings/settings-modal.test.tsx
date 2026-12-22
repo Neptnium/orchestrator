@@ -310,7 +310,6 @@ describe('project settings tabs (ST9: twelve tabs regrouped into eight)', () => 
         'Stop idle sandboxes',
         'Extra egress hosts',
         'Share the orchestrator sandbox',
-        'Agent execution',
         'Setup and cleanup scripts',
       ],
     ],

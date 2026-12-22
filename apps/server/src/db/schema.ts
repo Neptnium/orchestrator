@@ -27,8 +27,6 @@ import type { TaskSyncItemsTable, TaskSyncRulesTable } from '../task-sync/task-s
 import type {
   AgentAccountAgent,
   AgentExecutionMode,
-  HostedStep,
-  HostedToolAnswer,
   Continuation,
   HandoffRequest,
   AgentAccountKind,
@@ -567,23 +565,6 @@ export interface RunnerTokensTable {
   created_at: GeneratedTimestamp;
 }
 
-/** One leased mailbox for the current host turn of a session. */
-export interface AgentHostTurnsTable {
-  session_id: string;
-  turn_id: string;
-  sandbox_id: string;
-  runner_connection_id: string;
-  generation: number;
-  prompt: string;
-  checkpoint: string | null;
-  host_id: string | null;
-  catalog_ready: Generated<boolean>;
-  queued_at: Date;
-  expires_at: Date;
-  step: ColumnType<HostedStep | null, string | null, string | null>;
-  answer: ColumnType<HostedToolAnswer | null, string | null, string | null>;
-}
-
 /** Table `sessions`. */
 export interface SessionsTable {
   id: string;
@@ -591,6 +572,10 @@ export interface SessionsTable {
   sandbox_id: string | null;
   name: string;
   driver: string;
+  /**
+   * Legacy: always `in_sandbox` since the agent host mode was removed. Kept
+   * for the organization policy check that still reads it.
+   */
   agent_execution_mode: Generated<AgentExecutionMode>;
   /** True once Codex uses the gateway, false if a local login may exist, null before credential lookup. */
   codex_gateway_only: Generated<boolean | null>;
@@ -1547,7 +1532,6 @@ export interface Database extends NotificationTables {
   pull_request_merge_request_keys: PullRequestMergeRequestKeysTable;
   sandbox_workspace_branches: { sandbox_id: string; branch: string };
   runner_tokens: RunnerTokensTable;
-  agent_host_turns: AgentHostTurnsTable;
   sessions: SessionsTable;
   session_collaborators: SessionCollaboratorsTable;
   session_viewers: SessionViewersTable;

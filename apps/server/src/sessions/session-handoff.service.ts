@@ -165,7 +165,6 @@ export class SessionHandoffService {
         source.sandbox_id === null ||
         source.archived_at !== null ||
         !['ready', 'running', 'waiting_permission'].includes(source.status) ||
-        source.agent_execution_mode === 'agent_host' ||
         (await this.commands.findDetach(tx, sessionId)) !== undefined
       ) {
         throw new ConflictException('This session cannot be handed off in its current state');

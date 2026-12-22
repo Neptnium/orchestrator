@@ -3,7 +3,6 @@
 // failure; the process exits non-zero.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -1317,70 +1316,6 @@ function serverContainerHealth() {
   return id === '' ? '' : docker('inspect', '--format', '{{.State.Health.Status}}', id);
 }
 
-async function agentHostFlow(client, testSandbox) {
-  const started = performance.now();
-  const ca = docker(
-    'inspect',
-    '--format',
-    '{{range .Config.Env}}{{if eq (index (split . "=") 0) "ORCH_RUNNER_CA_CERT"}}{{println .}}{{end}}{{end}}',
-    testSandbox,
-  ).slice('ORCH_RUNNER_CA_CERT='.length);
-  assert(ca.startsWith('-----BEGIN CERTIFICATE-----'), 'runner has a public CA');
-  // The host profile is started after the first sandbox provides the test CA.
-  writeFileSync(mustEnv('ORCH_AGENT_HOST_CA_FILE'), ca + '\n', { mode: 0o644 });
-  compose(
-    '--profile',
-    'agent-host',
-    'up',
-    '-d',
-    '--no-deps',
-    '--no-build',
-    '--pull',
-    'never',
-    'agent-host',
-  );
-  const project = await client.json('POST', '/api/projects', {
-    name: 'e2e hosted agent',
-    repoUrl: REPO,
-    defaultBranch: 'master',
-  });
-  await client.json('PATCH', `/api/projects/${project.id}`, {
-    settings: { agentExecutionMode: 'agent_host' },
-  });
-  const session = await client.json('POST', '/api/sessions', {
-    name: 'hosted fake turn',
-    projectId: project.id,
-    driver: 'fake',
-  });
-  const stream = new Stream(client, session.id);
-  try {
-    await waitForReady(stream, 'hosted session ready', 30_000);
-    const turn = await runTurn(client, stream, session.id, '[fake:host-files]', 'allow');
-    assert(
-      turn.events.filter((e) => e.type === 'tool.call').length === 4,
-      'hosted tools crossed the gateway',
-    );
-    const file = await client.json(
-      'GET',
-      `/api/sessions/${session.id}/workspace/file?path=fake-host-tool.txt`,
-    );
-    assert(file.content === 'Written by the sandbox runner', 'hosted write landed in the sandbox');
-    await client.json('POST', `/api/sessions/${session.id}/stop`);
-    await waitFor(() => stream.find((e) => e.type === 'session.stopped'), 'hosted session stopped');
-    assert(
-      (await client.request('DELETE', `/api/sessions/${session.id}`)).status === 204,
-      'delete hosted session',
-    );
-    await client.json('PATCH', `/api/projects/${project.id}`, { archived: true });
-  } finally {
-    stream.close();
-    compose('--profile', 'agent-host', 'stop', 'agent-host');
-  }
-  log(
-    `agent host profile: isolated fake turn wrote, read, and searched its sandbox in ${((performance.now() - started) / 1000).toFixed(1)} s`,
-  );
-}
-
 async function shutdownSandboxFlow(client, sessionId, sandboxId) {
   const container = `orch-sbx-${sandboxId}`;
   const [id, startedAt] = docker(
@@ -1640,7 +1575,6 @@ async function main() {
     'workspace reports cloned HEAD',
   );
   log('3a. listed the workspace, previewed README and checked Git state');
-  if (process.env.E2E_AGENT_HOST === '1') await agentHostFlow(client, container);
 
   // 4 + 5. Prompt, stream the scripted reply, approve the permission request.
   const turn1 = await runTurn(client, stream, sessionId, FIXTURE_PROMPT, 'allow');

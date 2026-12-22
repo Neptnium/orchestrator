@@ -241,6 +241,35 @@ Check release notes for session changes beyond protocol compatibility, such as
 the earlier [real-agent credential changes](real-agents.md#upgrading). Update
 custom sandbox images to the target release's base for new provisioning.
 
+## Agent host mode removed
+
+The agent host execution mode, which ran the agent process in a separate
+service outside the sandbox, is removed. Every session runs its agent in its
+sandbox. If your installation never set `ORCH_AGENT_EXECUTION_MODE` or
+enabled the `agent-host` Compose profile or Helm's `agentHost`, nothing
+changes. Otherwise:
+
+1. Before the upgrade, let the sessions that run on the agent host finish
+   their turn, then stop the agent host service
+   (`docker compose --profile agent-host stop agent-host`). Stop their
+   sandboxes too, or let them go idle: a sandbox started for the mode keeps
+   waiting for the host until it is provisioned again.
+2. Upgrade. The migration sets every session recorded as `agent_host` back
+   to `in_sandbox`: at its next wake its sandbox starts with the agent
+   credential and its runner starts the session's own driver. With Compose,
+   `docker compose up -d --remove-orphans` removes the stopped `agent-host`
+   container, which the new Compose file no longer defines. Helm removes the
+   agent host Deployment; delete its Secret if nothing else uses it.
+3. Remove `ORCH_AGENT_EXECUTION_MODE` and the `ORCH_AGENT_HOST_*` variables
+   from your environment, and the `agentHost` block from your Helm values.
+   Until then they are ignored, whatever their value, and the server logs
+   one warning at startup that names those still set.
+
+Sessions that ran Claude Code on the host (the experimental
+`ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE` flag) live in a sandbox built from the
+base image, which has no Claude Code: the migration logs how many there
+are. Archive them and start new sessions.
+
 ## Docker Compose
 
 1. Back up the installation. Use the target release's Compose files in the
