@@ -188,6 +188,24 @@ describe('organization settings', () => {
     });
   });
 
+  it('keeps a saved disk byte count when the policy is saved unchanged', async () => {
+    // From the removed PolicyResourceFields test: GiB text must give back the same bytes.
+    const path = `/api/organizations/${team.id}/policies`;
+    const sandboxResources = { diskBytes: 1000 * 1024 ** 2 + 7, pidsLimit: 256 };
+    const app = await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname }) =>
+        pathname === path
+          ? json(200, { policy: { sandboxResources }, instanceDefaults: {}, affectedProjects: [] })
+          : undefined,
+    });
+    await waitFor(() => input('Disk (GiB)'));
+    click(button('Save policies'));
+    await waitFor(() => hasText('Policies saved.'));
+    expect(app.requests).toContainEqual({ method: 'PUT', path, body: { sandboxResources } });
+  });
+
   // The approvals to merge moved from Policies to Source control, with these cases.
   it('saves approvals to merge for the organization and per team on Source control', async () => {
     const path = `/api/organizations/${team.id}/policies`;
