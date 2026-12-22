@@ -1,12 +1,12 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseEnv } from 'node:util';
 import { APP_SLUG, MAX_BROWSER_FRAME_RATE } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { LARGEST_BROWSER_FRAME_BYTES } from '../browser/frame-rate-limiter.js';
 import { DEFAULT_GITHUB_API_URL, loadConfig, retiredAgentHostVariables } from './config.js';
+import { legacyVariableDefault } from './legacy-environment.js';
 
 const base = {
   ORCH_DATABASE_URL: 'postgres://x',
@@ -98,10 +98,27 @@ describe('config', () => {
     expect(sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES).toBe(minutes);
   });
 
-  it('rejects orphan stop deadlines shorter than the runner connect timeout', () => {
+  it('refuses a runner connect timeout longer than the orphan stop deadline', () => {
+    // A Docker runner without a server suspends its sandbox after 30 minutes.
+    expect(() => loadConfig({ ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '1801' })).toThrow(
+      /ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS must be at most 1800/,
+    );
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '1800' }).sandbox
+        .runnerConnectTimeoutSeconds,
+    ).toBe(1800);
+    // Kubernetes pods are not suspended by their runner: nothing to compare with.
+    expect(
+      loadConfig({
+        ...base,
+        ORCH_SANDBOX_PROVIDER: 'kubernetes',
+        ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '3600',
+      }).sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES,
+    ).toBe('0');
+    // The deprecated variable still applies, and the error names the variable that stays.
     const env = { ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '240' };
     expect(() => loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '3.5' })).toThrow(
-      /ORCH_SANDBOX_ORPHAN_STOP_MINUTES.*ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS/,
+      /ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS must be at most 210/,
     );
     expect(
       loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '4' }).sandbox.runnerEnv
@@ -239,39 +256,27 @@ describe('config', () => {
     });
   });
 
-  it('F14: leaves time to drain a default Compose runner before stopping its sandbox', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('F14: leaves time to drain a runner before stopping its sandbox', () => {
     const detachBudgetMs =
-      Number(example.ORCH_AGENT_DETACH_GRACE_MS) + Number(example.ORCH_AGENT_STOP_GRACE_MS);
+      legacyVariableDefault('ORCH_AGENT_DETACH_GRACE_MS') +
+      legacyVariableDefault('ORCH_AGENT_STOP_GRACE_MS');
     expect(detachBudgetMs).toBeLessThan(loadConfig(base).sandbox.stopTimeoutSeconds * 1000);
   });
 
-  it('SEC-02: bounds inbound runner frames by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-02: bounds inbound runner frames with built-in limits', () => {
     expect(loadConfig(base).runnerInbound).toEqual({
-      connectionBytes: Number(example.ORCH_RUNNER_INBOUND_CONNECTION_BYTES),
-      connectionFrames: Number(example.ORCH_RUNNER_INBOUND_CONNECTION_FRAMES),
-      totalBytes: Number(example.ORCH_RUNNER_INBOUND_TOTAL_BYTES),
-      totalFrames: Number(example.ORCH_RUNNER_INBOUND_TOTAL_FRAMES),
+      connectionBytes: 16 * 1024 ** 2,
+      connectionFrames: 1024,
+      totalBytes: 128 * 1024 ** 2,
+      totalFrames: 16_384,
     });
-    expect(loadConfig(base).runnerInbound.connectionBytes).toBe(16 * 1024 ** 2);
-    expect(() => loadConfig({ ...base, ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '0' })).toThrow(
-      /ORCH_RUNNER_INBOUND_TOTAL_FRAMES/,
-    );
+    // A value that is not valid no longer stops the server: the built-in limit applies.
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '0' }).runnerInbound.totalFrames,
+    ).toBe(16_384);
   });
 
-  it('caps the rate of a browser stream by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
-    expect(loadConfig(base).browserRelay).toEqual({
-      framesPerSecond: Number(example.ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND),
-      bytesPerSecond: Number(example.ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND),
-    });
+  it('caps the rate of a browser stream with built-in limits', () => {
     expect(loadConfig(base).browserRelay).toEqual({
       framesPerSecond: 2 * MAX_BROWSER_FRAME_RATE,
       bytesPerSecond: 8 * 1024 ** 2,
@@ -283,58 +288,44 @@ describe('config', () => {
         ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: String(LARGEST_BROWSER_FRAME_BYTES),
       }).browserRelay,
     ).toEqual({ framesPerSecond: 5, bytesPerSecond: LARGEST_BROWSER_FRAME_BYTES });
-    expect(() => loadConfig({ ...base, ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: '0' })).toThrow(
-      /ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND/,
-    );
-    // Below the largest valid frame, such a frame could never pass.
-    expect(() =>
+    // Below the largest valid frame, such a frame could never pass: the value is ignored.
+    expect(
       loadConfig({
         ...base,
+        ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: '0',
         ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: String(LARGEST_BROWSER_FRAME_BYTES - 1),
-      }),
-    ).toThrow(/ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND/);
+      }).browserRelay,
+    ).toEqual({ framesPerSecond: 2 * MAX_BROWSER_FRAME_RATE, bytesPerSecond: 8 * 1024 ** 2 });
   });
 
-  it('SEC-09: allows runner clocks 5 minutes ahead by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-09: allows runner clocks 5 minutes ahead', () => {
     expect(loadConfig(base).runnerClockSkewSeconds).toBe(300);
-    expect(Number(example.ORCH_RUNNER_CLOCK_SKEW_SECONDS)).toBe(300);
     expect(
       loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '30' }).runnerClockSkewSeconds,
     ).toBe(30);
-    expect(() => loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '0' })).toThrow(
-      /ORCH_RUNNER_CLOCK_SKEW_SECONDS/,
-    );
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '0' }).runnerClockSkewSeconds,
+    ).toBe(300);
   });
 
-  it('SEC-09: keeps 10 usage accounts per user and driver by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-09: keeps 10 usage accounts per user and driver', () => {
     expect(loadConfig(base).usage.maxAccountsPerDriver).toBe(10);
-    expect(Number(example.ORCH_USAGE_ACCOUNTS_PER_DRIVER)).toBe(10);
     expect(
       loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '3' }).usage.maxAccountsPerDriver,
     ).toBe(3);
-    expect(() => loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '0' })).toThrow(
-      /ORCH_USAGE_ACCOUNTS_PER_DRIVER/,
-    );
+    expect(
+      loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '0' }).usage.maxAccountsPerDriver,
+    ).toBe(10);
   });
 
-  it('SEC-09: keeps 10 push subscriptions per user by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
+  it('SEC-09: keeps 10 push subscriptions per user', () => {
     expect(loadConfig(base).push.maxSubscriptionsPerUser).toBe(10);
-    expect(Number(example.ORCH_PUSH_SUBSCRIPTIONS_PER_USER)).toBe(10);
     expect(
       loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '2' }).push.maxSubscriptionsPerUser,
     ).toBe(2);
-    expect(() => loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '0' })).toThrow(
-      /ORCH_PUSH_SUBSCRIPTIONS_PER_USER/,
-    );
+    expect(
+      loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '0' }).push.maxSubscriptionsPerUser,
+    ).toBe(10);
   });
 
   it('lists every invalid variable', () => {

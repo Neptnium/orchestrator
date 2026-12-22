@@ -18,7 +18,15 @@ export interface AgentDeadlines {
   agentStopGraceMs: number;
 }
 
-/** Default agent deadlines for production and direct runtime callers. */
+/**
+ * The agent deadlines, for production and direct runtime callers.
+ *
+ * @remarks
+ * Constants: no operator setting changes them. The server hands a runner
+ * another value only while an installation still sets a deprecated
+ * `ORCH_AGENT_*_MS` variable, and keeps a copy of these values to tell
+ * (`apps/server/src/config/legacy-environment.ts`, compared by a test).
+ */
 export const DEFAULT_AGENT_DEADLINES: Readonly<AgentDeadlines> = {
   agentStartupTimeoutMs: 30_000,
   agentCancelGraceMs: 15_000,
@@ -100,6 +108,12 @@ export class ConfigError extends Error {
  * Reads and validates the runner configuration from environment variables.
  *
  * @remarks
+ * The server writes this environment when it creates the sandbox; an
+ * operator does not. The byte limits (`ORCH_RUNNER_CHUNK_MAX_BYTES`,
+ * `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`) are the server's own, sent with every
+ * sandbox, so both sides agree whatever version the image's runner is; the
+ * defaults here are the same values, for a runner started by hand.
+ *
  * `http(s)://` server URLs are accepted and mapped to `ws(s)://`, because the
  * value is easy to copy from a browser address bar.
  *

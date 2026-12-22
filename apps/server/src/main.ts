@@ -1,5 +1,6 @@
 import { JsonLogger } from './common/logger.js';
 import { loadConfig, retiredAgentHostVariables } from './config/config.js';
+import { legacyEnvironmentWarnings } from './config/legacy-environment.js';
 import { tracingLogFields } from './observability/observability-config.js';
 import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
@@ -30,6 +31,11 @@ if (retired.length > 0) {
   logger.warn('the agent host execution mode was removed: these variables are ignored', {
     variables: retired,
   });
+}
+// Variables that left the environment never stop the server: it says which
+// ones still apply for now, and which ones it ignored.
+for (const warning of legacyEnvironmentWarnings(process.env)) {
+  logger.warn(warning.message, warning.fields);
 }
 let tracing: TracingHandle | null = null;
 if (config.tracing !== null) {

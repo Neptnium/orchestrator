@@ -1,0 +1,339 @@
+import { isDeepStrictEqual } from 'node:util';
+import {
+  type EgressRule,
+  INSTALLATION_SETTING_KEYS,
+  installationSettingDefinition,
+  MAX_ARTIFACT_BYTES,
+  MAX_SANDBOX_SESSIONS,
+  SandboxOrphanStopMinutesSchema,
+} from '@app/protocol';
+import { z } from 'zod';
+import {
+  DEFAULT_RELAY_BYTES_PER_SECOND,
+  DEFAULT_RELAY_FRAMES_PER_SECOND,
+  LARGEST_BROWSER_FRAME_BYTES,
+} from '../browser/frame-rate-limiter.js';
+import { parseEgressAllowlist } from '../egress/egress-allowlist.js';
+
+/*
+ * Variables that left the server's environment. The environment keeps what
+ * belongs to hosting; these were behaviour, and became either a value built
+ * into the code or a setting stored in Postgres (docs/upgrade.md,
+ * "Environment cleanup"). An installation that still sets them must start
+ * as before, so they are read here, apart from the configuration schema,
+ * and never stop the server.
+ */
+
+/**
+ * What a variable that left the environment became.
+ *
+ * - `constant`: its value is built in. A value set in the environment still
+ *   applies for two releases, with a warning, then is ignored.
+ * - `setting`: it is changed in the app. The variable is read for the
+ *   one-time import of its area (`settings/environment-import.ts`), which
+ *   also reports it once it is ignored.
+ */
+export type LegacyVariableKind = 'constant' | 'setting';
+
+/** One variable that left the environment. */
+interface LegacyVariable<Value> {
+  /** What the variable became. */
+  readonly kind: LegacyVariableKind;
+  /** Reads a set value; a value it refuses is ignored. */
+  readonly schema: z.ZodType<Value>;
+  /** The built-in value of a constant, or the default of a setting. */
+  readonly value: Value;
+  /**
+   * Gives the built-in value when it depends on the rest of the
+   * environment; {@link LegacyVariable.value} otherwise.
+   */
+  readonly builtIn?: (env: NodeJS.ProcessEnv) => Value;
+}
+
+function constant<Value>(
+  value: NoInfer<Value>,
+  schema: z.ZodType<Value>,
+  builtIn?: (env: NodeJS.ProcessEnv) => NoInfer<Value>,
+): LegacyVariable<Value> {
+  return { kind: 'constant', schema, value, ...(builtIn === undefined ? {} : { builtIn }) };
+}
+
+function setting<Value>(value: NoInfer<Value>, schema: z.ZodType<Value>): LegacyVariable<Value> {
+  return { kind: 'setting', schema, value };
+}
+
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
+
+/**
+ * A boolean variable: `true`, `false`, `1` or `0`.
+ */
+export const booleanVariable = z
+  .enum(['true', 'false', '1', '0'])
+  .transform((value) => value === 'true' || value === '1');
+
+const integer = (min: number, max = Number.MAX_SAFE_INTEGER): z.ZodType<number> =>
+  z.coerce.number().int().min(min).max(max);
+
+/** A runner deadline, within what a Node timer accepts. */
+const deadlineMs = integer(1, 2_147_483_647);
+
+/**
+ * Base address of a vendor API the model gateway relays to: `http(s)`,
+ * without credentials, query or fragment. Read without its trailing slashes.
+ */
+const upstreamUrl = z.string().transform((value, ctx) => {
+  const url = URL.parse(value);
+  if (
+    url === null ||
+    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Expected an http(s) URL without credentials, query or fragment',
+    });
+    return z.NEVER;
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+});
+
+const egressAllowlist = z.string().transform((text, ctx): EgressRule[] => {
+  try {
+    return parseEgressAllowlist(text);
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', message: (error as Error).message });
+    return z.NEVER;
+  }
+});
+
+/**
+ * The time a Docker runner that lost its server waits before it suspends
+ * its sandbox, in minutes. Kubernetes pods are not suspended this way.
+ */
+export const DOCKER_ORPHAN_STOP_MINUTES = 30;
+
+/**
+ * Every variable that left the environment, with the value the server runs
+ * with when it is not set.
+ *
+ * @remarks
+ * The four `ORCH_AGENT_*_MS` deadlines belong to the runner
+ * (`DEFAULT_AGENT_DEADLINES` in `apps/runner/src/config.ts`); the values
+ * here are a copy, used to tell a value an operator changed from one
+ * written out with its default. A test compares the two.
+ */
+const LEGACY_VARIABLES = {
+  // Abuse guards and protocol limits.
+  ORCH_MAX_USER_STREAMS: constant(100, integer(1, 10_000)),
+  ORCH_MAX_TOKEN_STREAMS: constant(32, integer(1, 10_000)),
+  ORCH_RUNNER_CHUNK_MAX_BYTES: constant(32 * MIB, integer(1024)),
+  ORCH_RUNNER_CHUNKS_TOTAL_BYTES: constant(64 * MIB, integer(1024)),
+  ORCH_RUNNER_EVENT_LOG_MAX_BYTES: constant(256 * MIB, integer(1024)),
+  ORCH_RUNNER_INBOUND_CONNECTION_BYTES: constant(16 * MIB, integer(1024)),
+  ORCH_RUNNER_INBOUND_CONNECTION_FRAMES: constant(1024, integer(1)),
+  ORCH_RUNNER_INBOUND_TOTAL_BYTES: constant(128 * MIB, integer(1024)),
+  ORCH_RUNNER_INBOUND_TOTAL_FRAMES: constant(16_384, integer(1)),
+  ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: constant(DEFAULT_RELAY_FRAMES_PER_SECOND, integer(1)),
+  ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: constant(
+    DEFAULT_RELAY_BYTES_PER_SECOND,
+    integer(LARGEST_BROWSER_FRAME_BYTES),
+  ),
+  ORCH_RUNNER_CLOCK_SKEW_SECONDS: constant(300, integer(1)),
+  ORCH_USAGE_ACCOUNTS_PER_DRIVER: constant(10, integer(1)),
+  ORCH_PUSH_SUBSCRIPTIONS_PER_USER: constant(10, integer(1)),
+  ORCH_SESSION_HISTORY_PAGE_MAX_BYTES: constant(4 * MIB, integer(1024, 4 * MIB)),
+  ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS: constant(24 * 60 * 60, integer(60)),
+  ORCH_GITHUB_POLL_INTERVAL_SECONDS: constant(60, integer(1, 86_400)),
+  // Sandboxes and their runners.
+  ORCH_STOP_TIMEOUT_SECONDS: constant(10, integer(0)),
+  ORCH_MONITOR_INTERVAL_MS: constant(2000, integer(100)),
+  ORCH_MAX_SESSIONS_PER_SANDBOX: constant(4, integer(1, MAX_SANDBOX_SESSIONS)),
+  ORCH_SANDBOX_ORPHAN_STOP_MINUTES: constant(
+    DOCKER_ORPHAN_STOP_MINUTES,
+    SandboxOrphanStopMinutesSchema,
+    (env) => (env.ORCH_SANDBOX_PROVIDER === 'kubernetes' ? 0 : DOCKER_ORPHAN_STOP_MINUTES),
+  ),
+  ORCH_AGENT_STARTUP_TIMEOUT_MS: constant(30_000, deadlineMs),
+  ORCH_AGENT_CANCEL_GRACE_MS: constant(15_000, deadlineMs),
+  ORCH_AGENT_DETACH_GRACE_MS: constant(2000, deadlineMs),
+  ORCH_AGENT_STOP_GRACE_MS: constant(3000, deadlineMs),
+  ORCH_REPO_HEAD_LOOKUP: constant(true, booleanVariable),
+  ORCH_TOOL_OUTPUT_INLINE_BYTES: constant(16 * 1024, integer(256)),
+  // Stored files and attachments.
+  ORCH_BLOB_MAX_OBJECT_BYTES: constant(MAX_ARTIFACT_BYTES, integer(1)),
+  ORCH_ATTACHMENT_MAX_USER_COUNT: constant(200, integer(1)),
+  ORCH_ATTACHMENT_MAX_USER_BYTES: constant(GIB, integer(1)),
+  ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT: constant(10_000, integer(1)),
+  ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS: constant(6, integer(1)),
+  // Settings › Sign-in.
+  ORCH_SESSION_TTL_HOURS: setting(24 * 30, integer(1)),
+  // Settings › Network.
+  ORCH_EGRESS_ALLOWLIST: setting(parseEgressAllowlist(undefined), egressAllowlist),
+  // Settings › Data.
+  ORCH_SESSION_HISTORY_MAX_BYTES: setting(64 * MIB, integer(1024)),
+  ORCH_BLOB_MAX_SESSION_BYTES: setting(512 * MIB, integer(1)),
+  ORCH_BLOB_MAX_STORE_BYTES: setting(8 * GIB, integer(1)),
+  ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES: setting(2 * GIB, integer(1)),
+  ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: setting(0, integer(0)),
+  ORCH_AUDIT_RETENTION_DAYS: setting(0, integer(0, 36_500)),
+  ORCH_MODEL_USAGE_RETENTION_DAYS: setting(400, integer(1)),
+  // Settings › Agents and models.
+  ORCH_MODEL_GATEWAY_ONLY: setting(false, booleanVariable),
+  ORCH_MODEL_GATEWAY_ANTHROPIC_URL: setting('https://api.anthropic.com', upstreamUrl),
+  ORCH_MODEL_GATEWAY_OPENAI_URL: setting('https://api.openai.com', upstreamUrl),
+} as const;
+
+/** Name of a variable that left the environment. */
+export type LegacyVariableName = keyof typeof LEGACY_VARIABLES;
+
+/** Every {@link LegacyVariableName}. */
+export const LEGACY_VARIABLE_NAMES = Object.keys(LEGACY_VARIABLES) as LegacyVariableName[];
+
+/** The four deadlines the server hands to its runners, see {@link LEGACY_VARIABLE_NAMES}. */
+export const AGENT_DEADLINE_VARIABLES = [
+  'ORCH_AGENT_STARTUP_TIMEOUT_MS',
+  'ORCH_AGENT_CANCEL_GRACE_MS',
+  'ORCH_AGENT_DETACH_GRACE_MS',
+  'ORCH_AGENT_STOP_GRACE_MS',
+] as const satisfies readonly LegacyVariableName[];
+
+/** The value each legacy variable gives, by name. */
+export type LegacyValues = {
+  -readonly [Name in LegacyVariableName]: (typeof LEGACY_VARIABLES)[Name] extends LegacyVariable<
+    infer Value
+  >
+    ? Value
+    : never;
+};
+
+/** What the environment says about the variables that left it. */
+export interface LegacyEnvironment {
+  /** The value in effect for each variable: the one set when it is valid, the built-in one otherwise. */
+  readonly values: LegacyValues;
+  /** Variables set to a valid value, whatever it is. */
+  readonly set: ReadonlySet<LegacyVariableName>;
+  /**
+   * Constants set to another value than the built-in one. The value still
+   * applies; a later release ignores it.
+   */
+  readonly deprecated: readonly LegacyVariableName[];
+  /** Variables set to a value that is not valid. They are ignored. */
+  readonly invalid: readonly LegacyVariableName[];
+}
+
+/**
+ * Tells what a legacy variable became.
+ * @param name - The variable.
+ * @returns `constant` or `setting`.
+ */
+export function legacyVariableKind(name: LegacyVariableName): LegacyVariableKind {
+  return LEGACY_VARIABLES[name].kind;
+}
+
+/**
+ * Gives the value the server runs with when a legacy variable is not set.
+ * @param name - The variable.
+ * @param env - Environment: one built-in value follows the sandbox provider.
+ * @returns The built-in value of a constant, or the default of a setting.
+ */
+export function legacyVariableDefault<Name extends LegacyVariableName>(
+  name: Name,
+  env: NodeJS.ProcessEnv = {},
+): LegacyValues[Name] {
+  const variable: LegacyVariable<unknown> = LEGACY_VARIABLES[name];
+  return (variable.builtIn?.(env) ?? variable.value) as LegacyValues[Name];
+}
+
+/**
+ * Reads the variables that left the environment, without ever failing.
+ *
+ * @remarks
+ * An empty value means "not set", as compose passes `NAME=` for a variable
+ * it interpolates from nothing. A value its schema refuses is ignored and
+ * listed: a variable the server no longer needs must not stop it.
+ * @param env - Environment, usually `process.env`.
+ * @returns The values in effect and the variables to report.
+ */
+export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment {
+  const values: Partial<Record<LegacyVariableName, unknown>> = {};
+  const set = new Set<LegacyVariableName>();
+  const deprecated: LegacyVariableName[] = [];
+  const invalid: LegacyVariableName[] = [];
+  for (const name of LEGACY_VARIABLE_NAMES) {
+    const variable: LegacyVariable<unknown> = LEGACY_VARIABLES[name];
+    const builtIn = legacyVariableDefault(name, env);
+    values[name] = builtIn;
+    const raw = env[name];
+    if (raw === undefined || raw === '') continue;
+    const parsed = variable.schema.safeParse(raw);
+    if (!parsed.success) {
+      invalid.push(name);
+      continue;
+    }
+    values[name] = parsed.data;
+    set.add(name);
+    if (variable.kind === 'constant' && !isDeepStrictEqual(parsed.data, builtIn)) {
+      deprecated.push(name);
+    }
+  }
+  return { values: values as LegacyValues, set, deprecated, invalid };
+}
+
+/** One warning to log at start-up about the legacy variables. */
+export interface LegacyEnvironmentWarning {
+  /** The message, without any value. */
+  readonly message: string;
+  /** The variables concerned and, for a setting, the page that holds it. */
+  readonly fields: { readonly variables: readonly { variable: string; page?: string }[] };
+}
+
+function settingsPages(): Map<string, string> {
+  return new Map(
+    INSTALLATION_SETTING_KEYS.map((key) => {
+      const definition = installationSettingDefinition(key);
+      return [definition.legacyVariable, `Settings › ${definition.page}`];
+    }),
+  );
+}
+
+/**
+ * Says what an operator should know about the legacy variables still set:
+ * the constants whose value still applies but will not, and the values that
+ * were ignored because they are not valid.
+ *
+ * @remarks
+ * A setting's variable that holds a valid value is not reported here: the
+ * import of its area logs what it took, and later what it ignores
+ * (`runEnvironmentImport`). Messages name variables and pages, never values.
+ * @param env - Environment, usually `process.env`.
+ * @returns The warnings to log, none when the environment is clean.
+ */
+export function legacyEnvironmentWarnings(env: NodeJS.ProcessEnv): LegacyEnvironmentWarning[] {
+  const { deprecated, invalid } = readLegacyEnvironment(env);
+  const warnings: LegacyEnvironmentWarning[] = [];
+  if (deprecated.length > 0) {
+    warnings.push({
+      message:
+        'environment variables deprecated: their values are now built in. They still apply in this release and the next one, then are ignored',
+      fields: { variables: deprecated.map((variable) => ({ variable })) },
+    });
+  }
+  if (invalid.length > 0) {
+    const pages = settingsPages();
+    warnings.push({
+      message:
+        'environment variables ignored: their values are not valid, and the server no longer needs them',
+      fields: {
+        variables: invalid.map((variable) => {
+          const page = legacyVariableKind(variable) === 'setting' ? pages.get(variable) : undefined;
+          return page === undefined ? { variable } : { variable, page };
+        }),
+      },
+    });
+  }
+  return warnings;
+}
