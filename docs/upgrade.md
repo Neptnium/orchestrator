@@ -217,8 +217,11 @@ An import is skipped, with a warning at each start, and the variables keep
 working: without `ORCH_ENVIRONMENT_KEY`; for the agent credentials, before the
 first account exists; for the GitHub App, when `ORCH_GITHUB_API_URL` is not
 the API address of `ORCH_GITHUB_HOST` ([GitHub](github.md), "Alternative:
-environment variables"). If an import fails, the server logs it, starts
-anyway on the variables, and tries again at the next start.
+environment variables"). If an import fails, or cannot take its lock within five seconds, the server
+logs it, starts anyway on the variables, and tries again at the next start.
+Servers that were already running stop serving an imported credential from
+their own environment at the same moment: the import is recorded in Postgres
+and read at each request.
 
 Keep `ORCH_ENVIRONMENT_KEY` (or list it in `ORCH_ENVIRONMENT_PREVIOUS_KEYS`
 when you change it): the imported secrets are sealed with it, as every secret

@@ -126,7 +126,7 @@ webhook secret sealed in Postgres.
   environment when you like. The server never edits your files. While they
   are still set, each start logs that they are ignored.
 - The imported connection can be checked and removed in the settings like
-  any other. Removing it does not bring the variables back into use: connect
+  any other. It still does not count in the limit of connections. Removing it does not bring the variables back into use: connect
   the App again from the app if you need it.
 
 The import is skipped, and the variables keep working as a read-only
