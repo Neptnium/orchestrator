@@ -31,6 +31,7 @@ import {
   type ProjectRepository,
   WorkerReportPayloadSchema,
   type WorkerReportPayload,
+  clampApprovalMode,
 } from '@app/protocol';
 import type { ArtifactUploads } from '../artifacts/uploads.js';
 import { AttachmentUnavailableError, type AttachmentDownloads } from '../attachments/downloads.js';
@@ -146,6 +147,12 @@ export interface SessionRuntimeDeps {
   eventPayloadBytes?: number;
   /** Deadline override for each Git snapshot or diff, in milliseconds. */
   turnFilesDeadlineMs?: number;
+  /**
+   * How long the agent may take to confirm a change of approval mode during
+   * a turn before the turn is stopped, in milliseconds
+   * ({@link APPROVAL_SWITCH_TIMEOUT_MS} by default).
+   */
+  approvalSwitchTimeoutMs?: number;
   /** Runner data directory (the workspace lives under it). */
   dataDir: string;
   /** Serializes startup operations on this sandbox's shared Git repository. */
@@ -224,7 +231,16 @@ interface ActiveTurn {
    * never to the fixed rule.
    */
   agentDecides?: boolean;
+  /**
+   * While the agent confirms a change of approval mode during the turn: the
+   * stricter of the old and new modes, which decides every request on the
+   * runner's side until the agent confirmed.
+   */
+  switchingTo?: ApprovalMode;
 }
+
+/** Default of {@link SessionRuntimeDeps.approvalSwitchTimeoutMs}. */
+export const APPROVAL_SWITCH_TIMEOUT_MS = 5000;
 
 interface ActiveTask {
   canStop: boolean;
@@ -1078,6 +1094,18 @@ export class SessionRuntime {
       if (Object.keys(agentOptions).length === 0) delete session.agentOptions;
       else session.agentOptions = agentOptions;
     }
+    // A change during a turn reaches the agent first: the new mode is
+    // recorded as applied only once the agent confirmed it.
+    const active = this.turn;
+    const agent = this.agent;
+    if (
+      command.approvalMode !== undefined &&
+      active !== null &&
+      !active.finished &&
+      agent?.applyApprovalMode !== undefined
+    ) {
+      await this.switchApprovalMode(agent, active, command.approvalMode);
+    }
     await this.commitComposerEvent(
       command.commandId,
       {
@@ -1091,22 +1119,61 @@ export class SessionRuntime {
       reply,
       () => {
         this.approvalMode = session.approvalMode;
-        // A change during a turn reaches the agent at once: Claude Code
-        // leaves its auto mode when the approval mode is no longer `auto`.
-        const active = this.turn;
-        const agent = this.agent;
-        if (active !== null && !active.finished && agent !== null) {
-          this.applyApprovalMode(agent, active).catch((error: unknown) => {
-            void this.failAgent(
-              error instanceof FatalDriverError
-                ? error
-                : new FatalDriverError(errorMessage(error), 'permission_mode_unavailable'),
-              active.turnId,
-            );
-          });
-        }
       },
     );
+  }
+
+  /**
+   * Changes the agent's approval mode during a turn, before the change is
+   * recorded as applied.
+   *
+   * @remarks
+   * Until the agent confirms, every request of the turn is decided on the
+   * runner's side by the stricter of the old and new modes. When the agent
+   * does not confirm within the switch timeout, the turn is stopped rather
+   * than left running in the old mode under the new label; when it cannot
+   * switch at all, the agent is stopped.
+   *
+   * @param agent - The running agent.
+   * @param active - The running turn.
+   * @param mode - The new approval mode.
+   */
+  private async switchApprovalMode(
+    agent: AgentSession,
+    active: ActiveTurn,
+    mode: ApprovalMode,
+  ): Promise<void> {
+    active.switchingTo = clampApprovalMode(mode, this.approvalMode ?? LEGACY_APPROVAL_MODE);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(
+        resolve,
+        this.deps.approvalSwitchTimeoutMs ?? APPROVAL_SWITCH_TIMEOUT_MS,
+        'timeout',
+      );
+    });
+    try {
+      const outcome = await Promise.race([
+        this.applyApprovalMode(agent, active, mode).then(() => 'applied' as const),
+        timedOut,
+      ]);
+      if (outcome === 'timeout' && !active.finished) {
+        this.deps.log.warn('agent did not confirm a change of approval mode; turn stopped', {
+          sessionId: this.deps.store.sessionId,
+        });
+        active.controller.abort();
+      }
+    } catch (error) {
+      await this.failAgent(
+        error instanceof FatalDriverError
+          ? error
+          : new FatalDriverError(errorMessage(error), 'permission_mode_unavailable'),
+        active.turnId,
+      );
+    } finally {
+      clearTimeout(timer);
+      delete active.switchingTo;
+    }
   }
 
   /**
@@ -1115,19 +1182,22 @@ export class SessionRuntime {
    *
    * @param agent - The running agent.
    * @param active - The turn.
+   * @param mode - The mode to apply; the session's by default.
    * @throws FatalDriverError from the driver when the agent cannot return to
    *   asking about every action.
    */
-  private async applyApprovalMode(agent: AgentSession, active: ActiveTurn): Promise<void> {
+  private async applyApprovalMode(
+    agent: AgentSession,
+    active: ActiveTurn,
+    mode: ApprovalMode = this.approvalMode ?? LEGACY_APPROVAL_MODE,
+  ): Promise<void> {
     if (agent.applyApprovalMode === undefined) {
       active.agentDecides = false;
       return;
     }
     // Requests raised while the mode changes go to the person.
     active.agentDecides = true;
-    const { decider, notice } = await agent.applyApprovalMode(
-      this.approvalMode ?? LEGACY_APPROVAL_MODE,
-    );
+    const { decider, notice } = await agent.applyApprovalMode(mode);
     active.agentDecides = decider === 'agent';
     if (notice !== undefined) {
       await this.emit({
@@ -2979,15 +3049,23 @@ export class SessionRuntime {
             orchestrator.op,
             payload.options,
           )
-        : this.approvalMode === undefined || active.agentDecides === true
-          ? undefined
-          : decideApproval(this.approvalMode, {
+        : active.switchingTo !== undefined
+          ? decideApproval(active.switchingTo, {
               options: payload.options,
               toolKind:
                 request.toolCallId === null
                   ? null
                   : (active.toolKinds.get(request.toolCallId) ?? null),
-            });
+            })
+          : this.approvalMode === undefined || active.agentDecides === true
+            ? undefined
+            : decideApproval(this.approvalMode, {
+                options: payload.options,
+                toolKind:
+                  request.toolCallId === null
+                    ? null
+                    : (active.toolKinds.get(request.toolCallId) ?? null),
+              });
     if (automatic?.action === 'allow') {
       const { decision, optionId } = automatic.choice;
       const resolved = this.emit({

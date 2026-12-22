@@ -36,6 +36,7 @@ export async function runtimeHarness(
     startSession?: (ctx: DriverSessionContext) => Promise<AgentSession>;
     eventPayloadBytes?: number;
     turnFilesDeadlineMs?: number;
+    approvalSwitchTimeoutMs?: number;
     conversationContext?: string;
   } = {},
 ): Promise<RuntimeHarness> {
@@ -62,6 +63,7 @@ export async function runtimeHarness(
     store,
     eventPayloadBytes: options.eventPayloadBytes,
     turnFilesDeadlineMs: options.turnFilesDeadlineMs,
+    approvalSwitchTimeoutMs: options.approvalSwitchTimeoutMs,
     dataDir: root,
     driverOptions: { fakeSpeed: 0.001, dataDir: root },
     log: testLog,

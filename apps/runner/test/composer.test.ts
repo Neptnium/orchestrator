@@ -844,3 +844,131 @@ it.each([
     expect(notices).toHaveLength(decider === 'rule' ? 1 : 0);
   },
 );
+
+/** The stricter mode reaches the agent before it is recorded as applied. */
+async function switchingHarness(options: { confirm: boolean; timeoutMs?: number }) {
+  const modes: string[] = [];
+  let leaveAuto: (() => void) | undefined;
+  let openGate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  const turnFn = async (turn: Parameters<AgentSession['runTurn']>[0]) => {
+    await gate;
+    if (turn.signal.aborted) return { stopReason: 'cancelled' as const, usage: null };
+    turn.emit({
+      type: 'tool.call',
+      payload: {
+        turnId: turn.turnId,
+        toolCallId: 'edit',
+        kind: 'edit',
+        name: 'edit',
+        title: 'edit',
+        input: null,
+      },
+    });
+    await turn.requestPermission({
+      toolCallId: 'edit',
+      title: 'permission',
+      description: null,
+      options: [{ optionId: 'once', kind: 'allow_once', label: 'Once' }],
+    });
+    return {
+      stopReason: turn.signal.aborted ? ('cancelled' as const) : ('end_turn' as const),
+      usage: null,
+    };
+  };
+  const h = await runtimeHarness(turnFn, {
+    ...(options.timeoutMs === undefined ? {} : { approvalSwitchTimeoutMs: options.timeoutMs }),
+    startSession: () =>
+      Promise.resolve({
+        runTurn: turnFn,
+        close: () => Promise.resolve(),
+        applyApprovalMode: (mode) => {
+          modes.push(mode);
+          if (mode === 'auto') return Promise.resolve({ decider: 'agent' as const });
+          // Claude Code takes its time leaving auto mode, or never does.
+          return new Promise((resolve) => {
+            if (options.confirm) {
+              leaveAuto = () => {
+                resolve({ decider: 'rule' as const });
+              };
+            }
+          });
+        },
+      }),
+  });
+  direct = h;
+  const sessionId = h.store.sessionId;
+  await h.command({
+    kind: 'session.configure',
+    sessionId,
+    commandId: randomUUID(),
+    approvalMode: 'auto',
+  });
+  await h.prompt();
+  await waitFor(() => Promise.resolve(modes.length === 1), 'auto applied at the turn start');
+  const recorded = async () =>
+    (await readBufferedEvents(h.store)).some(
+      (event) =>
+        event.type === 'session.configured' && event.payload.approvalMode === 'approve_for_me',
+    );
+  const changing = h.command({
+    kind: 'session.configure',
+    sessionId,
+    commandId: randomUUID(),
+    approvalMode: 'approve_for_me',
+  });
+  await waitFor(() => Promise.resolve(modes.length === 2), 'switch asked of the agent');
+  return { h, sessionId, changing, recorded, leaveAuto: () => leaveAuto?.(), openGate };
+}
+
+it('decides by the stricter mode, and records it only once the agent left auto', async () => {
+  const run = await switchingHarness({ confirm: true });
+  run.openGate();
+  await waitFor(
+    async () =>
+      (await readBufferedEvents(run.h.store)).some(({ type }) => type === 'permission.requested'),
+    'request during the switch',
+  );
+  const events = await readBufferedEvents(run.h.store);
+  const request = events.find((event) => event.type === 'permission.requested');
+  if (request === undefined) throw new Error('Missing permission request');
+  // Ask me decides on the runner's side: the edit Auto would allow is asked.
+  expect(events.some(({ type }) => type === 'permission.resolved')).toBe(false);
+  expect(await run.recorded()).toBe(false);
+  run.leaveAuto();
+  await run.changing;
+  await waitFor(run.recorded, 'stricter mode recorded');
+  await run.h.command({
+    kind: 'session.permission',
+    sessionId: run.sessionId,
+    commandId: randomUUID(),
+    requestId: request.payload.requestId,
+    decision: 'allow',
+    optionId: null,
+  });
+  await waitFor(
+    async () =>
+      (await readBufferedEvents(run.h.store)).some(({ type }) => type === 'turn.completed'),
+    'turn completed',
+  );
+});
+
+it('stops the turn when the agent never confirms the stricter mode', async () => {
+  const run = await switchingHarness({ confirm: false, timeoutMs: 50 });
+  await run.changing;
+  await waitFor(run.recorded, 'stricter mode recorded');
+  run.openGate();
+  await waitFor(
+    async () =>
+      (await readBufferedEvents(run.h.store)).some(
+        (event) => event.type === 'turn.completed' && event.payload.stopReason === 'cancelled',
+      ),
+    'turn stopped',
+  );
+  const types = (await readBufferedEvents(run.h.store)).map(({ type }) => type);
+  // Stopped before the switch was recorded as applied.
+  expect(types.lastIndexOf('session.configured')).toBeGreaterThan(-1);
+  expect(types).not.toContain('permission.resolved');
+});
