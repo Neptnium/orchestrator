@@ -7,6 +7,7 @@ import {
   workerBranchName,
   type AgentDriverId,
   type AgentEffort,
+  type AgentOptions,
   type ApprovalMode,
   type AttachmentRef,
   type SessionDetail,
@@ -48,12 +49,22 @@ export const queuedAttachment: AttachmentRef = AttachmentRefSchema.parse({
 
 /** What the Claude Code driver of `composer-queued` reported (SPEC.md's sample names). */
 const REPORTED_CLAUDE_MODELS = [
-  { id: 'fable-5.2', label: 'Fable 5.2', supportedEfforts: ['low', 'medium', 'high', 'xhigh'] },
+  {
+    id: 'fable-5.2',
+    label: 'Fable 5.2',
+    supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+    supportedOptions: { ultracode: true, autoCompactWindows: ['200k', '500k', '1m'] },
+  },
   {
     id: 'opus-5.5',
     label: 'Opus 5.5',
     isDefault: true,
     supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+    supportedOptions: {
+      fastMode: true,
+      ultracode: true,
+      autoCompactWindows: ['200k', '500k', '1m'],
+    },
   },
   {
     id: 'opus-5.5-1m',
@@ -68,6 +79,8 @@ interface SettingsInput {
   model: string | null;
   effort: AgentEffort | null;
   approvalMode: ApprovalMode;
+  /** Agent options that are on; absent: none. */
+  agentOptions?: AgentOptions;
 }
 
 /** What {@link composerSession} builds a session from. */
@@ -182,7 +195,12 @@ const [queuedSession, idleSession] = [
     driver: 'claude-code',
     status: 'running',
     created: { model: 'opus-5.5', effort: 'high', approvalMode: 'approve_for_me' },
-    configured: { model: 'opus-5.5', effort: 'xhigh', approvalMode: 'auto' },
+    configured: {
+      model: 'opus-5.5',
+      effort: 'xhigh',
+      approvalMode: 'auto',
+      agentOptions: { fastMode: true, autoCompactWindow: '500k' },
+    },
     idleMinutes: 0,
     history: [
       {

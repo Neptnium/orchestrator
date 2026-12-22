@@ -427,7 +427,9 @@ export class SessionHandoffService {
     }
     await tx
       .updateTable('sessions')
-      .set({ ...updated, updated_at: sql<Date>`now()` })
+      // The runner drops the options on the same transition: they belong to
+      // the previous driver and model, like the effort.
+      .set({ ...updated, agent_options: '{}', updated_at: sql<Date>`now()` })
       .where('id', '=', source.id)
       .execute();
     await tx

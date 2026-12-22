@@ -25,12 +25,21 @@ export interface EffortMenuProps {
   value: AgentEffort | null;
   /** Called with the chosen effort. */
   onSelect: (effort: AgentEffort | null) => void;
+  /**
+   * The Ultracode switch under the levels, when the model takes it; absent:
+   * not offered. Flipping it keeps the menu open.
+   */
+  ultracode?: { checked: boolean; onChange: (checked: boolean) => void };
 }
+
+/** Tooltip of the Ultracode switch. */
+export const ULTRACODE_HINT = 'Claude Code’s own workflows, at any effort level';
 
 /**
  * The effort submenu beside the model picker (V2Composer.html, "Effort
  * submenu open beside the picker"): Default, then the model's levels, the
- * selected one on surface-3 with a check. Keyboard: arrows move (wrapping),
+ * selected one on surface-3 with a check, then the Ultracode switch when the
+ * model takes it (as agent-orchestrator's picker). Keyboard: arrows move (wrapping),
  * Home/End jump, Enter/Space choose, Escape, ArrowLeft and Tab close and give
  * focus back to the effort row.
  *
@@ -45,6 +54,7 @@ export function EffortMenu({
   efforts,
   value,
   onSelect,
+  ultracode,
 }: EffortMenuProps) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -64,8 +74,8 @@ export function EffortMenu({
 
   if (!open) return null;
 
+  const count = options.length + (ultracode === undefined ? 0 : 1);
   const focusAt = (index: number): void => {
-    const count = options.length;
     itemRefs.current[((index % count) + count) % count]?.focus();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -85,7 +95,7 @@ export function EffortMenu({
         return;
       case 'End':
         event.preventDefault();
-        focusAt(options.length - 1);
+        focusAt(count - 1);
         return;
       case 'ArrowLeft':
       case 'Tab':
@@ -104,7 +114,10 @@ export function EffortMenu({
         aria-label="Effort"
         aria-orientation="vertical"
         onKeyDown={onKeyDown}
-        className="absolute z-50 flex w-[140px] flex-col p-1.5 [&:not([data-placed])]:invisible"
+        className={cx(
+          'absolute z-50 flex flex-col p-1.5 [&:not([data-placed])]:invisible',
+          ultracode === undefined ? 'w-[140px]' : 'w-[184px]',
+        )}
       >
         {options.map((effort, index) => {
           const selected = effort === value;
@@ -136,6 +149,47 @@ export function EffortMenu({
             </button>
           );
         })}
+        {ultracode !== undefined && (
+          <>
+            <div role="separator" className="mx-[-6px] my-1 h-px flex-none bg-line" />
+            <button
+              ref={(node) => {
+                itemRefs.current[options.length] = node;
+              }}
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={ultracode.checked}
+              tabIndex={-1}
+              title={ULTRACODE_HINT}
+              onClick={() => {
+                ultracode.onChange(!ultracode.checked);
+              }}
+              onPointerMove={(event) => {
+                if (document.activeElement !== event.currentTarget) {
+                  event.currentTarget.focus({ preventScroll: true });
+                }
+              }}
+              className="hov flex h-9 w-full flex-none items-center justify-between gap-4 rounded-control border-0 bg-transparent pr-2 pl-3 text-left text-ui text-ink focus-visible:outline-offset-[-2px] mobile:h-10"
+            >
+              <span>Ultracode</span>
+              {/* The look of the small `Toggle`; the row is the control. */}
+              <span
+                aria-hidden="true"
+                className={cx(
+                  'inline-flex h-5 w-[34px] flex-none items-center rounded-pill p-0.5 shadow-[inset_0_1px_2px_rgba(0,0,0,0.18)] transition-colors duration-normal ease-out motion-reduce:transition-none',
+                  ultracode.checked ? 'bg-accent' : 'bg-control-off',
+                )}
+              >
+                <span
+                  className={cx(
+                    'block size-4 rounded-full shadow-raised transition-transform duration-normal ease-out motion-reduce:transition-none',
+                    ultracode.checked ? 'translate-x-3.5 bg-on-light' : 'bg-ink',
+                  )}
+                />
+              </span>
+            </button>
+          </>
+        )}
       </PopoverSurface>
     </Portal>
   );

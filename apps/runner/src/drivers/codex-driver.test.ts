@@ -64,6 +64,8 @@ class FakeAppServer {
   readonly received: Message[] = [];
   loggedIn = true;
   beforeLoginModels?: 'error' | 'empty';
+  /** `defaultServiceTier` of the default model (none when absent). */
+  defaultModelTier?: string;
   approvalDecision: unknown = null;
   accountResponse: unknown;
   loginScript?: (reply: (result: unknown) => void) => void;
@@ -187,6 +189,21 @@ class FakeAppServer {
               supportedReasoningEfforts: (secondPage ? ['none', 'high', 'xhigh'] : ['medium']).map(
                 (reasoningEffort) => ({ reasoningEffort }),
               ),
+              // Fast mode on the reasoning model only, as `model/list` of 0.176.0 lists it.
+              ...(secondPage
+                ? {
+                    serviceTiers: [
+                      { id: 'priority', name: 'Fast', description: '2x speed, increased usage' },
+                    ],
+                    additionalSpeedTiers: ['fast'],
+                    defaultServiceTier: null,
+                  }
+                : this.defaultModelTier === undefined
+                  ? {}
+                  : {
+                      serviceTiers: [{ id: 'priority', name: 'Fast', description: '1.5x speed' }],
+                      defaultServiceTier: this.defaultModelTier,
+                    }),
             },
           ],
           nextCursor: secondPage ? null : 'next',
@@ -730,6 +747,37 @@ describe('CodexDriver (app-server, scripted)', () => {
     });
   });
 
+  it('runs a resumed thread at standard speed while fast mode is off', async () => {
+    const server = new FakeAppServer();
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    // The saved thread may keep the `priority` tier of its last turns.
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      conversation: { id: 'thr-1', directory: dataDir, saveId: () => Promise.resolve() },
+    });
+    const turn = {
+      turnId: 't-1',
+      text: 'test',
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      requestPermission: () => Promise.resolve({ decision: 'deny' as const, optionId: null }),
+    };
+    try {
+      await session.runTurn(turn);
+      await session.runTurn(turn);
+      const tiers = server.received
+        .filter(({ method }) => method === 'turn/start')
+        .map(({ params }) => (params as { serviceTier?: string }).serviceTier);
+      expect(tiers).toEqual(['default', undefined]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('sends browser instructions with thread/start when the tool is available', async () => {
     const server = new FakeAppServer();
     const browserInstructions = 'Run orch-browser --help for the live browser.';
@@ -879,6 +927,7 @@ describe('CodexDriver (app-server, scripted)', () => {
             featured: true,
             isDefault: false,
             supportedEfforts: ['high', 'xhigh'],
+            supportedOptions: { fastMode: true },
           },
         ],
       });
@@ -901,6 +950,80 @@ describe('CodexDriver (app-server, scripted)', () => {
         { model: 'test-reasoning', effort: 'xhigh' },
         { model: 'test-default', effort: 'medium' },
       ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('applies fast mode as the priority service tier, only on models that list it', async () => {
+    const server = new FakeAppServer();
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    const turn = {
+      turnId: 't-1',
+      text: 'test',
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      requestPermission: () => Promise.resolve({ decision: 'deny' as const, optionId: null }),
+    };
+    const fast = { agentOptions: { fastMode: true } };
+    try {
+      // Codex would drop the tier without an error: the driver refuses it.
+      await expect(session.configure?.({ model: null, effort: null, ...fast })).rejects.toThrow(
+        'Default does not take fast mode',
+      );
+      await expect(
+        session.configure?.({ model: null, effort: null, agentOptions: { ultracode: true } }),
+      ).rejects.toThrow('Codex has no ultracode');
+      await session.configure?.({ model: 'test-reasoning', effort: null, ...fast });
+      await session.runTurn(turn);
+      await session.configure?.({ model: 'test-reasoning', effort: 'high' });
+      await session.runTurn(turn);
+      await session.configure?.({ model: 'test-reasoning', effort: null });
+      await session.runTurn(turn);
+      const starts = server.received
+        .filter(({ method }) => method === 'turn/start')
+        .map(({ params }) => (params as { serviceTier?: string }).serviceTier);
+      // On, then explicitly standard speed once turned off, then Codex's own choice.
+      expect(starts).toEqual(['priority', 'default', undefined]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('runs a model that is fast by default at standard speed while fast mode is off', async () => {
+    const server = new FakeAppServer();
+    server.defaultModelTier = 'priority';
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    // Default settings: the runtime never calls configure.
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    const turn = {
+      turnId: 't-1',
+      text: 'test',
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      requestPermission: () => Promise.resolve({ decision: 'deny' as const, optionId: null }),
+    };
+    try {
+      await session.runTurn(turn);
+      await session.runTurn(turn);
+      const tiers = server.received
+        .filter(({ method }) => method === 'turn/start')
+        .map(({ params }) => (params as { serviceTier?: string }).serviceTier);
+      // Sent once: Codex keeps a thread's tier for the following turns.
+      expect(tiers).toEqual(['default', undefined]);
     } finally {
       await session.close();
     }

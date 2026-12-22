@@ -8,6 +8,7 @@ import {
   PermissionAnswerRequestSchema,
   type RouteAccess,
   SessionConfigRequestSchema,
+  agentOptionsAuditValue,
   UpdateAutomationRequestSchema,
   UpdateProjectRequestSchema,
 } from '@app/protocol';
@@ -252,7 +253,16 @@ function refusalMetadata(
       return collaboratorMetadata(IdSchema.safeParse(request.params['userId']).data);
     case 'session.config_update': {
       const { data } = SessionConfigRequestSchema.safeParse(request.body);
-      return data === undefined ? {} : { fields: Object.keys(data), ...data };
+      if (data === undefined) return {};
+      // Audit metadata takes no objects: the options as `name=value` strings.
+      const { agentOptions, ...settings } = data;
+      return {
+        fields: Object.keys(data),
+        ...settings,
+        ...(agentOptions === undefined
+          ? {}
+          : { agentOptions: agentOptionsAuditValue(agentOptions) }),
+      };
     }
     default:
       return {};

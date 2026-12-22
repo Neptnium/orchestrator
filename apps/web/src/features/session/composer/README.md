@@ -23,6 +23,14 @@ attached with `+`, paste or drop, uploaded with progress
 its way stay for the next message. The "New task" dialog uses the same picker and
 approval menu.
 
+On a running session the picker also offers the agent options the selected
+model advertises (`supportedOptions`): Ultracode as a switch at the end of the
+effort submenu, and a footer row with the fast mode toggle and the
+auto-compact window (Auto, 200k, 500k, 1M). They change through the same
+configure route, as a patch (`agentOptions`), and a model change drops the
+options the new model does not take. Forms that only choose a model (New task,
+New chat) do not pass `agentOptions`, so the picker shows none.
+
 With queue management enabled by the runner, authors can edit their own
 waiting messages. Enter saves the edit, Shift+Enter adds a line, and Escape
 closes the editor. Editing keeps the attached files. Any session writer

@@ -52,8 +52,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { requireAgentOptions, sessionModelReport } from './agent-options.js';
 import {
+  applyAgentOptionsPatch,
   choosePermissionOption,
+  normalizeAgentOptions,
+  type AgentOptions,
   type AgentRecovery,
   type CommandAccepted,
   type CreateSessionRequestSchema,
@@ -471,6 +475,27 @@ export class SessionsService {
       routingOrganizationId,
     );
     beforeProvision?.(agent, drivers);
+    // Checked against the catalog the picker shows (static models plus the
+    // reported ones), read only when an option is on.
+    const requestedOptions = normalizeAgentOptions(request.agentOptions);
+    const agentOptions =
+      Object.keys(requestedOptions).length === 0
+        ? requestedOptions
+        : requireAgentOptions(
+            agent.driver,
+            (
+              await readDriverCatalog(
+                tx,
+                this.config,
+                actor.id,
+                scope,
+                account?.id,
+                routingOrganizationId,
+              )
+            ).find(({ id }) => id === agent.driver)?.models ?? [],
+            agent.model,
+            requestedOptions,
+          );
     const sessionAccount = {
       owner_id: actor.id,
       driver: agent.driver,
@@ -524,6 +549,7 @@ export class SessionsService {
         model: agent.model,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
+        agent_options: JSON.stringify(agentOptions),
         automation: JSON.stringify(automation),
         status: 'provisioning',
         ended_at: null,
@@ -555,6 +581,7 @@ export class SessionsService {
       repoUrl,
       agent,
       fields,
+      agentOptions,
       executionMode,
       scripts,
       role: request.role,
@@ -750,6 +777,8 @@ export class SessionsService {
       repoUrl,
       agent,
       fields,
+      // Same driver and model on a restart: the options still apply.
+      agentOptions: restart ? normalizeAgentOptions(current.agent_options) : {},
       executionMode,
       scripts,
       role: 'orchestrator',
@@ -1155,6 +1184,7 @@ export class SessionsService {
       repoUrl,
       agent,
       fields,
+      agentOptions = {},
       executionMode,
       scripts,
       role,
@@ -1170,6 +1200,8 @@ export class SessionsService {
       repoUrl: string | null;
       agent: RoleAgent;
       fields: ReturnType<ProjectSettingsService['prepareSession']>['fields'];
+      /** Agent options that are on; absent: none. */
+      agentOptions?: AgentOptions;
       executionMode: AgentExecutionMode;
       scripts: ReturnType<ProjectSettingsService['prepareSession']>['scripts'];
       role: SessionRow['role'];
@@ -1208,6 +1240,7 @@ export class SessionsService {
           sessionId,
           await appendOrganizationContext(tx, sessionId, captured),
         );
+    const optionFields = Object.keys(agentOptions).length === 0 ? {} : { agentOptions };
     const event = await this.eventLog.appendServerEvent(
       tx,
       sessionId,
@@ -1218,7 +1251,7 @@ export class SessionsService {
           }
         : {
             type: 'session.created',
-            payload: { name, repoUrl, driver: agent.driver, sandboxId, ...fields },
+            payload: { name, repoUrl, driver: agent.driver, sandboxId, ...fields, ...optionFields },
           },
     );
     if (event === null) throw new Error('Cannot attach a terminal conversation');
@@ -1242,6 +1275,7 @@ export class SessionsService {
       role,
       ...(agentInstructions === '' ? {} : { agentInstructions }),
       ...fields,
+      ...optionFields,
       ...branches,
       ...(scripts === null ? {} : { scripts }),
       ...(conversationContext === undefined ? {} : { conversationContext }),
@@ -1731,6 +1765,21 @@ export class SessionsService {
     }
     if (settings.approvalMode !== undefined)
       await this.requireCapability(session, 'approval_modes');
+    if (settings.agentOptions !== undefined) {
+      await this.requireCapability(session, 'agent_options');
+      // The options this change turns on, checked against the catalog the
+      // session's own runner reported, for the model in effect after it.
+      // Options already on are not checked again, so turning one off always
+      // works; nor is a change of model alone: the Claude driver knows a
+      // model's options only once selected, so the runner refuses (with an
+      // `agent.error`) what the model lacks.
+      requireAgentOptions(
+        AgentDriverIdSchema.parse(session.driver),
+        await sessionModelReport(this.db, sessionId),
+        settings.model === undefined ? session.model : settings.model,
+        applyAgentOptionsPatch({}, settings.agentOptions),
+      );
+    }
     return this.send(
       actor,
       session,

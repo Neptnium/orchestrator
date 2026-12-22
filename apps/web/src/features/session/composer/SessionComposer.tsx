@@ -29,6 +29,7 @@ import { agentChoices, latestModelReport } from './catalog';
 import { Composer, type ComposerAction } from './Composer';
 import { ComposerStatus } from './ComposerStatus';
 import { ModelPicker } from './ModelPicker';
+import { agentOptionsPatch } from './settings';
 import {
   previewQueueChange,
   promptQueue,
@@ -428,13 +429,31 @@ export function SessionComposer({
                 lockedDriver: driver,
                 report,
               })}
-              value={{ driver, model: settings.settings.model, effort: settings.settings.effort }}
+              value={{
+                driver,
+                model: settings.settings.model,
+                effort: settings.settings.effort,
+                agentOptions: settings.settings.agentOptions,
+              }}
               onChange={(next) => {
-                settings.change({ model: next.model, effort: next.effort });
+                const current = settings.settings;
+                const agentOptions = agentOptionsPatch(
+                  current.agentOptions,
+                  next.agentOptions ?? {},
+                );
+                const modelChanged = next.model !== current.model || next.effort !== current.effort;
+                settings.change({
+                  ...(modelChanged || agentOptions === undefined
+                    ? { model: next.model, effort: next.effort }
+                    : {}),
+                  ...(agentOptions === undefined ? {} : { agentOptions }),
+                });
               }}
               disabled={!configurable}
               disabledReason={settingsReason}
-              pending={settings.pending.model || settings.pending.effort}
+              pending={
+                settings.pending.model || settings.pending.effort || settings.pending.agentOptions
+              }
               onRetry={() => {
                 void drivers.refetch();
               }}

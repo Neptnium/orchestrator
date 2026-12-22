@@ -27,8 +27,23 @@ export const drivers: DriverInfo[] = DriverInfoSchema.array().parse([
     available: true,
     reason: null,
     models: [
-      { id: 'fable-5.2', label: 'Fable 5.2', supportedEfforts: EFFORTS },
-      { id: 'opus-5.5', label: 'Opus 5.5', isDefault: true, supportedEfforts: EFFORTS },
+      {
+        id: 'fable-5.2',
+        label: 'Fable 5.2',
+        supportedEfforts: EFFORTS,
+        supportedOptions: { ultracode: true, autoCompactWindows: ['200k', '500k', '1m'] },
+      },
+      {
+        id: 'opus-5.5',
+        label: 'Opus 5.5',
+        isDefault: true,
+        supportedEfforts: EFFORTS,
+        supportedOptions: {
+          fastMode: true,
+          ultracode: true,
+          autoCompactWindows: ['200k', '500k', '1m'],
+        },
+      },
       { id: 'opus-5.5-1m', label: 'Opus 5.5 (1M context)', supportedEfforts: EFFORTS },
       { id: 'sonnet-5.5', label: 'Sonnet 5.5', supportedEfforts: EFFORTS },
     ],
@@ -39,7 +54,12 @@ export const drivers: DriverInfo[] = DriverInfoSchema.array().parse([
     reason: null,
     models: [
       { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', isDefault: true, supportedEfforts: EFFORTS },
-      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', supportedEfforts: EFFORTS },
+      {
+        id: 'gpt-6.2-sol',
+        label: 'GPT-6.2-Sol',
+        supportedEfforts: EFFORTS,
+        supportedOptions: { fastMode: true },
+      },
       { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', supportedEfforts: EFFORTS },
       { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', supportedEfforts: EFFORTS },
     ],

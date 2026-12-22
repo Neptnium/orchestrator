@@ -41,6 +41,8 @@ import type {
   AgentDriverId,
   AgentEffort,
   AgentModel,
+  AgentOptionName,
+  AgentOptions,
   ApprovalMode,
   AttachmentRef,
   EventPayload,
@@ -97,10 +99,25 @@ export interface PermissionRequest {
   options: PermissionOption[];
 }
 
-/** Driver events that may arrive independently of the prompt lifecycle. */
+/**
+ * Driver events that may arrive independently of the prompt lifecycle.
+ *
+ * @remarks
+ * `agent.error` is for non-fatal notices only, for example an agent option
+ * the agent turned off on its own; a fatal error goes through
+ * {@link DriverSessionContext.onFatal}.
+ */
 export type DriverSessionEvent = Extract<
   DriverEvent,
-  { type: 'plan.updated' | 'task.started' | 'task.updated' | 'task.ended' | 'usage.updated' }
+  {
+    type:
+      | 'plan.updated'
+      | 'task.started'
+      | 'task.updated'
+      | 'task.ended'
+      | 'usage.updated'
+      | 'agent.error';
+  }
 >;
 
 /** The user's answer to a {@link PermissionRequest}. */
@@ -237,6 +254,13 @@ export interface DriverSessionContext {
   approvalMode?: ApprovalMode;
   /** Triggers a new catalog report when the driver receives updated model information. */
   onModelsChanged?: () => void;
+  /**
+   * Reports agent options the agent turned off on its own after accepting
+   * them (Claude Code refusing fast mode later). The runtime records the
+   * options in effect, so the session shows them and a new driver instance
+   * does not ask for the refused ones again.
+   */
+  onAgentOptionsRefused?: (names: readonly AgentOptionName[]) => void;
   /** Reports plan, task and account updates during or between turns. */
   emit?: (event: DriverSessionEvent) => void;
   /** Logger bound to the session. */
@@ -279,12 +303,18 @@ export class FatalDriverError extends Error {
   }
 }
 
-/** Model and reasoning effort selected for the next turn. */
+/** Model, reasoning effort and agent options selected for the next turn. */
 export interface AgentSettings {
   /** Null selects the driver's default model. */
   model: string | null;
   /** Null selects the default reasoning effort. */
   effort: AgentEffort | null;
+  /**
+   * Agent options that are on (normalized, see `normalizeAgentOptions`);
+   * absent when none is. A driver that cannot apply one throws from
+   * `configure` with a message for the user.
+   */
+  agentOptions?: AgentOptions;
 }
 
 /** Model catalog reported by a running driver. */

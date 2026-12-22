@@ -11,7 +11,10 @@ import {
   AGENT_AUTH_MISSING,
   AGENT_DRIVER_DEFINITIONS,
   AGENT_EFFORTS,
+  AGENT_OPTION_LABELS,
   AgentModelSchema,
+  AUTO_COMPACT_WINDOW_TOKENS,
+  AUTO_COMPACT_WINDOWS,
   choosePermissionOption,
   DEFAULT_PLAN_ID,
   MAX_PLAN_ENTRIES,
@@ -29,6 +32,9 @@ import {
   ModelIdSchema,
   type AgentEffort,
   type AgentModel,
+  type AgentModelOptions,
+  type AgentOptions,
+  type AutoCompactWindow,
   type EventPayload,
 } from '@app/protocol';
 import { CHILD_TLS_ENV_NAMES } from '../connection/runner-tls.js';
@@ -379,6 +385,18 @@ class ClaudeCodeSession implements AgentSession {
   private configOptions: acp.SessionConfigOption[] = [];
   private defaultModel: string | null = null;
   private readonly modelEfforts = new Map<string, AgentEffort[]>();
+  /** Fast mode and Ultracode of each model, learned while it was the current one. */
+  private readonly modelToggles = new Map<string, ClaudeToggles>();
+  /** The request that opened the ACP session, reused to resume it with other settings. */
+  private sessionRequest: acp.NewSessionRequest | null = null;
+  /** Auto-compact window the ACP session was opened or last resumed with. */
+  private openWindow: AutoCompactWindow | undefined;
+  /** Whether the adapter can resume a session (needed to change the window). */
+  private canResume = false;
+  /** Options asked for by the last `configure`, to tell a refusal from a choice. */
+  private requestedOptions: AgentOptions = {};
+  /** Background tasks started and not ended yet (a window change would end them). */
+  private readonly openTasks = new Set<string>();
   private configuring = false;
   /** Mode last reported by the agent (session/new, then current_mode_update). */
   private currentMode: string | null = null;
@@ -495,7 +513,10 @@ class ClaudeCodeSession implements AgentSession {
             headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
           },
     );
+    this.openWindow = this.ctx.settings?.agentOptions?.autoCompactWindow;
+    this.canResume = initialized.agentCapabilities?.sessionCapabilities?.resume != null;
     const request: acp.NewSessionRequest = {
+      ...claudeSettingsMeta(this.openWindow),
       cwd: this.ctx.workdir,
       mcpServers,
       ...(instructions === '' || supportsInstructions == null
@@ -507,6 +528,7 @@ class ClaudeCodeSession implements AgentSession {
             },
           }),
     };
+    this.sessionRequest = request;
     const previousId = this.ctx.conversation?.id;
     if (previousId !== undefined && initialized.agentCapabilities?.loadSession !== true) {
       throw new Error('The Claude adapter cannot load the saved conversation');
@@ -578,27 +600,71 @@ class ClaudeCodeSession implements AgentSession {
 
   modelCatalog(): AgentModelCatalog {
     const model = this.modelOption('model');
-    const models = claudeModelEntries(model, this.defaultModel, this.modelEfforts);
+    const models = claudeModelEntries(
+      model,
+      this.defaultModel,
+      this.modelEfforts,
+      this.modelToggles,
+    );
     const current = ModelIdSchema.safeParse(model?.currentValue);
     return { models, currentModelId: current.success ? current.data : null };
   }
 
-  async configure({ model, effort }: AgentSettings): Promise<void> {
+  /**
+   * Applies model, effort and agent options between turns.
+   *
+   * @remarks
+   * Order as the adapter restores them (model decides which options exist,
+   * the effort request carries Ultracode): window, model, Ultracode, fast
+   * mode, effort. The auto-compact window is a Claude Code setting fixed for
+   * the query, so changing it resumes the ACP session with the new setting
+   * (the adapter rebuilds the query and keeps model, mode and options). Fast
+   * mode and Ultracode are the adapter's `fast` and `ultracode` options,
+   * offered only for models that take them: asking for one the current model
+   * does not offer throws, and the previous selection is restored.
+   *
+   * @param settings - The selection to apply.
+   * @throws Error with a message for the user when Claude Code refuses part of it.
+   * @throws FatalDriverError when the previous selection cannot be restored.
+   */
+  async configure({ model, effort, agentOptions = {} }: AgentSettings): Promise<void> {
     this.throwIfFatal();
     const previousModel = this.modelOption('model')?.currentValue;
     const previousEffort = this.modelOption('thought_level')?.currentValue;
+    const previousToggles = {
+      fast: this.toggleOption('fast')?.currentValue,
+      ultracode: this.toggleOption('ultracode')?.currentValue,
+    };
     const targetModel = model ?? this.defaultModel;
+    const previousWindow = this.openWindow;
     this.configuring = true;
     try {
+      if (agentOptions.autoCompactWindow !== this.openWindow) {
+        await this.resumeWithWindow(agentOptions.autoCompactWindow);
+      }
       if (targetModel !== null) await this.selectSetting('model', targetModel);
+      await this.selectToggle('ultracode', agentOptions.ultracode === true);
+      await this.selectToggle('fast', agentOptions.fastMode === true);
       if (effort !== null || this.modelOption('thought_level') !== undefined) {
         await this.selectSetting('thought_level', effort ?? 'default');
       }
+      this.requestedOptions = agentOptions;
     } catch (error) {
+      // A fatal error (for example another permission mode after a resume)
+      // stops the session: nothing to restore.
+      if (error instanceof FatalDriverError) throw error;
       // The effort picker is model-specific. A refusal after a successful
       // model switch must restore the previous pair before processing input.
       try {
+        // First the window: resuming rebuilds the query with its own choices.
+        if (this.openWindow !== previousWindow) await this.resumeWithWindow(previousWindow);
         if (previousModel !== undefined) await this.selectSetting('model', previousModel);
+        for (const id of ['ultracode', 'fast'] as const) {
+          const value = previousToggles[id];
+          if (value !== undefined && this.toggleOption(id) !== undefined) {
+            await this.selectToggle(id, value === 'on');
+          }
+        }
         if (previousEffort !== undefined) await this.selectSetting('thought_level', previousEffort);
       } catch {
         throw new FatalDriverError(
@@ -612,6 +678,121 @@ class ClaudeCodeSession implements AgentSession {
     }
   }
 
+  /**
+   * Resumes the open ACP session with another auto-compact window.
+   *
+   * @param window - The window to use; undefined: Claude Code's own.
+   * @throws Error when the adapter cannot resume sessions or refuses.
+   */
+  private async resumeWithWindow(window: AutoCompactWindow | undefined): Promise<void> {
+    const sessionId = this.acpSessionId;
+    const request = this.sessionRequest;
+    if (this.connection === null || sessionId === null || request === null) {
+      throw new Error('Claude Code session is not open');
+    }
+    if (!this.canResume) {
+      throw new Error(
+        'This Claude Code version cannot change the auto-compact window of a running session',
+      );
+    }
+    if (this.openTasks.size > 0) {
+      // The resume restarts Claude Code, which ends its background tasks.
+      throw new Error(
+        'Stop the background tasks before changing the auto-compact window: the change restarts Claude Code',
+      );
+    }
+    const connection = this.connection;
+    const { _meta: _previous, ...base } = request;
+    const next: acp.NewSessionRequest = { ...claudeSettingsMeta(window), ...base };
+    const resume = (params: acp.NewSessionRequest) =>
+      connection.agent.request<acp.ResumeSessionResponse>(acp.methods.agent.session.resume, {
+        ...params,
+        sessionId,
+      });
+    let resumed: acp.ResumeSessionResponse;
+    try {
+      resumed = await resume(next);
+    } catch (error) {
+      // The adapter may have closed the old query before failing: reopen the
+      // session as it was, and stop for good when even that fails.
+      try {
+        this.applyResumed(await resume(request));
+      } catch (restore) {
+        if (restore instanceof FatalDriverError) throw restore;
+        throw new FatalDriverError(
+          `Claude Code could not restart after a failed auto-compact window change: ${errorText(restore)}`,
+          'agent_option_restart_failed',
+        );
+      }
+      throw new Error(`Claude Code did not change the auto-compact window: ${errorText(error)}`, {
+        cause: error,
+      });
+    }
+    this.sessionRequest = next;
+    this.openWindow = window;
+    this.applyResumed(resumed);
+  }
+
+  /**
+   * Takes the options and mode a `session/resume` answered with.
+   *
+   * @param resumed - The adapter's answer.
+   * @throws FatalDriverError when the resumed session is not in Manual mode.
+   */
+  private applyResumed(resumed: acp.ResumeSessionResponse): void {
+    if (resumed.configOptions != null) this.updateConfigOptions(resumed.configOptions);
+    if (resumed.modes != null) this.onModeReported(resumed.modes.currentModeId);
+    this.throwIfFatal();
+  }
+
+  /**
+   * The adapter's on/off option `fast` or `ultracode`, when the current model has it.
+   *
+   * @param id - The option's id.
+   * @returns The option, or undefined when the adapter does not offer it now.
+   */
+  private toggleOption(id: ClaudeToggleId): AcpSelect | undefined {
+    return this.configOptions.find(
+      (option): option is AcpSelect => option.type === 'select' && option.id === id,
+    );
+  }
+
+  /**
+   * Turns the adapter's `fast` or `ultracode` option on or off.
+   *
+   * @param id - The option.
+   * @param on - The state to reach.
+   * @throws Error when the option is wanted on but the current model does not
+   *   offer it, or when the adapter does not take the change.
+   */
+  private async selectToggle(id: ClaudeToggleId, on: boolean): Promise<void> {
+    this.throwIfFatal();
+    const option = this.toggleOption(id);
+    const value = on ? 'on' : 'off';
+    if (option === undefined) {
+      if (!on) return;
+      const model = this.modelOption('model')?.currentValue ?? 'the current model';
+      throw new Error(`Claude Code does not offer ${CLAUDE_TOGGLE_LABELS[id]} for ${model}`);
+    }
+    if (option.currentValue === value) return;
+    if (!selectRows(option).some((row) => row.value === value)) {
+      throw new Error(`Claude Code does not offer ${CLAUDE_TOGGLE_LABELS[id]} "${value}"`);
+    }
+    const sessionId = this.acpSessionId;
+    if (this.connection === null || sessionId === null)
+      throw new Error('Claude Code session is not open');
+    const result = await this.connection.agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId,
+      configId: id,
+      value,
+    });
+    this.updateConfigOptions(result.configOptions);
+    this.throwIfFatal();
+    if (this.toggleOption(id)?.currentValue !== value) {
+      throw new Error(`Claude Code did not turn ${CLAUDE_TOGGLE_LABELS[id]} ${value}`);
+    }
+  }
+
   private modelOption(category: 'model' | 'thought_level'): AcpSelect | undefined {
     return this.configOptions.find(
       (option): option is AcpSelect => option.type === 'select' && option.category === category,
@@ -619,6 +800,7 @@ class ClaudeCodeSession implements AgentSession {
   }
 
   private updateConfigOptions(options: acp.SessionConfigOption[]): void {
+    const fastBefore = this.toggleOption('fast')?.currentValue;
     this.configOptions = options;
     const model = this.modelOption('model')?.currentValue;
     if (model !== undefined) {
@@ -627,8 +809,50 @@ class ClaudeCodeSession implements AgentSession {
         model,
         AGENT_EFFORTS.filter((effort) => options.some(({ value }) => value === effort)),
       );
+      this.modelToggles.set(model, {
+        fastMode: this.toggleOption('fast') !== undefined,
+        ultracode: this.toggleOption('ultracode') !== undefined,
+      });
     }
-    if (!this.configuring) this.ctx.onModelsChanged?.();
+    if (!this.configuring) {
+      this.reportFastModeRefusal(fastBefore);
+      this.ctx.onModelsChanged?.();
+    }
+  }
+
+  /**
+   * Tells the user when Claude Code turned fast mode off on its own.
+   *
+   * @remarks
+   * The adapter accepts the switch, then turns the option off when Claude
+   * Code reports it cannot serve fast mode (plan, provider, rate limit...),
+   * with the reason in the option's description. Without this notice the
+   * session would show fast mode on while it runs at normal speed.
+   *
+   * @param before - The option's value before this update.
+   */
+  private reportFastModeRefusal(before: string | undefined): void {
+    const fast = this.toggleOption('fast');
+    if (this.requestedOptions.fastMode !== true || before !== 'on') return;
+    // Gone with the model (the adapter keeps the intent), still pending or
+    // cooling down: not a refusal. The adapter explains a refusal in the
+    // option's description, and only then tells the user itself.
+    if (fast === undefined || fast.currentValue !== 'off') return;
+    const reason = fast.description?.split(' — ').slice(1).join(' — ').trim();
+    if (reason === undefined || reason === '') return;
+    this.ctx.emit?.({
+      type: 'agent.error',
+      payload: {
+        turnId: this.turn?.turn.turnId ?? null,
+        fatal: false,
+        code: 'agent_option_refused',
+        message: `Claude Code turned ${AGENT_OPTION_LABELS.fastMode.toLowerCase()} off: ${reason}`,
+      },
+    });
+    // Off from now on: the runtime records it, and this driver no longer asks for it.
+    const { fastMode: _refused, ...rest } = this.requestedOptions;
+    this.requestedOptions = rest;
+    this.ctx.onAgentOptionsRefused?.(['fastMode']);
   }
 
   private async selectSetting(category: 'model' | 'thought_level', value: string): Promise<void> {
@@ -761,6 +985,7 @@ class ClaudeCodeSession implements AgentSession {
     const taskId = task.asyncTaskId;
     switch (task.sessionUpdate) {
       case 'async_task_spawned': {
+        this.openTasks.add(taskId);
         const tool =
           task.toolCallId === undefined ? undefined : this.recentTools.get(task.toolCallId);
         this.ctx.emit?.({
@@ -792,6 +1017,7 @@ class ClaudeCodeSession implements AgentSession {
             });
           return;
         }
+        this.openTasks.delete(taskId);
         this.ctx.emit?.({
           type: 'task.ended',
           payload: {
@@ -1161,6 +1387,73 @@ export class TurnState {
 
 type AcpSelect = Extract<acp.SessionConfigOption, { type: 'select' }>;
 
+/** Ids of the adapter's on/off options for fast mode and Ultracode. */
+type ClaudeToggleId = 'fast' | 'ultracode';
+
+/** Names of the toggles in messages. */
+const CLAUDE_TOGGLE_LABELS: Readonly<Record<ClaudeToggleId, string>> = {
+  fast: 'fast mode',
+  ultracode: 'Ultracode',
+};
+
+/** Fast mode and Ultracode availability of one model. */
+interface ClaudeToggles {
+  fastMode: boolean;
+  ultracode: boolean;
+}
+
+/**
+ * Models whose auto-compact window cannot be chosen: Haiku and Opus 4.5 (the
+ * reference picker's rule; their window is Claude Code's own).
+ */
+const FIXED_WINDOW_MODEL = /haiku|opus[-\s.]?4[-.]5/i;
+
+/**
+ * The `_meta` that gives Claude Code an auto-compact window.
+ *
+ * @param window - The window; undefined: Claude Code's own, no `_meta`.
+ * @returns Fields to spread into `session/new`, `session/load` or `session/resume`.
+ */
+function claudeSettingsMeta(window: AutoCompactWindow | undefined): {
+  _meta?: acp.NewSessionRequest['_meta'];
+} {
+  if (window === undefined) return {};
+  return {
+    _meta: {
+      claudeCode: {
+        options: {
+          settings: {
+            autoCompactEnabled: true,
+            autoCompactWindow: AUTO_COMPACT_WINDOW_TOKENS[window],
+          },
+        },
+      },
+    },
+  };
+}
+
+/**
+ * Agent options a Claude model takes, as far as the driver knows.
+ *
+ * @param id - The model row's value.
+ * @param label - The model row's name.
+ * @param toggles - Fast mode and Ultracode, once the model was the current one.
+ * @returns The options, or undefined when there is none to show.
+ */
+function claudeModelOptions(
+  id: string,
+  label: string,
+  toggles: ClaudeToggles | undefined,
+): AgentModelOptions | undefined {
+  const options: AgentModelOptions = {};
+  if (toggles?.fastMode === true) options.fastMode = true;
+  if (toggles?.ultracode === true) options.ultracode = true;
+  if (!FIXED_WINDOW_MODEL.test(id) && !FIXED_WINDOW_MODEL.test(label)) {
+    options.autoCompactWindows = [...AUTO_COMPACT_WINDOWS];
+  }
+  return Object.keys(options).length === 0 ? undefined : options;
+}
+
 function selectRows(option: AcpSelect | undefined): acp.SessionConfigSelectOption[] {
   return (option?.options ?? []).flatMap((row) => ('options' in row ? row.options : [row]));
 }
@@ -1175,14 +1468,17 @@ function claudeModelEntries(
   model: AcpSelect | undefined,
   defaultModel: string | null,
   efforts: ReadonlyMap<string, AgentEffort[]>,
+  toggles: ReadonlyMap<string, ClaudeToggles> = new Map(),
 ): AgentModel[] {
   return selectRows(model)
     .flatMap(({ value, name }) => {
+      const supportedOptions = claudeModelOptions(value, name, toggles.get(value));
       const row = AgentModelSchema.safeParse({
         id: value,
         label: name,
         isDefault: value === defaultModel,
         supportedEfforts: efforts.get(value) ?? [],
+        ...(supportedOptions === undefined ? {} : { supportedOptions }),
       });
       return row.success ? [row.data] : [];
     })
@@ -1206,10 +1502,13 @@ export function initialClaudeModels(options: readonly acp.SessionConfigOption[])
   const efforts = AGENT_EFFORTS.filter((id) =>
     selectRows(effort).some(({ value }) => value === id),
   );
+  const toggle = (id: ClaudeToggleId) =>
+    options.some((option) => option.type === 'select' && option.id === id);
   return claudeModelEntries(
     model,
     defaultClaudeModel(model),
     new Map([[model.currentValue, efforts]]),
+    new Map([[model.currentValue, { fastMode: toggle('fast'), ultracode: toggle('ultracode') }]]),
   );
 }
 

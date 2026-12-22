@@ -76,6 +76,21 @@ export default [
         clicks: [MODEL_PILL, 'button[aria-label^="Effort: "]'],
       },
       {
+        // Fast mode and the auto-compact window in the picker's footer, Ultracode in the effort submenu.
+        name: 'composer-ultracode',
+        route: composerRoute('composer-queued'),
+        fullPage: false,
+        clicks: [MODEL_PILL, 'button[aria-label^="Effort: "]'],
+      },
+      {
+        name: 'composer-fast-mode-tooltip',
+        route: composerRoute('composer-queued'),
+        viewports: ['desktop'],
+        fullPage: false,
+        clicks: [MODEL_PILL],
+        hover: 'button[aria-label="Fast mode"]',
+      },
+      {
         name: 'composer-approval',
         route: composerRoute('composer-codex'),
         viewports: ['desktop'],

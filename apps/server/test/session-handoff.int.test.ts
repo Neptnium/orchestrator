@@ -230,6 +230,37 @@ async function confirmHandoff(runner: FakeRunner, sessionId: string, seq: number
   ]);
 }
 
+it('clears the agent options when a handoff is accepted, like the effort', async () => {
+  const project = await createProject(test.api, { visibility: 'private' });
+  const receiver = await member(project, 'member');
+  await test.api.json('PATCH', `/api/projects/${project.id}/access`, {
+    memberIds: [receiver.me.id],
+  });
+  const { session, runner, seq } = await readyWorker(project);
+  await runner.emit(session.id, seq, [
+    {
+      type: 'session.configured',
+      payload: {
+        commandId: randomUUID(),
+        model: null,
+        effort: null,
+        approvalMode: 'approve_for_me',
+        agentOptions: { fastMode: true },
+      },
+    },
+  ]);
+  const path = `/api/sessions/${session.id}`;
+  expect((await test.api.json<SessionDetail>('GET', path)).agentOptions).toEqual({
+    fastMode: true,
+  });
+  const { handoffId } = await requestHandoff(session.id, receiver.me.id);
+  await confirmHandoff(runner, session.id, seq + 1, 'requested');
+  await receiver.api.json('POST', handoff(session.id, 'accept'), { handoffId });
+  await confirmHandoff(runner, session.id, seq + 2, 'accepted');
+  // The runner drops them on the same transition; a later attach sends none.
+  expect((await receiver.api.json<SessionDetail>('GET', path)).agentOptions).toBeUndefined();
+});
+
 it('lists each invite candidate once after a handoff with overlapping project access', async () => {
   const project = await createProject(test.api, { visibility: 'private' });
   const receiver = await member(project, 'member');

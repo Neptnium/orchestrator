@@ -4,7 +4,16 @@ import { join } from 'node:path';
 import { queuedPrompts } from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SessionStore, sessionsRoot, STATE_FILE } from '../src/store/session-store.js';
-import { attachCommand, Harness, promptCommand, readBufferedEvents, waitFor } from './helpers.js';
+import type { AgentSession } from '../src/drivers/agent-driver.js';
+import { createDriver } from '../src/drivers/registry.js';
+import {
+  attachCommand,
+  fakeOnlyDriverFactory,
+  Harness,
+  promptCommand,
+  readBufferedEvents,
+  waitFor,
+} from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
 let harness: Harness | undefined;
@@ -27,6 +36,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'session.cancel_prompt',
     'prompt.queue_management',
     'approval_modes',
+    'agent_options',
     'agent.models',
     'workspace.rpc',
     'plan.updated',
@@ -354,6 +364,193 @@ it('applies attach settings and changes model and effort at the next turn bounda
   });
   expect((await h.nth(sessionId, 'turn.completed', 3)).payload.stopReason).toBe('end_turn');
   expect(h.storage.ofType(sessionId, 'agent.models')).toHaveLength(2);
+});
+
+it('applies agent options from attach, changes them by patch and refuses those a model lacks', async () => {
+  const h = await Harness.create();
+  harness = h;
+  await h.startRunner();
+  const sessionId = randomUUID();
+  h.server.sendCommand({
+    ...attachCommand(sessionId),
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true, autoCompactWindow: '1m' },
+  });
+  expect((await h.nth(sessionId, 'agent.models')).payload.currentModelId).toBe('fake-reasoning');
+  const patch = {
+    kind: 'session.configure' as const,
+    sessionId,
+    commandId: randomUUID(),
+    agentOptions: { fastMode: false, ultracode: true },
+  };
+  h.server.sendCommand(patch);
+  // The whole configuration in effect, options that are on only.
+  expect((await h.nth(sessionId, 'session.configured')).payload).toEqual({
+    commandId: patch.commandId,
+    model: 'fake-reasoning',
+    effort: null,
+    approvalMode: 'approve_for_me',
+    agentOptions: { ultracode: true, autoCompactWindow: '1m' },
+  });
+  // Fake Default takes no option: the next turn reports it and keeps the previous model.
+  h.server.sendCommand({
+    kind: 'session.configure',
+    sessionId,
+    commandId: randomUUID(),
+    model: null,
+  });
+  await h.nth(sessionId, 'session.configured', 2);
+  h.server.sendCommand(promptCommand(sessionId));
+  expect((await h.nth(sessionId, 'agent.error')).payload).toMatchObject({
+    fatal: false,
+    code: 'model_unavailable',
+    message: 'Fake Default does not take ultracode',
+  });
+  await h.nth(sessionId, 'permission.requested');
+  h.server.sendCommand({ kind: 'session.cancel', sessionId, commandId: randomUUID() });
+  await h.nth(sessionId, 'turn.completed');
+  const reset = {
+    kind: 'session.configure' as const,
+    sessionId,
+    commandId: randomUUID(),
+    agentOptions: { ultracode: false, autoCompactWindow: null },
+  };
+  // The refused change is undone and published: the driver still runs the
+  // settings it last applied (those of the attach), not the patch.
+  expect((await h.nth(sessionId, 'session.configured', 3)).payload).toMatchObject({
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true, autoCompactWindow: '1m' },
+  });
+  h.server.sendCommand(reset);
+  const configured = await h.nth(sessionId, 'session.configured', 4);
+  expect(configured.payload).toMatchObject({
+    commandId: reset.commandId,
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true },
+  });
+});
+
+it('records a fast mode the agent turned off on its own, so a new driver does not turn it back on', async () => {
+  const h = await Harness.create();
+  harness = h;
+  await h.startRunner();
+  const sessionId = randomUUID();
+  h.server.sendCommand({
+    ...attachCommand(sessionId),
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true, autoCompactWindow: '1m' },
+  });
+  await h.nth(sessionId, 'agent.models');
+  // The fake agent drops fast mode during the turn, as Claude Code does on a refusal.
+  h.server.sendCommand({ ...promptCommand(sessionId), text: '[fake:refuse-fast]' });
+  await h.nth(sessionId, 'turn.completed');
+  expect((await h.nth(sessionId, 'agent.error')).payload).toMatchObject({
+    code: 'agent_option_refused',
+    fatal: false,
+  });
+  // Published as the configuration in effect: Postgres and the picker follow.
+  expect((await h.nth(sessionId, 'session.configured')).payload).toMatchObject({
+    model: 'fake-reasoning',
+    agentOptions: { autoCompactWindow: '1m' },
+  });
+  expect((await h.nth(sessionId, 'session.configured')).payload.agentOptions).not.toHaveProperty(
+    'fastMode',
+  );
+});
+
+it('writes the corrected configuration once even when its first append fails', async () => {
+  const h = await Harness.create();
+  harness = h;
+  await h.startRunner();
+  const sessionId = randomUUID();
+  h.server.sendCommand({
+    ...attachCommand(sessionId),
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true, autoCompactWindow: '1m' },
+  });
+  await h.nth(sessionId, 'agent.models');
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as this
+  const append = SessionStore.prototype.append;
+  let failed = false;
+  vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+    this: SessionStore,
+    event,
+  ) {
+    if (!failed && event.type === 'session.configured') {
+      failed = true;
+      return Promise.reject(new Error('synthetic ENOSPC'));
+    }
+    return append.call(this, event);
+  });
+  h.server.sendCommand({ ...promptCommand(sessionId), text: '[fake:refuse-fast]' });
+  // Replayed from the pending event saved with the reverted state.
+  const configured = await h.nth(sessionId, 'session.configured');
+  expect(failed).toBe(true);
+  expect(configured.payload.agentOptions).toEqual({ autoCompactWindow: '1m' });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(h.storage.ofType(sessionId, 'session.configured')).toHaveLength(1);
+});
+
+it('keeps a settings command accepted while the driver was refusing an older one', async () => {
+  const h = await Harness.create();
+  harness = h;
+  // The fake driver, except that the model `gated` is refused once the test says so.
+  let started!: () => void;
+  const refusing = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await h.startRunner({
+    driverFactory: (id, options) => {
+      const driver = fakeOnlyDriverFactory(id, options);
+      return {
+        ...driver,
+        id: driver.id,
+        startSession: async (ctx) => {
+          const session: AgentSession = await createDriver('fake', options).startSession(ctx);
+          const configure = session.configure?.bind(session);
+          session.configure = async (settings) => {
+            if (settings.model !== 'gated') return configure?.(settings);
+            started();
+            await gate;
+            throw new Error('The gated model is refused');
+          };
+          return session;
+        },
+      };
+    },
+  });
+  const sessionId = randomUUID();
+  h.server.sendCommand(attachCommand(sessionId));
+  await h.nth(sessionId, 'agent.models');
+  h.server.sendCommand({
+    kind: 'session.configure',
+    sessionId,
+    commandId: randomUUID(),
+    model: 'gated',
+  });
+  await h.nth(sessionId, 'session.configured');
+  h.server.sendCommand({ ...promptCommand(sessionId), text: '[fake:refuse-fast]' });
+  await refusing;
+  // Accepted while the driver is still refusing `gated`.
+  const newer = {
+    kind: 'session.configure' as const,
+    sessionId,
+    commandId: randomUUID(),
+    model: null,
+  };
+  h.server.sendCommand(newer);
+  await h.nth(sessionId, 'session.configured', 2);
+  release();
+  await h.nth(sessionId, 'agent.error');
+  await h.nth(sessionId, 'turn.completed');
+  // No rollback over the newer command: its configuration stays the last one.
+  const configured = h.storage.ofType(sessionId, 'session.configured');
+  expect(configured).toHaveLength(2);
+  expect(configured[1]?.payload).toMatchObject({ commandId: newer.commandId, model: null });
 });
 
 it('enforces the startup deadline while the driver applies attach settings', async () => {

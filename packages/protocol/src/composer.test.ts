@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_DRIVER_IDS,
   AGENT_DRIVER_LABELS,
+  AGENT_DRIVER_OPTIONS,
+  AGENT_OPTION_NAMES,
+  agentOptionsProblem,
+  AgentOptionsPatchSchema,
+  AgentOptionsSchema,
+  applyAgentOptionsPatch,
+  AUTO_COMPACT_WINDOW_TOKENS,
+  CreateSessionRequestSchema,
+  normalizeAgentOptions,
+  SessionSummarySchema,
   AGENT_EFFORT_LABELS,
   AGENT_EFFORTS,
   AgentModelSchema,
@@ -230,5 +240,107 @@ describe('composer events', () => {
         source: 'approval_mode',
       }).source,
     ).toBe('approval_mode');
+  });
+});
+
+describe('agent options', () => {
+  const opus = AgentModelSchema.parse({
+    id: 'opus',
+    label: 'Opus 5.5',
+    supportedOptions: {
+      fastMode: true,
+      ultracode: true,
+      autoCompactWindows: ['200k', '500k', '1m'],
+    },
+  });
+  const haiku = AgentModelSchema.parse({ id: 'haiku', label: 'Haiku 4.5' });
+
+  it('keeps only options that are on, and patches them', () => {
+    expect(normalizeAgentOptions({ fastMode: false, ultracode: true })).toEqual({
+      ultracode: true,
+    });
+    expect(normalizeAgentOptions(undefined)).toEqual({});
+    const on = applyAgentOptionsPatch({}, { fastMode: true, autoCompactWindow: '500k' });
+    expect(on).toEqual({ fastMode: true, autoCompactWindow: '500k' });
+    expect(applyAgentOptionsPatch(on, { autoCompactWindow: null })).toEqual({ fastMode: true });
+    expect(applyAgentOptionsPatch(on, { fastMode: false })).toEqual({ autoCompactWindow: '500k' });
+    expect(AUTO_COMPACT_WINDOW_TOKENS['1m']).toBe(1_000_000);
+  });
+
+  it('refuses an empty patch and unknown windows', () => {
+    expect(() => AgentOptionsPatchSchema.parse({})).toThrow();
+    expect(() => AgentOptionsSchema.parse({ autoCompactWindow: '2m' })).toThrow();
+    expect(AgentOptionsPatchSchema.parse({ autoCompactWindow: null })).toEqual({
+      autoCompactWindow: null,
+    });
+  });
+
+  it('accepts only what the driver and the model advertise', () => {
+    expect(
+      agentOptionsProblem('claude-code', opus, { fastMode: true, ultracode: true }),
+    ).toBeNull();
+    expect(agentOptionsProblem('claude-code', opus, { autoCompactWindow: '1m' })).toBeNull();
+    expect(agentOptionsProblem('claude-code', haiku, { fastMode: true })).toBe(
+      'Haiku 4.5 does not take fast mode',
+    );
+    expect(agentOptionsProblem('claude-code', haiku, { autoCompactWindow: '200k' })).toBe(
+      'Haiku 4.5 does not take auto-compact window 200k',
+    );
+    // Options that are off always pass, so a session can go back to the defaults.
+    expect(agentOptionsProblem('claude-code', haiku, { fastMode: false })).toBeNull();
+    // Unknown model: only the driver is checked, the runner refuses the rest.
+    expect(agentOptionsProblem('claude-code', undefined, { ultracode: true })).toBeNull();
+    expect(agentOptionsProblem('codex', undefined, { ultracode: true })).toBe(
+      'Codex has no ultracode',
+    );
+    expect(agentOptionsProblem('aider', undefined, { fastMode: true })).toBe(
+      'Aider has no fast mode',
+    );
+    expect(Object.keys(AGENT_DRIVER_OPTIONS).sort()).toEqual([...AGENT_DRIVER_IDS].sort());
+    expect(AGENT_DRIVER_OPTIONS['claude-code']).toEqual(AGENT_OPTION_NAMES);
+  });
+
+  it('travels on create, config, attach, configure and the configured event', () => {
+    expect(CreateSessionRequestSchema.parse({ name: 'x' }).agentOptions).toBeUndefined();
+    expect(
+      CreateSessionRequestSchema.parse({ name: 'x', agentOptions: { fastMode: true } })
+        .agentOptions,
+    ).toEqual({ fastMode: true });
+    expect(SessionConfigRequestSchema.parse({ agentOptions: { ultracode: false } })).toEqual({
+      agentOptions: { ultracode: false },
+    });
+    expect(() => SessionConfigRequestSchema.parse({ agentOptions: {} })).toThrow();
+    const configure = RunnerCommandSchema.parse({
+      commandId: ID2,
+      sessionId: ID,
+      kind: 'session.configure',
+      agentOptions: { autoCompactWindow: '200k' },
+    });
+    expect(configure.kind === 'session.configure' && configure.agentOptions).toEqual({
+      autoCompactWindow: '200k',
+    });
+    expect(
+      parseEventPayload('session.configured', {
+        commandId: ID,
+        model: null,
+        effort: null,
+        approvalMode: 'auto',
+        agentOptions: { fastMode: true },
+      }).agentOptions,
+    ).toEqual({ fastMode: true });
+    expect(
+      parseEventPayload('session.created', {
+        name: 'x',
+        repoUrl: null,
+        driver: 'claude-code',
+        sandboxId: ID,
+      }).agentOptions,
+    ).toBeUndefined();
+    expect(SessionSummarySchema.shape.agentOptions.parse(undefined)).toBeUndefined();
+  });
+
+  it('parses catalogs without supportedOptions (older runners and stored catalogs)', () => {
+    expect(haiku.supportedOptions).toBeUndefined();
+    expect(opus.supportedOptions?.autoCompactWindows).toEqual(['200k', '500k', '1m']);
   });
 });

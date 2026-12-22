@@ -1,8 +1,10 @@
 import {
   AGENT_AUTH_EXPIRED,
   AGENT_DRIVER_DEFINITIONS,
+  agentOptionsProblem,
   DEFAULT_PLAN_ID,
   type AgentModel,
+  type AgentOptions,
   type EventPayload,
   type PlanEntry,
 } from '@app/protocol';
@@ -141,6 +143,7 @@ export class FakeAgentDriver implements AgentDriver {
       this.gitCommandTimeoutMs,
       ctx.mcp?.servers.map(({ name }) => name) ?? [],
       conversation === undefined ? undefined : join(conversation.directory, `fake-${id}.txt`),
+      ctx.onAgentOptionsRefused,
     );
   }
 }
@@ -159,12 +162,20 @@ const FAKE_MODELS: AgentModel[] = [
     label: 'Fake Reasoning',
     isDefault: false,
     supportedEfforts: ['high', 'xhigh'],
+    // Every agent option, so tests and the UI can exercise them.
+    supportedOptions: {
+      fastMode: true,
+      ultracode: true,
+      autoCompactWindows: ['200k', '500k', '1m'],
+    },
   },
 ];
 
 /** One fake conversation; see {@link FakeAgentDriver}. */
 class FakeAgentSession implements AgentSession {
   private model = DEFAULT_FAKE_MODEL;
+  /** Agent options in effect, as the last successful `configure` set them. */
+  agentOptions: AgentOptions = {};
   /**
    * Creates a session.
    *
@@ -174,6 +185,7 @@ class FakeAgentSession implements AgentSession {
    * @param gitCommandTimeoutMs - Deadline of each command of the git flow.
    * @param mcpServerNames - Configured server names, for the MCP list prompt.
    * @param transcript - Disk transcript for the scripted remember and recall prompts.
+   * @param onAgentOptionsRefused - Reports options the scripted agent turns off.
    */
   constructor(
     private readonly workdir: string,
@@ -182,20 +194,24 @@ class FakeAgentSession implements AgentSession {
     private readonly gitCommandTimeoutMs: number,
     private readonly mcpServerNames: readonly string[],
     private readonly transcript?: string,
+    private readonly onAgentOptionsRefused?: DriverSessionContext['onAgentOptionsRefused'],
   ) {}
 
   modelCatalog(): AgentModelCatalog {
     return { models: FAKE_MODELS, currentModelId: this.model.id };
   }
 
-  configure({ model, effort }: AgentSettings): Promise<void> {
+  configure({ model, effort, agentOptions }: AgentSettings): Promise<void> {
     const next = FAKE_MODELS.find((entry) =>
       model === null ? entry.isDefault : entry.id === model,
     );
     if (next === undefined || (effort !== null && !next.supportedEfforts.includes(effort))) {
       return Promise.reject(new Error('The scripted model or effort is unavailable'));
     }
+    const problem = agentOptionsProblem('fake', next, agentOptions);
+    if (problem !== null) return Promise.reject(new Error(problem));
     this.model = next;
+    this.agentOptions = agentOptions ?? {};
     return Promise.resolve();
   }
 
@@ -207,6 +223,24 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    if (turn.text.trim() === '[fake:refuse-fast]') {
+      // Accepted at configure, refused later, as Claude Code does.
+      if (this.agentOptions.fastMode === true) {
+        const { fastMode: _refused, ...rest } = this.agentOptions;
+        this.agentOptions = rest;
+        turn.emit({
+          type: 'agent.error',
+          payload: {
+            turnId: turn.turnId,
+            message: 'The fake agent turned fast mode off',
+            code: 'agent_option_refused',
+            fatal: false,
+          },
+        });
+        this.onAgentOptionsRefused?.(['fastMode']);
+      }
+      return { stopReason: 'end_turn', usage: null };
+    }
     if (turn.text.trim() === '[fake:auth-expired]') {
       turn.emit({
         type: 'agent.error',
