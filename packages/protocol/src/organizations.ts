@@ -2589,6 +2589,13 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     'new',
   ),
   route(
+    'PUT',
+    '/api/organizations/:id/policies/network',
+    'organization',
+    'organization.policies.manage',
+    'new',
+  ),
+  route(
     'GET',
     '/api/organizations/:id/agent-instructions',
     'organization',

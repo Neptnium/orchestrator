@@ -1,6 +1,14 @@
 import { z } from 'zod';
-import { type EgressRule, EgressModeSchema, EgressRuleTextSchema, isIpAddress } from './egress.js';
+import {
+  type EgressRule,
+  EgressModeSchema,
+  isIpAddress,
+  MAX_EGRESS_RULE_LENGTH,
+  normalizeEgressHost,
+  parseEgressRule,
+} from './egress.js';
 import { InstallationSettingSourceSchema } from './installation-settings.js';
+import { OrganizationPolicySchema } from './organization-policies.js';
 
 /** Admin endpoint of the installation's network settings (Settings › Network). */
 export const NETWORK_SETTINGS_PATH = '/api/settings/network';
@@ -34,6 +42,58 @@ export function formatEgressRule(rule: EgressRule): string {
 }
 
 /**
+ * Longest text {@link formatEgressRule} writes: `*.`, a host name of 253
+ * characters, `:` and a five-digit port. Longer than a typed rule
+ * (`MAX_EGRESS_RULE_LENGTH`): normalizing a host can lengthen it (IDNA).
+ */
+export const MAX_ALLOWED_HOST_RULE_LENGTH = 2 + 253 + 6;
+
+/** A normalized name with an optional wildcard and port, as the formatter writes it. */
+const NORMALIZED_RULE_PATTERN = /^(\*\.)?([a-z0-9._-]+)(?::(\d{1,5}))?$/;
+
+/**
+ * Reads a rule of the allowed hosts: what `parseEgressRule` reads, and the
+ * normalized text {@link formatEgressRule} writes, which can be longer than
+ * a typed rule may be.
+ *
+ * @remarks
+ * Past `MAX_EGRESS_RULE_LENGTH`, only normalized text is read (lowercase
+ * ASCII, a host `normalizeEgressHost` leaves as it is), so the IDNA work
+ * stays bounded by the typed-rule limit. The other refusals are
+ * `parseEgressRule`'s.
+ *
+ * @param text - The rule's text.
+ * @returns The rule, or null when the text is not one.
+ */
+export function parseAllowedHostRule(text: string): EgressRule | null {
+  const typed = parseEgressRule(text);
+  if (typed !== null) return typed;
+  const trimmed = text.trim();
+  if (trimmed.length <= MAX_EGRESS_RULE_LENGTH || trimmed.length > MAX_ALLOWED_HOST_RULE_LENGTH) {
+    return null;
+  }
+  const match = NORMALIZED_RULE_PATTERN.exec(trimmed);
+  const host = match?.[2];
+  if (match === null || host === undefined || normalizeEgressHost(host) !== host) return null;
+  const port = match[3] === undefined ? null : Number(match[3]);
+  if (port !== null && (port < 1 || port > 65_535)) return null;
+  const wildcard = match[1] !== undefined;
+  if (wildcard && (isIpAddress(host) || !host.includes('.'))) return null;
+  return { host, wildcard, port };
+}
+
+/** Schema of a rule of the allowed hosts, see {@link parseAllowedHostRule}. */
+export const AllowedHostRuleTextSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_ALLOWED_HOST_RULE_LENGTH)
+  .refine(
+    (text) => parseAllowedHostRule(text) !== null,
+    'Expected a host name, *.domain or an IP address, with an optional :port',
+  );
+
+/**
  * Where the allowed hosts in effect come from.
  *
  * @remarks
@@ -56,7 +116,7 @@ export type NetworkSettingSource = z.infer<typeof NetworkSettingSourceSchema>;
  */
 export const NetworkAllowedHostsSchema = z.strictObject({
   builtIn: z.boolean(),
-  rules: z.array(EgressRuleTextSchema).max(MAX_ALLOWED_HOST_RULES),
+  rules: z.array(AllowedHostRuleTextSchema).max(MAX_ALLOWED_HOST_RULES),
 });
 
 /** See {@link NetworkAllowedHostsSchema}. */
@@ -92,3 +152,32 @@ export const NetworkSettingsSchema = z.object({
 
 /** See {@link NetworkSettingsSchema}. */
 export type NetworkSettings = z.infer<typeof NetworkSettingsSchema>;
+
+/**
+ * Endpoint that changes only the network rules of an organization's policy
+ * (`PUT`, Settings › Network, "Project rules").
+ *
+ * @param organizationId - The organization.
+ * @returns The path.
+ */
+export function organizationNetworkPolicyPath(organizationId: string): string {
+  return `/api/organizations/${organizationId}/policies/network`;
+}
+
+/**
+ * The body of `PUT` {@link organizationNetworkPolicyPath}: the three network
+ * rules of the policy, each stated. The server writes them into the stored
+ * policy in one transaction and leaves every other field as it is.
+ *
+ * @remarks
+ * `requireRestrictedEgress: false` and a `null` list remove the field from
+ * the policy: no requirement, no limit. An empty list allows nothing.
+ */
+export const UpdateNetworkPolicySchema = z.strictObject({
+  requireRestrictedEgress: z.boolean(),
+  allowedExtraHosts: OrganizationPolicySchema.shape.allowedExtraHosts.unwrap().nullable(),
+  allowedMcpServers: OrganizationPolicySchema.shape.allowedMcpServers.unwrap().nullable(),
+});
+
+/** See {@link UpdateNetworkPolicySchema}. */
+export type UpdateNetworkPolicy = z.infer<typeof UpdateNetworkPolicySchema>;

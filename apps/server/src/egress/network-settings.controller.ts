@@ -7,7 +7,7 @@ import {
   type Me,
   NETWORK_SETTINGS_PATH,
   type NetworkSettings,
-  parseEgressRule,
+  parseAllowedHostRule,
   UpdateNetworkSettingsSchema,
 } from '@app/protocol';
 import type { Request } from 'express';
@@ -80,7 +80,7 @@ export class NetworkSettingsController {
     const rules = new Map<string, EgressRule>();
     for (const text of allowedHosts.rules) {
       // The schema checked every rule: parsing cannot fail here.
-      const rule = parseEgressRule(text);
+      const rule = parseAllowedHostRule(text);
       if (rule !== null) rules.set(ruleKey(rule), rule);
     }
     const value: InstallationAllowedHosts = {
