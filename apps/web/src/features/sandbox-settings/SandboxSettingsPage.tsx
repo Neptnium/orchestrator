@@ -41,8 +41,10 @@ import {
   fromFieldText,
   originText,
   shownAmount,
+  inheritedTiers,
   shownSize,
   type SizeResource,
+  type TierDraft,
   toFieldText,
 } from './size';
 
@@ -51,7 +53,7 @@ const TIERS: Record<SandboxResourceTier, { label: string; inherited: string }> =
   default: { label: 'A new sandbox starts with', inherited: 'Server starting size' },
   autoApproveMax: {
     label: 'An agent may grow it without asking, up to',
-    inherited: 'Server default',
+    inherited: 'Starting size',
   },
   approvalMax: { label: 'With a person’s approval, up to', inherited: 'Server limit' },
 };
@@ -246,7 +248,6 @@ function SizeForm({
       setFeedback({ error: true, message: errorMessage(error) });
     },
   });
-  const inherited = settings.sandboxResourceBounds?.inherited;
   const values = SANDBOX_RESOURCE_TIERS.flatMap((tier) =>
     SANDBOX_TIER_RESOURCES.map((resource) => ({
       tier,
@@ -254,6 +255,18 @@ function SizeForm({
       value: fromFieldText(resource, text[tier][resource]),
     })),
   );
+  // What an empty field gets, from the other fields as typed (the server's rule).
+  const bounds = settings.sandboxResourceBounds;
+  const draft: TierDraft = {
+    default: { cpus: undefined, memoryBytes: undefined },
+    autoApproveMax: { cpus: undefined, memoryBytes: undefined },
+    approvalMax: { cpus: undefined, memoryBytes: undefined },
+  };
+  for (const { tier, resource, value } of values) draft[tier][resource] = value ?? undefined;
+  const inherited =
+    bounds === undefined
+      ? undefined
+      : inheritedTiers(draft, bounds.inherited.default, bounds.ceiling);
   const above = values.some(
     ({ resource, value }) => checkCeiling(resource, value, view.ceiling)?.kind === 'above',
   );
@@ -566,11 +579,15 @@ function ServerCard({
   const client = useQueryClient();
   const [draft, setDraft] = useState<Record<string, string | undefined>>(() => draftOf(view));
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+  // The settings whose fields were changed: only they are sent, so a value
+  // another administrator saved meanwhile in another field is kept.
+  const [edited, setEdited] = useState<ReadonlySet<SandboxSettingKey>>(() => new Set());
   const all = [...keys, ...extraKeys];
   const save = useMutation({
     mutationFn: saveSandboxSettings,
     onSuccess: (saved) => {
       client.setQueryData(sandboxSettingsKeys.settings, saved);
+      setEdited(new Set());
       // The ceiling bounds the policy's tiers: their page reads it again.
       void client.invalidateQueries({ queryKey: ['policies'] });
       setFeedback({ error: false, message: `${title} saved.` });
@@ -583,12 +600,22 @@ function ServerCard({
   const readOnly = !view.canManage || save.isPending;
   const set = (key: string, value: string): void => {
     setDraft((current) => ({ ...current, [key]: value }));
+    // The two halves of the largest sandbox are one setting.
+    const setting = (
+      key.startsWith('ceiling.') ? 'sandboxes.resourceMax' : key
+    ) as SandboxSettingKey;
+    setEdited((current) => new Set([...current, setting]));
   };
   const origin = (key: SandboxSettingKey): string =>
     originText(view.origins[key], view.variables[key]);
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    const update = updateOf(all, draft);
+    const changed = all.filter((key) => edited.has(key));
+    if (changed.length === 0) {
+      setFeedback({ error: false, message: 'Nothing to save.' });
+      return;
+    }
+    const update = updateOf(changed, draft);
     if (typeof update === 'string') {
       setFeedback({ error: true, message: update });
       return;
@@ -618,7 +645,7 @@ function ServerCard({
     isolation: () => (
       <SettingsRow
         label="Isolation of new sandboxes"
-        description={`Hardened runs each sandbox under gVisor, with fewer system calls. ${origin('sandboxes.isolation')}`}
+        description={`Hardened runs the agent as a non-root user with no Linux capabilities, a read-only root filesystem and the runtime's default seccomp profile; tools that install system packages may fail. ${origin('sandboxes.isolation')}`}
         control={({ labelId, descriptionId }) => (
           <Select
             aria-labelledby={labelId}

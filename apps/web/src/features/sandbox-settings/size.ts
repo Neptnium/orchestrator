@@ -103,3 +103,49 @@ export function originText(origin: SandboxSettingOrigin, variable: string): stri
       return 'Set on this page.';
   }
 }
+
+/** The amounts typed in the tier fields, undefined where a field is empty. */
+export type TierDraft = Record<
+  'default' | 'autoApproveMax' | 'approvalMax',
+  Record<SizeResource, number | undefined>
+>;
+
+/**
+ * Gives what each tier field inherits when left empty, given the other
+ * fields as typed: the server's rule (`resolveSandboxTiers`). An empty
+ * default is the server's starting size; an empty automatic maximum is the
+ * larger of the default and that starting size; an empty approval maximum
+ * is the server limit. Each is capped by the tier above it.
+ * @param draft - The amounts typed in the fields.
+ * @param start - The server's starting size (a policy without values).
+ * @param ceiling - The server limit.
+ * @returns Per tier and resource, the amount an empty field gets.
+ */
+export function inheritedTiers(
+  draft: TierDraft,
+  start: SandboxComputeLimits,
+  ceiling: SandboxComputeLimits,
+): Record<keyof TierDraft, SandboxComputeLimits> {
+  const tier = (pick: (resource: SizeResource) => number): SandboxComputeLimits => ({
+    cpus: pick('cpus'),
+    memoryBytes: pick('memoryBytes'),
+  });
+  const approval = (resource: SizeResource) =>
+    Math.min(draft.approvalMax[resource] ?? ceiling[resource], ceiling[resource]);
+  const automatic = (resource: SizeResource) =>
+    Math.min(
+      Math.max(draft.default[resource] ?? start[resource], start[resource]),
+      approval(resource),
+    );
+  return {
+    default: tier((resource) =>
+      Math.min(
+        start[resource],
+        draft.autoApproveMax[resource] ?? automatic(resource),
+        approval(resource),
+      ),
+    ),
+    autoApproveMax: tier(automatic),
+    approvalMax: tier((resource) => ceiling[resource]),
+  };
+}

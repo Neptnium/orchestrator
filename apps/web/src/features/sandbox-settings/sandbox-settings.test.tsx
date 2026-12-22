@@ -151,3 +151,56 @@ it('links the settings and the running sandboxes both ways', async () => {
   const back = await waitFor(() => named<HTMLAnchorElement>('main a, a', 'Sandbox settings'));
   expect(back.getAttribute('href')).toBe(page);
 });
+
+it('sends only the settings edited in a card, so a change made meanwhile in another tab is kept', async () => {
+  const app = await renderApp({ route: page, mock: instanceAdmin });
+  const toggle = await waitFor(() =>
+    document.querySelector<HTMLButtonElement>('form[aria-label="Project images"] [role=switch]'),
+  );
+  click(toggle);
+  click(button('Save project images'));
+  await waitFor(() => named('[role=status]', 'Project images saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ 'sandboxes.dockerfileBuilds': true });
+});
+
+it('shows the automatic maximum a blank field inherits from the default being set', async () => {
+  // Server: starts at 2 vCPU, allows 8. The organization's default is 4 vCPU.
+  const eight = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    values: {
+      ...sandboxSettings.values,
+      'sandboxes.resourceMax': { cpus: 8, memoryBytes: 8 * GIB },
+    },
+    ceiling: { cpus: 8, memoryBytes: 8 * GIB },
+  });
+  const policy = PolicySettingsSchema.parse({
+    ...emptyPolicy,
+    policy: { sandboxResources: { default: { cpus: 4 } } },
+    sandboxResourceBounds: {
+      ceiling: eight.ceiling,
+      inherited: {
+        default: { cpus: 2, memoryBytes: 2 * GIB },
+        autoApproveMax: { cpus: 2, memoryBytes: 2 * GIB },
+        approvalMax: eight.ceiling,
+      },
+    },
+  });
+  await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) => {
+      if (request.pathname === SANDBOX_SETTINGS_ROUTE) return json(200, eight);
+      if (request.pathname === policyPath) return json(200, policy);
+      return undefined;
+    },
+  });
+  await waitFor(() => sizeInputs().length === 6);
+  // The server resolves a blank automatic maximum to the default, 4 vCPU.
+  expect(sizeInputs()[2]!.placeholder).toBe('4');
+  // And follows the draft: a default of 6 makes it 6.
+  typeInto(sizeInputs()[0]!, '6');
+  expect(sizeInputs()[2]!.placeholder).toBe('6');
+});

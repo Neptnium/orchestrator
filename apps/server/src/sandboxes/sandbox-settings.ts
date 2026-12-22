@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import {
   formatSandboxMemory,
   INSTALLATION_SETTINGS,
@@ -31,6 +32,10 @@ import {
   writeInstallationSetting,
 } from '../settings/installation-settings-store.js';
 import { environmentSettings } from '../settings/areas/index.js';
+import {
+  IMPORT_LOCK_TIMEOUT_MS,
+  IMPORT_STATEMENT_TIMEOUT_MS,
+} from '../settings/environment-import.js';
 
 /**
  * The installation's sandbox settings as the server uses them, read from the
@@ -164,26 +169,39 @@ export async function readSandboxSettings(db: DbOrTx, config: AppConfig): Promis
 }
 
 /**
- * Reads the sandbox settings while the server starts, never failing the start.
+ * Reads the sandbox settings while the server starts, never failing nor
+ * holding the start.
  *
  * @remarks
  * A start must not stop on the settings store (`docs/settings-store.md`):
- * when it cannot be read, the environment's values apply, as they do when
- * the import fails, and a warning says so. Only start-time decisions use
- * this (the isolation check, the job workers' concurrency); every other
- * reader reads the store when it needs a value.
+ * the read waits at most as long as the import does for a lock, and runs no
+ * longer than its statements, so a session holding the tables cannot hold
+ * the start. When the read fails, the environment's values apply, as they
+ * do when the import fails, and a warning says so. Only start-time
+ * decisions use this (the isolation check, the job workers' concurrency);
+ * every other reader reads the store when it needs a value.
  * @param db - Database.
  * @param config - The configuration, whose environment values are the fallback.
  * @param logger - Receives the warning.
+ * @param options - Lock and statement timeouts, in milliseconds (the import's by default).
  * @returns The sandbox settings.
  */
 export async function readSandboxSettingsAtStart(
-  db: DbOrTx,
+  db: Db,
   config: AppConfig,
   logger: JsonLogger,
+  options: { lockTimeoutMs?: number; statementTimeoutMs?: number } = {},
 ): Promise<SandboxSettings> {
+  const lockTimeout = String(options.lockTimeoutMs ?? IMPORT_LOCK_TIMEOUT_MS);
+  const statementTimeout = String(options.statementTimeoutMs ?? IMPORT_STATEMENT_TIMEOUT_MS);
   try {
-    return await readSandboxSettings(db, config);
+    return await db.transaction().execute(async (tx) => {
+      await sql`
+        select set_config('lock_timeout', ${lockTimeout}, true),
+          set_config('statement_timeout', ${statementTimeout}, true)
+      `.execute(tx);
+      return readSandboxSettings(tx, config);
+    });
   } catch (error) {
     logger.warn('sandbox settings could not be read: the environment values apply', {
       error: error instanceof Error ? error.message : String(error),

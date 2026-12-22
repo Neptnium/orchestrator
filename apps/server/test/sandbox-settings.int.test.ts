@@ -7,7 +7,13 @@ import {
   type SandboxSettingsView,
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { readSandboxSettings } from '../src/sandboxes/sandbox-settings.js';
+import { sql } from 'kysely';
+import { JsonLogger } from '../src/common/logger.js';
+import { createDatabase } from '../src/db/database.js';
+import {
+  readSandboxSettings,
+  readSandboxSettingsAtStart,
+} from '../src/sandboxes/sandbox-settings.js';
 import { testConfig } from './harness.js';
 import {
   createProject,
@@ -165,6 +171,41 @@ it('refuses hardened isolation the sandbox provider cannot run, before saving it
   // Standard still saves: the check is for hardened only.
   await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.isolation': 'standard' });
   Object.assign(test.provider, { checkPrerequisites: undefined });
+});
+
+it('does not wait at start-up behind a lock on the settings: the environment applies', async () => {
+  // A maintenance session holds the table, as when the import timed out.
+  const other = createDatabase(test.database.url);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let held!: () => void;
+  const holding = new Promise<void>((resolve) => (held = resolve));
+  const transaction = other.transaction().execute(async (tx) => {
+    await sql`lock table installation_settings in access exclusive mode`.execute(tx);
+    held();
+    await released;
+  });
+  await holding;
+  try {
+    const warnings: unknown[] = [];
+    const logger = new (class extends JsonLogger {
+      override warn(message: unknown): void {
+        warnings.push(message);
+      }
+    })('error');
+    const started = Date.now();
+    const settings = await readSandboxSettingsAtStart(test.db, test.config, logger, {
+      lockTimeoutMs: 200,
+    });
+    expect(Date.now() - started).toBeLessThan(5000);
+    // The environment's values: ORCH_MAX_SANDBOXES=100 from the harness.
+    expect(settings.maxActive).toBe(100);
+    expect(warnings).toEqual(['sandbox settings could not be read: the environment values apply']);
+  } finally {
+    release();
+    await transaction;
+    await other.destroy();
+  }
 });
 
 it('applies a lower limit of sandboxes running at once to the next session', async () => {
