@@ -12,6 +12,8 @@ import { WorkerReportDetails } from '../session/panels/info/WorkerReport';
 import { formatCardAge, shortBranchName } from './board-format';
 import { boardStatePresentation } from './board-state';
 import { BoardStateIcon } from './BoardStateIcon';
+import { PullRequestStateIcon } from '../../ui/PullRequestStateIcon';
+import { PULL_REQUEST_STATE_LOOK } from '../../ui/document-state';
 
 /** Refresh step of the cards' relative times, in milliseconds. */
 const AGE_RESOLUTION_MS = 10_000;
@@ -132,9 +134,13 @@ export function BoardCard({ card, branchPrefix }: BoardCardProps) {
               params={{ sessionId: card.sessionId, number: String(card.pullRequest.number) }}
               className="hov relative z-10 -mx-1 inline-flex items-center gap-2 rounded-chip px-1 text-ink no-underline mobile:min-h-10"
             >
-              <Icon name="pull-request" className="flex-none text-green" />
+              <PullRequestStateIcon state={card.pullRequest.state ?? 'open'} />
               <span id={ids.pr} className="num text-ui font-medium">
-                <span className="sr-only">Pull request </span>#{card.pullRequest.number}
+                <span className="sr-only">
+                  {PULL_REQUEST_STATE_LOOK[card.pullRequest.state ?? 'open'].label} pull
+                  request{' '}
+                </span>
+                #{card.pullRequest.number}
               </span>
             </Link>
           </div>

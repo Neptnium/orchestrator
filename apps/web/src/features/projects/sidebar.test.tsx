@@ -336,7 +336,10 @@ describe('projects in the sidebar', () => {
     const card = document.getElementById(id)!;
     expect(card.textContent).toContain(titleOf('star-trails'));
     expect(card.textContent).toContain('ao/star-trails/root');
-    expect(card.textContent).toContain('Pull request #96');
+    expect(card.textContent).toContain('Open pull request #96');
+    expect(card.querySelector('svg[data-icon="pull-request"]')?.getAttribute('class')).toContain(
+      'text-green',
+    );
     expect(card.textContent).toContain('Awaiting review');
     expect(card.textContent).toContain('12m ago');
     // The hover buttons follow the link in tab order.

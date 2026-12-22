@@ -19,6 +19,8 @@ import { projectQuery } from './queries';
 import { sessionDisplayState, sidebarOrder } from './session-state';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { useProjectStream } from './use-project-stream';
+import { PullRequestStateIcon } from '../../ui/PullRequestStateIcon';
+import { PULL_REQUEST_STATE_LOOK } from '../../ui/document-state';
 
 /** Refresh step of the ages, in milliseconds. */
 const AGE_RESOLUTION_MS = 60_000;
@@ -57,8 +59,11 @@ function ProjectSessionRow({ session, now }: { session: SessionSummary; now: num
             )}
             {session.pullRequest !== null && (
               <span className="flex flex-none items-center gap-1 text-ink-2">
-                <Icon name="pull-request" size={14} className="text-green" />#
-                {session.pullRequest.number}
+                <PullRequestStateIcon state={session.pullRequest.state} size={14} />
+                <span className="sr-only">
+                  {PULL_REQUEST_STATE_LOOK[session.pullRequest.state].label} pull request{' '}
+                </span>
+                #{session.pullRequest.number}
               </span>
             )}
           </span>

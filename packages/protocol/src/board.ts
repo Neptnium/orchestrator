@@ -379,8 +379,13 @@ export const BoardCardSchema = z.object({
   driver: AgentDriverIdSchema,
   /** Worker branch, or null when it has none yet. */
   branch: z.string().nullable(),
-  /** Number and page of the pull request, or null. */
-  pullRequest: z.object({ number: z.int().min(1), url: z.string() }).nullable(),
+  /**
+   * Number and page of the pull request, or null; its state for the card's
+   * icon (optional: absent from older servers).
+   */
+  pullRequest: z
+    .object({ number: z.int().min(1), url: z.string(), state: PullRequestStateSchema.optional() })
+    .nullable(),
   stage: BoardStageSchema,
   state: BoardStateSchema,
   latestWorkerReport: WorkerReportSchema.optional(),
@@ -471,7 +476,11 @@ export function buildBoard(projectId: string, sessions: readonly BoardSessionSou
       pullRequest:
         session.pullRequest === null
           ? null
-          : { number: session.pullRequest.number, url: session.pullRequest.url },
+          : {
+              number: session.pullRequest.number,
+              url: session.pullRequest.url,
+              state: session.pullRequest.state,
+            },
       stage: placement.stage,
       state: placement.state,
       ...(session.latestWorkerReport === undefined
