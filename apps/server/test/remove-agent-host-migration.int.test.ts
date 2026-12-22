@@ -103,14 +103,6 @@ it('returns hosted sessions to their sandbox and drops what only the agent host 
       [hostedClaude]: 'in_sandbox',
       [inSandbox]: 'in_sandbox',
     });
-    // Only the sandbox started for hosted sessions takes the configured image at its next start.
-    const refresh = await sql<{ id: string; refresh_image: boolean }>`
-      select id, refresh_image from sandboxes`.execute(db);
-    expect(Object.fromEntries(refresh.rows.map((row) => [row.id, row.refresh_image]))).toEqual({
-      [sandboxId]: true,
-      [otherSandboxId]: false,
-    });
-
     const policy = await sql<{ policy: unknown }>`
       select policy from organizations where id = ${organizationId}`.execute(db);
     expect(policy.rows[0]?.policy).toEqual({ allowedAgents: ['fake'] });

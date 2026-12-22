@@ -198,16 +198,13 @@ it('wakes on the retained workspace without remounting a revoked organization lo
   );
 });
 
-it('wakes a sandbox provisioned for the removed agent host mode on the configured image, with the credential', async () => {
-  const { id, sandboxId, sleeping } = await asleep('formerly hosted');
-  const configured = sleeping.image;
-  // What provisioning for a hosted session left: no credential key, a token
-  // without the credential scope but with the retired agent_host one, and an
-  // image (here an older version) whose runner still runs the mode, which
-  // the migration marked `refresh_image`.
+it('wakes a sandbox provisioned for the removed agent host mode with the in-sandbox credential', async () => {
+  const { id, sandboxId } = await asleep('formerly hosted');
+  // What provisioning for a hosted session left: no credential key and a
+  // token without the credential scope but with the retired agent_host one.
   await db
     .updateTable('sandboxes')
-    .set({ agent_credential_key: null, image: 'orch-sandbox:0.0.1', refresh_image: true })
+    .set({ agent_credential_key: null })
     .where('id', '=', sandboxId)
     .execute();
   await db
@@ -220,8 +217,6 @@ it('wakes a sandbox provisioned for the removed agent host mode on the configure
   await tickBoth();
   await waitForSandboxStart(api, id);
   const woken = await sandbox(sandboxId);
-  expect(provider.specs.get(sandboxId)?.image).toBe(configured);
-  expect(woken).toMatchObject({ image: configured, refresh_image: false });
   expect(woken.agent_credential_key).not.toBeNull();
   expect(provider.specs.get(sandboxId)?.env[AGENT_CREDENTIAL_KEY_ENV]).toEqual(expect.any(String));
   const tokens = await db

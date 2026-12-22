@@ -250,21 +250,14 @@ enabled the `agent-host` Compose profile or Helm's `agentHost`, nothing
 changes. Otherwise:
 
 1. Before the upgrade, let the sessions that run on the agent host finish
-   their turn and their sandboxes go idle (asleep), then stop the agent host
-   service (`docker compose --profile agent-host stop agent-host`). A
-   sandbox still running then keeps a runner that waits for the host: its
-   turns fail until it goes idle and wakes again.
-2. Upgrade. The migration removes the mode from every session and marks
-   the sandboxes of the hosted ones: at its next start, such a sandbox takes
-   the image configured now (`ORCH_SANDBOX_AGENTS_IMAGE` when one of its
-   sessions runs a real agent, `ORCH_SANDBOX_IMAGE` otherwise) instead of
-   the one it was created with, whose runner still runs the mode. It starts
-   with the agent credential, and its runner starts the session's own
-   driver. A sandbox with a project image (an image reference or a
-   Dockerfile) keeps it: make sure that image is built on the current
-   sandbox image, or start new sessions. The migration only changes data
-   and adds a column, so the rolling update above works: the mode's column
-   and tables stay for the previous version's replicas, unused by this one,
+   their turn, then stop the agent host service
+   (`docker compose --profile agent-host stop agent-host`). A session that
+   was in hosted mode must be recreated after the upgrade: its sandbox keeps
+   the runner it was started with, which still expects the agent host.
+2. Upgrade. The migration removes the mode from stored sessions, settings,
+   commands and policies. It only changes data, so the rolling update above
+   works: the mode's column and tables stay for the previous version's
+   replicas, unused by this one,
    until a later release removes them. With Compose,
    `docker compose up -d --remove-orphans` removes the stopped `agent-host`
    container, which the new Compose file no longer defines. Helm removes the

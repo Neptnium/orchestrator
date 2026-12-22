@@ -481,13 +481,6 @@ export interface SandboxesTable {
   status: SandboxStatus;
   provider: string;
   image: string;
-  /**
-   * Set by the migration that removed the agent host mode on the sandboxes
-   * of its sessions: their stored image has a runner that still runs that
-   * mode. At its next start, such a sandbox without a custom image takes the
-   * configured image of its sessions' driver, and the flag is cleared.
-   */
-  refresh_image: Generated<boolean>;
   /** Custom image setting captured when creating the session. */
   image_source: ColumnType<
     | Extract<ProjectSandboxImage, { kind: 'image' }>

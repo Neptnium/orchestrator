@@ -431,7 +431,6 @@ export class SandboxesService {
         'status',
         'image',
         'image_source',
-        'refresh_image',
         'resource_cpus',
         'resource_memory_bytes',
         'resources_resized',
@@ -439,12 +438,6 @@ export class SandboxesService {
       .where('id', '=', sandboxId)
       .executeTakeFirst();
     if (snapshot?.status !== expected) return;
-    // A sandbox started for the removed agent host mode has a runner that
-    // still runs it: it takes the configured image (`refresh_image`).
-    const image =
-      snapshot.refresh_image && snapshot.image_source === null
-        ? await this.configuredImage(sandboxId)
-        : snapshot.image;
     const signal = await this.jobs.attemptSignal(this.db, job);
     // Image preparation only touches the shared image cache. A stop can finish
     // while it runs, and the locked lifecycle transaction below decides whether
@@ -452,15 +445,15 @@ export class SandboxesService {
     let buildLog: SandboxBuildLog | undefined;
     const prepare = async () => {
       const { resources } = await this.provisionSettings(this.db, snapshot, false);
-      const built = await this.images.prepare(
-        { ...snapshot, image },
+      const image = await this.images.prepare(
+        snapshot,
         signal,
         (log) => {
           buildLog = log;
         },
         resources,
       );
-      return { image: built, resources };
+      return { image, resources };
     };
     const prepared = await prepare().then(
       (result) => result,
@@ -571,9 +564,9 @@ export class SandboxesService {
                   },
                 }),
           },
-          image === this.config.sandbox.agentsImage,
+          sandbox.image === this.config.sandbox.agentsImage,
           signal,
-          sandbox.image_source?.kind === 'image' ? sandbox.image_source.reference : image,
+          sandbox.image_source?.kind === 'image' ? sandbox.image_source.reference : sandbox.image,
         );
         await this.jobs.assertActive(tx, job, signal);
         await this.provider.start(sandboxId, signal);
@@ -605,7 +598,6 @@ export class SandboxesService {
       const { generation } = await tx
         .updateTable('sandboxes')
         .set({
-          ...(sandbox.refresh_image ? { image, refresh_image: false } : {}),
           status: 'starting',
           wake_attempt_id: wakeAttemptId,
           wake_session_id: wakeAttemptId === null ? null : sandbox.wake_session_id,
@@ -2847,24 +2839,6 @@ export class SandboxesService {
   private connectTimedOut(sandbox: SandboxRow): boolean {
     const started = sandbox.started_at?.getTime() ?? sandbox.created_at.getTime();
     return Date.now() - started > this.config.sandbox.runnerConnectTimeoutSeconds * 1000;
-  }
-
-  /**
-   * The configured image for the sessions of a sandbox: the agents image
-   * when one of them runs a real agent, the base image otherwise.
-   *
-   * @param sandboxId - The sandbox.
-   * @returns The image reference to start it with.
-   */
-  private async configuredImage(sandboxId: string): Promise<string> {
-    const drivers = await this.db
-      .selectFrom('sessions')
-      .select('driver')
-      .where('sandbox_id', '=', sandboxId)
-      .execute();
-    return drivers.some(({ driver }) => driver !== 'fake')
-      ? this.config.sandbox.agentsImage
-      : this.config.sandbox.image;
   }
 
   private lock(tx: Tx, sandboxId: string, skipLocked = false): Promise<SandboxRow | undefined> {
