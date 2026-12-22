@@ -1738,7 +1738,7 @@ export interface ArtifactPublicationsTable {
 export interface RunnerImageCapabilitiesTable {
   /** Configured image reference (`sandboxes.image`), not a resolved digest. */
   image: string;
-  /** Capabilities of the last hello of a sandbox running this image. */
+  /** Every capability a runner of this image announced (a union: never shrinks). */
   capabilities: string[];
   announced_at: GeneratedTimestamp;
 }

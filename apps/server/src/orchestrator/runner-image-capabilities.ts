@@ -26,7 +26,16 @@ export const RETIRED_PROMPT_RUNNER_IMAGES_WARNING =
  * Only for a sandbox that runs the configured image itself: a sandbox with a
  * project image (`image_source`) keeps the configured reference in
  * `sandboxes.image` but runs another image, so its runner says nothing about
- * the configured one. The last hello wins, so a rebuilt tag is learned again.
+ * the configured one.
+ *
+ * Announcements are merged: a capability announced once stays. A tag can be
+ * rebuilt while containers of its former build still run, and the hello of
+ * such an older runner must not make the record worse. The server keeps no
+ * image ID per sandbox (the Kubernetes provider resolves none), so it cannot
+ * tie an announcement to a build; it keys by the tag and treats it as
+ * supported once any runner on it announced support. If the build that
+ * actually runs lacks it, the gateway's check of the connected runner before
+ * the first prompt still refuses it (a failed worker start, with a notice).
  *
  * @param db - Connection or transaction.
  * @param image - Configured image reference of the sandbox.
@@ -42,7 +51,11 @@ export async function recordRunnerImageCapabilities(
     .values({ image, capabilities: [...capabilities] })
     .onConflict((conflict) =>
       conflict.column('image').doUpdateSet({
-        capabilities: (eb) => eb.ref('excluded.capabilities'),
+        capabilities: sql<string[]>`array(
+          select distinct capability
+          from unnest(runner_image_capabilities.capabilities || excluded.capabilities) as capability
+          order by capability
+        )`,
         announced_at: sql<Date>`now()`,
       }),
     )
@@ -79,9 +92,10 @@ export async function readRunnerImageCapabilities(
  * the first prompt, and a refused first prompt ends as a failed worker start
  * with a notice to the orchestrator. Refusing unknown images instead would
  * block every first worker of a new installation or a new image tag. An
- * image whose last announcement lacks the capability is refused at once.
+ * image none of whose runners ever announced the capability is refused at
+ * once.
  *
- * @param capabilities - Last announcement of the image, or undefined when
+ * @param capabilities - Merged announcements of the image, or undefined when
  *   it was never seen.
  * @returns The decision.
  */

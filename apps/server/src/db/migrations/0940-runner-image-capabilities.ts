@@ -5,8 +5,9 @@ import type { Db } from '../database.js';
  * Remembers what the runner of each configured sandbox image announced at
  * its last hello, replacing `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES`: the
  * server checks it before it starts a worker whose first prompt comes from
- * an orchestrator. One row per image reference, overwritten at each hello of
- * a sandbox that runs that image (a rebuilt tag updates it).
+ * an orchestrator. One row per image reference: the union of what its
+ * runners announced, so a capability seen once stays (a rebuilt tag can
+ * have older containers still running, whose hellos must not erase it).
  * @param db - Database in the migration transaction.
  */
 export async function up(db: Db): Promise<void> {

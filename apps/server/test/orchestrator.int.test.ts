@@ -282,10 +282,11 @@ function okOf<O extends OrchestratorToolOp>(
 }
 
 /**
- * A current runner of the configured image announces its capabilities. A test
- * connects an older runner on the same test image, which teaches the server
- * that the image lacks `orchestrator.prompts`; this restores what the image's
- * runners announce, so only the older runner's own connection lacks it.
+ * A current runner of the configured image announces its capabilities. Some
+ * tests connect an older runner on the shared test image; when it is the
+ * first runner of that image the file has seen (a test run alone), the image
+ * would count as lacking `orchestrator.prompts`. This makes the image's
+ * support known, so only the older runner's own connection lacks it.
  */
 async function currentRunnerAnnounces(): Promise<void> {
   await recordRunnerImageCapabilities(db, config.sandbox.image, CAPABILITIES);
@@ -1173,6 +1174,41 @@ describe('orchestrator tools', () => {
     }
   });
 
+  it('keeps an image supported when an older container of its rebuilt tag reconnects', async () => {
+    const { lead } = await startOrchestrator();
+    const image = config.sandbox.image;
+    const tag = `rebuilt-runner-${randomUUID().slice(0, 8)}`;
+    const sandboxes = server.app.get(SandboxesService);
+    const sandboxId = lead.runner.sandboxId;
+    const { generation } = await db
+      .selectFrom('sandboxes')
+      .select('generation')
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    await sql`update sandboxes set image = ${tag} where id = ${sandboxId}`.execute(db);
+    // The old build announces no support; the rebuilt one does; then a
+    // container of the old build reconnects.
+    for (const announced of [['orchestrator.tools'], CAPABILITIES, ['orchestrator.tools']]) {
+      expect(
+        await sandboxes.runnerConnected({ sandboxId, generation }, announced, randomUUID()),
+      ).toBe(true);
+    }
+    const row = await db
+      .selectFrom('runner_image_capabilities')
+      .select('capabilities')
+      .where('image', '=', tag)
+      .executeTakeFirstOrThrow();
+    expect(row.capabilities).toContain('orchestrator.prompts');
+    // A worker on that tag is not refused before it starts.
+    const other = await startOrchestrator();
+    config.sandbox.image = tag;
+    try {
+      expect(codeOf(await other.lead.ask(creation()))).toBe('ok');
+    } finally {
+      config.sandbox.image = image;
+    }
+  });
+
   it('remembers what the runner of a configured image announced, never of a project image', async () => {
     const { lead } = await startOrchestrator();
     const announced = () =>
@@ -1187,7 +1223,7 @@ describe('orchestrator tools', () => {
         .select('capabilities')
         .where('image', '=', config.sandbox.image)
         .executeTakeFirstOrThrow(),
-    ).toEqual({ capabilities: CAPABILITIES });
+    ).toEqual({ capabilities: expect.arrayContaining(CAPABILITIES) as unknown });
     const sandboxId = lead.runner.sandboxId;
     const { generation } = await db
       .selectFrom('sandboxes')
@@ -1218,8 +1254,10 @@ describe('orchestrator tools', () => {
     expect(
       await sandboxes.runnerConnected({ sandboxId, generation }, CAPABILITIES, randomUUID()),
     ).toBe(true);
-    // The last hello wins.
-    expect(await announced()).toEqual([{ image: 'learned-runner', capabilities: CAPABILITIES }]);
+    // Announcements are merged.
+    expect(await announced()).toEqual([
+      { image: 'learned-runner', capabilities: [...CAPABILITIES].sort() },
+    ]);
   });
 
   it.each(['missing capability', 'rejected prompt'])(
