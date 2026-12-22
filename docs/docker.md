@@ -517,17 +517,35 @@ or an IP address, each allowing ports 80 and 443, or the one port of
 bare `*` and `*.tld` are refused. A destination is allowed when one rule of
 these matches:
 
-1. the installation's list, `ORCH_EGRESS_ALLOWLIST`: comma- or
-   space-separated; unset, empty or the word `default` stands for the
-   built-in list (`DEFAULT_EGRESS_ALLOWLIST`: the npm, PyPI, crates.io, Go,
-   RubyGems and Maven registries, nodejs.org, Debian's archive, github.com
-   and its download hosts, gitlab.com, and the Anthropic and OpenAI APIs
-   Claude Code and Codex use), so `default,pkgs.example.com` adds a host;
+1. the installation's allowed hosts, in Settings › Network (instance
+   administrators, `GET` and `PUT /api/settings/network`): the built-in
+   list (`DEFAULT_EGRESS_ALLOWLIST`: the npm, PyPI, crates.io, Go, RubyGems
+   and Maven registries, nodejs.org, Debian's archive, github.com and its
+   download hosts, gitlab.com, and the Anthropic and OpenAI APIs Claude Code
+   and Codex use), which an administrator can switch off, and the rules
+   they add (up to 1,000). A change applies to the next connection;
 2. the configured git hosts: the GitHub App's repository and API hosts and
    the base URL of every source control connection;
 3. the host of each session's repository (the project's own repository);
 4. each session's project additions, `ProjectSettings.egress.allowedHosts`
    (`PATCH /api/projects/:id`, up to 100 rules; no settings tab yet).
+
+The organization's policy limits what projects add: Settings › Network,
+"Project rules", holds "Require restricted egress", the hosts projects may
+add, and the MCP servers they may declare.
+
+#### From `ORCH_EGRESS_ALLOWLIST`
+
+The variable held the installation's list until the Network page: comma- or
+space-separated rules, where unset, empty or the word `default` stands for
+the built-in list (`default,pkgs.example.com` adds a host, `pkgs.example.com`
+alone replaces the list). At the first start of a server with the page, the
+list is imported into the settings store, once: the word `default` becomes
+the built-in list switched on, the other rules the added ones, so the
+decisions stay the same (docs/settings-store.md). The variable is then no
+longer read, and the server logs a warning while it is still set to another
+value than the one in effect. Until the import has succeeded (it is retried
+at each start), the variable keeps deciding, and the page says so.
 
 ### In the sandbox
 
