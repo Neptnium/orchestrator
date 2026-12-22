@@ -1,5 +1,7 @@
 import {
+  type InstallationSettingArea,
   type InstallationSettingField,
+  type InstallationSettingSource,
   type InstallationSettingKey,
   type InstallationSettings,
   type InstallationSettingValue,
@@ -7,10 +9,9 @@ import {
   type Me,
 } from '@app/protocol';
 import { type AuditEntry, type AuditOrigin, userActor } from '../audit/audit-record.js';
+import { sql } from 'kysely';
 import type { DbOrTx, Tx } from '../db/database.js';
 import {
-  readImportedAreas,
-  readInstallationSettings,
   resetInstallationSetting,
   sameSettingValue,
   writeInstallationSetting,
@@ -37,17 +38,19 @@ export async function readInstallationSettingFields<Key extends InstallationSett
   db: DbOrTx,
   environment: Pick<InstallationSettings, Key>,
 ): Promise<{ [K in Key]: InstallationSettingField<InstallationSettings[K]> }> {
-  const snapshot = await readInstallationSettings(db);
-  const imported = await readImportedAreas(db);
+  const keys = Object.keys(environment) as Key[];
+  const { rows, imported } = await readRowsAndMarks(db, keys);
   const fields: Partial<Record<Key, InstallationSettingField<unknown>>> = {};
-  for (const key of Object.keys(environment) as Key[]) {
-    const { area, defaultValue } = installationSettingDefinition(key);
-    const row = snapshot.stored.get(key);
-    const stored = row !== undefined && !snapshot.invalid.includes(key) ? row : undefined;
+  for (const key of keys) {
+    const { area, defaultValue, schema } = installationSettingDefinition(key);
+    const row = rows.get(key);
+    // A value its schema refuses (a newer version's, or written by hand) counts as no row.
+    const parsed = row === undefined ? undefined : schema.safeParse(row.value);
+    const stored = parsed?.success === true && row !== undefined ? row : undefined;
     const decided = stored?.source === 'user' || stored?.source === 'imported';
     if (decided || imported.has(area)) {
       fields[key] = {
-        value: snapshot.values[key],
+        value: parsed?.success === true ? parsed.data : defaultValue,
         defaultValue,
         source: stored?.source ?? 'default',
       };
@@ -61,6 +64,52 @@ export async function readInstallationSettingFields<Key extends InstallationSett
     }
   }
   return fields as { [K in Key]: InstallationSettingField<InstallationSettings[K]> };
+}
+
+/**
+ * Reads the rows of some settings and the areas marked as imported in one
+ * statement, so they come from one moment.
+ *
+ * @remarks
+ * Two statements could straddle another server's import (its rows and its
+ * mark commit together): the old rows with the new mark would make the
+ * defaults apply instead of the environment's or the imported values.
+ * @param db - Database or transaction.
+ * @param keys - The settings.
+ * @returns The stored rows by key, and the marked areas.
+ */
+async function readRowsAndMarks(
+  db: DbOrTx,
+  keys: readonly InstallationSettingKey[],
+): Promise<{
+  rows: Map<InstallationSettingKey, { value: unknown; source: InstallationSettingSource }>;
+  imported: Set<InstallationSettingArea>;
+}> {
+  const { rows } = await sql<{
+    key: InstallationSettingKey | null;
+    value: unknown;
+    source: InstallationSettingSource | null;
+    area: InstallationSettingArea | null;
+  }>`
+    select key, value, source, null::text as area
+      from installation_settings
+     where key in (${sql.join(keys)})
+    union all
+    select null, null, null, area
+      from installation_settings_imports
+  `.execute(db);
+  const stored = new Map<
+    InstallationSettingKey,
+    { value: unknown; source: InstallationSettingSource }
+  >();
+  const imported = new Set<InstallationSettingArea>();
+  for (const row of rows) {
+    if (row.area !== null) imported.add(row.area);
+    else if (row.key !== null && row.source !== null) {
+      stored.set(row.key, { value: row.value, source: row.source });
+    }
+  }
+  return { rows: stored, imported };
 }
 
 /** One change a settings page saves: a new value, or `null` for the default. */

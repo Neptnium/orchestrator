@@ -8,10 +8,11 @@ import {
   SIGN_IN_SETTINGS_PATH,
   type SignInSettings,
 } from '@app/protocol';
-import { sql } from 'kysely';
+import { type KyselyPlugin, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readInstallationSettingFields } from '../src/auth/installation-setting-page.js';
 import { readModelAccessRouting } from '../src/model-gateway/model-routing-settings.js';
-import { type Db, createDatabase } from '../src/db/database.js';
+import { type Db, createDatabase, migrateToLatest } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -274,4 +275,51 @@ describe('a first start whose import fails', () => {
       await isolated.drop();
     }
   }, 30_000);
+});
+
+describe('an import committed by another server during a read', () => {
+  // A server whose own import timed out reads the settings while another
+  // server commits the import (the imported row and the area's mark in one
+  // transaction). Each read must see one side of that commit: before it,
+  // the environment's 12 hours; after it, the imported 12 hours. Never the
+  // old rows with the new mark, which gives the default 720.
+  it('sees the rows and the mark of one moment', async () => {
+    const isolated = await createTestDatabase();
+    const setup = createDatabase(isolated.url);
+    let committed = false;
+    const importBetweenQueries: KyselyPlugin = {
+      transformQuery: ({ node }) => node,
+      transformResult: async ({ result }) => {
+        if (!committed) {
+          committed = true;
+          await setup.transaction().execute(async (tx) => {
+            await tx
+              .insertInto('installation_settings')
+              .values({
+                key: 'signIn.sessionHours',
+                value: JSON.stringify(12),
+                source: 'imported',
+                updated_by: null,
+              })
+              .execute();
+            await tx
+              .insertInto('installation_settings_imports')
+              .values({ area: 'signIn' })
+              .execute();
+          });
+        }
+        return result;
+      },
+    };
+    const reader = setup.withPlugin(importBetweenQueries);
+    try {
+      await migrateToLatest(setup);
+      const fields = await readInstallationSettingFields(reader, { 'signIn.sessionHours': 12 });
+      expect(committed).toBe(true);
+      expect(fields['signIn.sessionHours'].value).toBe(12);
+    } finally {
+      await setup.destroy();
+      await isolated.drop();
+    }
+  });
 });
