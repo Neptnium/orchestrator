@@ -1310,6 +1310,20 @@ export class FakeGitHub {
   ): Reply {
     const { auth } = call;
     if (auth.kind === 'rejected') return { status: 401, body: { message: auth.message } };
+    if (auth.kind === 'none' && call.request.method === 'GET') {
+      // Like GitHub: anyone reads a public repository; a private one is a 404.
+      const open = this.findRepository(owner, name);
+      if (open === undefined || open.private) return notFound();
+      this.anonymousReads += 1;
+      return run(open, {
+        token: '',
+        installationId: 0,
+        repositoryIds: [open.id],
+        permissions: { metadata: 'read', contents: 'read', pull_requests: 'read', issues: 'read' },
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        revoked: false,
+      });
+    }
     if (auth.kind !== 'installation') {
       return { status: 401, body: { message: 'Requires authentication' } };
     }
@@ -1847,6 +1861,9 @@ export class FakeGitHub {
     pull.draft = query.includes('convertPullRequestToDraft');
     return { status: 200, body: { data: { pullRequest: { id: String(variables.id) } } } };
   }
+
+  /** Reads answered without a credential (public repositories). */
+  anonymousReads = 0;
 
   private findRepository(owner: string, name: string): FakeRepository | undefined {
     return this.repositories.find(

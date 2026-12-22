@@ -73,7 +73,10 @@ export interface GitLabRequest {
   query?: Record<string, string | number | undefined>;
   /** JSON body. */
   body?: unknown;
-  /** The OAuth access token (`Authorization: Bearer`). Secret. */
+  /**
+   * The OAuth access token (`Authorization: Bearer`). Secret. Empty: no
+   * header, a read of public data.
+   */
   token: string;
   /** Aborts the call, waits included. */
   signal?: AbortSignal;
@@ -312,9 +315,10 @@ export class GitLabHttp {
   ): Promise<Attempt> {
     const headers: Record<string, string> = {
       accept: 'application/json',
-      authorization: `Bearer ${request.token}`,
       'user-agent': this.userAgent,
     };
+    // An empty token reads public data without a credential.
+    if (request.token !== '') headers.authorization = `Bearer ${request.token}`;
     if (request.body !== undefined) headers['content-type'] = 'application/json';
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const signal =

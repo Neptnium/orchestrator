@@ -155,8 +155,11 @@ export type TrackerIssueComment = z.infer<typeof TrackerIssueCommentSchema>;
  * labels, assignees and first comments.
  */
 export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
-  /** Tracker kind, for the provider link's label. */
-  provider: IssueTrackerProviderSchema,
+  /**
+   * Tracker kind, for the provider link's label; `gitlab` for an issue of a
+   * public GitLab project read without a connection.
+   */
+  provider: z.enum([...IssueTrackerProviderSchema.options, 'gitlab']),
   /** Plain text or Markdown description, cut at {@link MAX_ISSUE_DOCUMENT_TEXT}. */
   body: z.string().max(MAX_ISSUE_DOCUMENT_TEXT),
   /** Label names. */

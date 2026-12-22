@@ -7,9 +7,15 @@ import {
   type SessionIssueDocument,
   SessionIssueDocumentSchema,
 } from '@app/protocol';
+import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
+import { GitHostError } from '../git-host/git-host-provider.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { DocumentReadCache, rateLimitProblem } from '../pull-requests/document-read-cache.js';
+import {
+  PublicRepositoryReader,
+  servedByNoConnection,
+} from '../source-control/public-repository-reader.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import type { IssueTrackerProvider, TrackerIssueDetail } from './issue-tracker-provider.js';
 import { IssueTrackersService, readProblem } from './issue-trackers.service.js';
@@ -40,6 +46,14 @@ function isoTime(value: string | null): string | null {
   if (value === null) return null;
   const time = Date.parse(value);
   return Number.isNaN(time) ? null : new Date(time).toISOString();
+}
+
+/** How an issue was read, when not through a connection. */
+interface PublicMeta {
+  /** Read without a credential from the public repository. */
+  publicRead?: true;
+  /** The repository's host kind, for the provider link. */
+  provider?: 'github' | 'gitlab';
 }
 
 async function issueDetail(
@@ -84,12 +98,17 @@ function findIssue(client: IssueTrackerProvider, ref: string, signal: AbortSigna
 @Injectable()
 export class IssueDetailService {
   private readonly cache = new DocumentReadCache<SessionIssueDocument>();
+  private readonly logger: JsonLogger;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(IssueTrackersService) private readonly trackers: IssueTrackersService,
     @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
-  ) {}
+    @Inject(PublicRepositoryReader) private readonly publicReader: PublicRepositoryReader,
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('issue-trackers');
+  }
 
   /**
    * Reads a session's linked issue.
@@ -125,22 +144,35 @@ export class IssueDetailService {
     if (scope === undefined) throw new NotFoundException('Issue not found');
     if (/^\d+$/.test(ref) && session.repoUrl !== null) {
       const repoUrl = session.repoUrl;
+      const read: PublicMeta = {};
       return this.load(
         [session.id, repoUrl, ref],
         `github:${URL.parse(repoUrl)?.host ?? repoUrl}`,
         'github',
-        (signal) =>
-          this.sourceControl.useRepository(
-            repoUrl,
-            scope.organization_id,
-            ({ provider, canonical }) => {
-              const client = provider.issueTracker?.(canonical);
-              if (client === undefined) throw new NotFoundException('Issue tracker unavailable');
-              return findIssue(client, ref, signal);
-            },
-            signal,
-            'github',
-          ),
+        async (signal) => {
+          try {
+            return await this.sourceControl.useRepository(
+              repoUrl,
+              scope.organization_id,
+              ({ provider, canonical }) => {
+                const client = provider.issueTracker?.(canonical);
+                if (client === undefined) throw new NotFoundException('Issue tracker unavailable');
+                return findIssue(client, ref, signal);
+              },
+              signal,
+              'github',
+            );
+          } catch (error) {
+            // A public repository no connection serves: read without a credential.
+            if (!servedByNoConnection(error)) throw error;
+            const target = await this.publicReader.target(repoUrl);
+            if (target === null) throw error;
+            read.publicRead = true;
+            read.provider = target.provider;
+            return this.publicReader.issue(target, Number(ref), signal);
+          }
+        },
+        read,
       );
     }
     const tracker = await this.db
@@ -186,6 +218,7 @@ export class IssueDetailService {
     host: string,
     provider: IssueTrackerKind,
     read: (signal: AbortSignal) => Promise<TrackerIssueDetail | null>,
+    meta: PublicMeta = {},
   ): Promise<SessionIssueDocument> {
     try {
       return await this.cache.get(JSON.stringify(identity), host, async () => {
@@ -197,7 +230,8 @@ export class IssueDetailService {
           title: secrets.redact(issue.title),
           url: secrets.redact(issue.url),
           status: issue.status === null ? null : secrets.redact(issue.status),
-          provider,
+          provider: meta.provider ?? provider,
+          ...(meta.publicRead === true ? { publicRead: true } : {}),
           body: documentText(issue.body),
           labels: issue.labels.slice(0, 50).map((label) => secrets.redact(label).slice(0, 100)),
           assignees: issue.assignees.slice(0, 20).map((name) => name.slice(0, 200)),
@@ -222,6 +256,12 @@ export class IssueDetailService {
         });
       });
     } catch (error) {
+      if (!(error instanceof HttpException)) {
+        this.logger.warn('issue read failed', {
+          provider: meta.provider ?? provider,
+          kind: error instanceof GitHostError ? error.kind : 'other',
+        });
+      }
       // A tracker asking to wait is a 429 with the wait, not a failure.
       throw rateLimitProblem(error) ?? readProblem(error);
     }

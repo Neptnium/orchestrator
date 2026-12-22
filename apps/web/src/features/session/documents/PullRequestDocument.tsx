@@ -1,11 +1,13 @@
-import type {
-  CheckState,
-  PullRequestDetail,
-  PullRequestFile,
-  PullRequestReviewState,
-  SessionDetail,
+import {
+  type CheckState,
+  type PullRequestDetail,
+  type PullRequestFile,
+  type PullRequestReviewState,
+  type SessionDetail,
+  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { ApiRequestError, errorMessage } from '../../../lib/http';
 import { formatRelativeTime } from '../../../lib/format';
@@ -378,7 +380,15 @@ export function PullRequestDocumentView({
         <PanelMessage
           icon="file"
           title="Pull request not found"
-          description="The pull request is unavailable in this repository."
+          description="It does not exist in this repository, or the repository is private and not connected: connect it in Settings › Source control."
+          action={
+            <Link
+              to={SOURCE_CONTROL_SETTINGS_PAGE_PATH}
+              className="text-secondary text-ink-2 underline underline-offset-[3px] hover:text-ink mobile:py-3"
+            >
+              Settings › Source control
+            </Link>
+          }
         />
       );
     }
@@ -407,7 +417,7 @@ export function PullRequestDocumentView({
         <PullRequestHeader
           pr={pr}
           actions={
-            own
+            own && document.data?.publicRead !== true
               ? (headerActions ??
                 (session === undefined ? undefined : (
                   <MergeControl session={session} pullRequest={pr} />
@@ -415,6 +425,13 @@ export function PullRequestDocumentView({
               : undefined
           }
         />
+        {document.data?.publicRead === true && (
+          <p role="note" className={`${QUIET} mb-4`}>
+            Read from the public repository: no source control connection serves it, so merging,
+            reviews and comments are not available here. Connect the repository in Settings › Source
+            control to use them.
+          </p>
+        )}
         <div className="flex min-w-0 flex-col gap-6 @3xl:flex-row-reverse @3xl:items-start">
           {own && <SideColumn pr={pr} sessionId={sessionId} onOpenDocument={onOpenDocument} />}
           <div className="flex min-w-0 flex-1 flex-col gap-4">

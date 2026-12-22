@@ -242,6 +242,18 @@ export interface FakeProject {
   mergeMethod?: string;
   /** `never`, `always`, `default_on` or `default_off` (default). */
   squashOption?: string;
+  /** Issues, read without a credential on a public project. */
+  issues?: FakeGitLabIssue[];
+}
+
+/** An issue of a fake project. */
+export interface FakeGitLabIssue {
+  id: number;
+  iid: number;
+  title: string;
+  description: string;
+  state: 'opened' | 'closed';
+  labels: string[];
 }
 
 /** One request the fake received. */
@@ -968,7 +980,7 @@ export class FakeGitLab {
 
   private route(call: Call): Reply {
     const { auth } = call;
-    if (auth.kind === 'none') return { status: 401, body: { message: '401 Unauthorized' } };
+    if (auth.kind === 'none') return this.anonymous(call);
     if (auth.kind === 'rejected') {
       return {
         status: 401,
@@ -1732,6 +1744,50 @@ export class FakeGitLab {
       : (this.projects.find((project) => project.path.toLowerCase() === idOrPath.toLowerCase()) ??
           this.projectAliases.get(idOrPath.toLowerCase()));
   }
+
+  /**
+   * GitLab without a credential: reads of a public project's merge requests
+   * and issues; anything else, or a project that is not public, as GitLab
+   * answers it (404 for a project it hides, 401 otherwise).
+   */
+  private anonymous(call: Call): Reply {
+    const [first, second, third, fourth, fifth] = call.segments;
+    if (call.request.method !== 'GET' || first !== 'projects' || second === undefined) {
+      return { status: 401, body: { message: '401 Unauthorized' } };
+    }
+    const project = this.findProject(second);
+    if (project === undefined || project.visibility !== 'public') {
+      return notFound('404 Project Not Found');
+    }
+    this.anonymousReads += 1;
+    if (third === 'merge_requests' && fourth !== undefined && fifth === undefined) {
+      const merge = project.mergeRequests.find((candidate) => candidate.iid === Number(fourth));
+      return merge === undefined
+        ? notFound('404 Not found')
+        : { status: 200, body: this.mergeJson(project, merge, true) };
+    }
+    if (third === 'issues' && fourth !== undefined && fifth === undefined) {
+      const issue = project.issues?.find((candidate) => candidate.iid === Number(fourth));
+      return issue === undefined
+        ? notFound('404 Not found')
+        : {
+            status: 200,
+            body: {
+              ...issue,
+              web_url: `${this.web}/${project.path}/-/issues/${String(issue.iid)}`,
+              assignees: [],
+              author: { username: 'reporter' },
+              created_at: '2026-12-01T00:00:00.000Z',
+              updated_at: '2026-12-02T00:00:00.000Z',
+              user_notes_count: 3,
+            },
+          };
+    }
+    return { status: 401, body: { message: '401 Unauthorized' } };
+  }
+
+  /** Reads answered without a credential (public projects). */
+  anonymousReads = 0;
 
   private levelOf(user: FakeGitLabUser, project: FakeProject): number {
     return project.members.get(user.id) ?? 0;

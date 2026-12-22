@@ -47,7 +47,7 @@ declare module '../../contracts.ts' {
      * What `GET /api/sessions/:id/pull-request/document` answers; the sample
      * description and files when absent.
      */
-    documentPullRequest?: 'error' | 'no-files' | 'empty';
+    documentPullRequest?: 'error' | 'no-files' | 'empty' | 'public';
     /** Replays the adjacent PR and issue links in the BeamVoice example. */
     beamVoiceLinks?: boolean;
   }
@@ -81,7 +81,9 @@ function issueResponse(sessionId: string, scenario: 'long' | 'error' | 'gone' | 
  * @param scenario - Mock option.
  * @returns The response.
  */
-function documentResponse(scenario: 'error' | 'no-files' | 'empty' | undefined): MockResponse {
+function documentResponse(
+  scenario: 'error' | 'no-files' | 'empty' | 'public' | undefined,
+): MockResponse {
   switch (scenario) {
     case 'error':
       return error(
@@ -93,6 +95,9 @@ function documentResponse(scenario: 'error' | 'no-files' | 'empty' | undefined):
       return json(200, { ...samplePullRequestDocument, files: null });
     case 'empty':
       return json(200, { ...samplePullRequestDocument, body: '', files: [] });
+    case 'public':
+      // Read without a connection: the view is read-only.
+      return json(200, { ...samplePullRequestDocument, publicRead: true });
     default:
       return json(200, samplePullRequestDocument);
   }

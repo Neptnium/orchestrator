@@ -1,5 +1,10 @@
-import { IssueDocumentRefSchema, type IssueTrackerKind } from '@app/protocol';
+import {
+  IssueDocumentRefSchema,
+  type IssueTrackerKind,
+  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+} from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { errorMessage } from '../../../lib/http';
 import { formatRelativeTime } from '../../../lib/format';
 import { Icon } from '../../../ui/Icon';
@@ -10,8 +15,9 @@ import { IssueGlyph } from './DocumentTabs';
 import { sessionIssueQuery } from './queries';
 
 /** Display names of the trackers, for the provider link. */
-const PROVIDER_NAMES: Readonly<Record<IssueTrackerKind, string>> = {
+const PROVIDER_NAMES: Readonly<Record<IssueTrackerKind | 'gitlab', string>> = {
   github: 'GitHub',
+  gitlab: 'GitLab',
   jira: 'Jira',
   linear: 'Linear',
 };
@@ -62,7 +68,15 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
         <PanelMessage
           icon="info"
           title="Issue not found"
-          description="The issue is unavailable in this repository or its linked tracker."
+          description="It does not exist in this repository or its linked tracker, or the repository is private and not connected: connect it in Settings › Source control."
+          action={
+            <Link
+              to={SOURCE_CONTROL_SETTINGS_PAGE_PATH}
+              className="text-secondary text-ink-2 underline underline-offset-[3px] hover:text-ink mobile:py-3"
+            >
+              Settings › Source control
+            </Link>
+          }
         />
       );
     }
@@ -96,6 +110,11 @@ export function IssueDocument({ sessionId, issueRef }: IssueDocumentProps) {
           <h2 className="m-0 text-title font-semibold [overflow-wrap:anywhere] text-ink">
             {issue.title}
           </h2>
+          {issue.publicRead === true && (
+            <p role="note" className="m-0 text-secondary text-ink-3">
+              Read from the public repository: no source control connection serves it.
+            </p>
+          )}
           <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary text-ink-3">
             {issue.author !== null && <span className="text-ink-2">{issue.author}</span>}
             {issue.createdAt !== null && (
