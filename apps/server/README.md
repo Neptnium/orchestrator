@@ -866,10 +866,10 @@ Settings, every server with the same (`deploy/compose/.env.example`):
 
 | Variable                             | Default        | Meaning                                                                             |
 | ------------------------------------ | -------------- | ----------------------------------------------------------------------------------- |
-| `ORCH_EVENT_BUS`                     | `memory`       | `redis` for several servers                                                         |
-| `ORCH_REDIS_URL`                     |                | `redis://` or `rediss://` URL; its password is a redacted secret                    |
-| `ORCH_BLOB_STORE`                    | `local`        | `s3` for several servers                                                            |
-| `ORCH_S3_BUCKET`                     |                | Existing bucket; checked at start (`HeadBucket`)                                    |
+| `ORCH_EVENT_BUS`                     |                | Deprecated: `ORCH_REDIS_URL` selects Redis; a contradicting value warns             |
+| `ORCH_REDIS_URL`                     |                | Selects Redis (several servers); `redis(s)://` URL, password redacted               |
+| `ORCH_BLOB_STORE`                    |                | Deprecated: `ORCH_S3_BUCKET` selects S3; a contradicting value warns                |
+| `ORCH_S3_BUCKET`                     |                | Selects S3 (several servers); existing bucket, checked at start                     |
 | `ORCH_S3_REGION`                     | `us-east-1`    | Signing region (`auto` for R2)                                                      |
 | `ORCH_S3_ENDPOINT`                   | (AWS S3)       | Endpoint of an S3-compatible service                                                |
 | `ORCH_S3_ACCESS_KEY_ID`, `…_SECRET…` | (SDK chain)    | Key pair, both or neither; the secret key is redacted                               |

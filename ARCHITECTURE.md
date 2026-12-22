@@ -390,8 +390,8 @@ add tests that run the shared contract tests if they exist.
 | ----------------- | ------- | ----------------------------------------------------------------------------------------- | ---------------------------- | ---------------------- |
 | `AgentDriver`     | runner  | `FakeAgentDriver` (default), `ClaudeCodeDriver` (ACP), `CodexDriver` (`codex app-server`) | per session (`driver` field) | more agents            |
 | `SandboxProvider` | server  | `DockerSandboxProvider` (default), `KubernetesSandboxProvider`                            | `ORCH_SANDBOX_PROVIDER`      |                        |
-| `EventBus`        | server  | `InMemoryEventBus` (default), `RedisEventBus`                                             | `ORCH_EVENT_BUS`             | Postgres LISTEN/NOTIFY |
-| `BlobStore`       | server  | `LocalDiskBlobStore` (default), `S3BlobStore` (AWS S3, MinIO, R2)                         | `ORCH_BLOB_STORE`            | more stores            |
+| `EventBus`        | server  | `InMemoryEventBus` (default), `RedisEventBus`                                             | `ORCH_REDIS_URL` set         | Postgres LISTEN/NOTIFY |
+| `BlobStore`       | server  | `LocalDiskBlobStore` (default), `S3BlobStore` (AWS S3, MinIO, R2)                         | `ORCH_S3_BUCKET` set         | more stores            |
 | `GitHostProvider` | server  | `GitHubGitHostProvider` per GitHub App connection, wrapped as a `SourceControlProvider`   | the connection's provider    | GitLab                 |
 
 - **AgentDriver** is shaped around structured events (assistant chunks, tool
@@ -644,7 +644,7 @@ exact.
 ## Several servers
 
 Several servers of one installation can run behind a load balancer, on one
-Postgres. They need `ORCH_EVENT_BUS=redis` and `ORCH_BLOB_STORE=s3`, the same
+Postgres. They need Redis (`ORCH_REDIS_URL`) and S3 (`ORCH_S3_BUCKET`), the same
 settings and `ORCH_INSTANCE_ID`, and each server reachable by the others at
 `ORCH_INTERNAL_URL`. No sticky sessions: any server answers any request. The
 compose profile `multi` runs two (docs/docker.md, "Several servers").

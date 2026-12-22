@@ -769,7 +769,7 @@ The `multi` profile runs two servers on one host, for testing what
 ARCHITECTURE.md, "Several servers", describes. Not a production setup: one
 host, one MinIO drive, no TLS. To start it, uncomment the "Several servers"
 block of `.env.example` in your `.env` (it sets `COMPOSE_PROFILES=multi`,
-`ORCH_EVENT_BUS=redis`, `ORCH_BLOB_STORE=s3` and the MinIO settings), then:
+`ORCH_REDIS_URL`, `ORCH_S3_BUCKET` and the MinIO settings), then:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up --build

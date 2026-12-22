@@ -11,7 +11,12 @@ snapshot() (
 )
 
 backup() (
-  if [ "${ORCH_BLOB_STORE:-local}" != local ]; then
+  blob_store=${ORCH_BLOB_STORE:-}
+  if [ -z "$blob_store" ]; then
+    # Deduced like the server: S3 whenever a bucket is set.
+    if [ -n "${ORCH_S3_BUCKET:-}" ]; then blob_store=s3; else blob_store=local; fi
+  fi
+  if [ "$blob_store" != local ]; then
     echo 'This backup requires the local Compose blob store' >&2
     exit 2
   fi

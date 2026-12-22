@@ -12,7 +12,9 @@ import { S3BlobStore } from './s3-blob-store.js';
 export const S3_USAGE_CONNECTIONS = 4;
 
 /**
- * Builds the blob store selected by `ORCH_BLOB_STORE`.
+ * Builds the blob store: S3 when `ORCH_S3_BUCKET` is set (or the deprecated
+ * `ORCH_BLOB_STORE` says so), the local disk otherwise. Logs the warning of a
+ * contradicting `ORCH_BLOB_STORE`.
  *
  * @remarks
  * The S3 store checks its bucket before it is returned, so a server never
@@ -27,6 +29,7 @@ export const S3_USAGE_CONNECTIONS = 4;
  * @throws Error when the S3 bucket cannot be reached at start.
  */
 export async function createBlobStore(config: AppConfig, logger: JsonLogger): Promise<BlobStore> {
+  if (config.selectorWarnings.blobStore !== null) logger.warn(config.selectorWarnings.blobStore);
   if (config.blob.s3 === null) return new LocalDiskBlobStore(config.blob.dir, config.blob);
   const db = createDatabase(config.databaseUrl, S3_USAGE_CONNECTIONS, logger);
   const store = new S3BlobStore(config.blob.s3, db, config.blob, true);
