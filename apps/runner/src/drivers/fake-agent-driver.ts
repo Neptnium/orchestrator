@@ -143,6 +143,7 @@ export class FakeAgentDriver implements AgentDriver {
       this.gitCommandTimeoutMs,
       ctx.mcp?.servers.map(({ name }) => name) ?? [],
       conversation === undefined ? undefined : join(conversation.directory, `fake-${id}.txt`),
+      ctx.onAgentOptionsRefused,
     );
   }
 }
@@ -184,6 +185,7 @@ class FakeAgentSession implements AgentSession {
    * @param gitCommandTimeoutMs - Deadline of each command of the git flow.
    * @param mcpServerNames - Configured server names, for the MCP list prompt.
    * @param transcript - Disk transcript for the scripted remember and recall prompts.
+   * @param onAgentOptionsRefused - Reports options the scripted agent turns off.
    */
   constructor(
     private readonly workdir: string,
@@ -192,6 +194,7 @@ class FakeAgentSession implements AgentSession {
     private readonly gitCommandTimeoutMs: number,
     private readonly mcpServerNames: readonly string[],
     private readonly transcript?: string,
+    private readonly onAgentOptionsRefused?: DriverSessionContext['onAgentOptionsRefused'],
   ) {}
 
   modelCatalog(): AgentModelCatalog {
@@ -220,6 +223,24 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    if (turn.text.trim() === '[fake:refuse-fast]') {
+      // Accepted at configure, refused later, as Claude Code does.
+      if (this.agentOptions.fastMode === true) {
+        const { fastMode: _refused, ...rest } = this.agentOptions;
+        this.agentOptions = rest;
+        turn.emit({
+          type: 'agent.error',
+          payload: {
+            turnId: turn.turnId,
+            message: 'The fake agent turned fast mode off',
+            code: 'agent_option_refused',
+            fatal: false,
+          },
+        });
+        this.onAgentOptionsRefused?.(['fastMode']);
+      }
+      return { stopReason: 'end_turn', usage: null };
+    }
     if (turn.text.trim() === '[fake:auth-expired]') {
       turn.emit({
         type: 'agent.error',

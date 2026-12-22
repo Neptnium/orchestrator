@@ -18,6 +18,7 @@ import {
   modelGatewayBaseUrl,
   normalizeAgentOptions,
   PULL_REQUEST_REQUEST_TIMEOUT_MS,
+  type AgentOptionName,
   type ApprovalMode,
   type ToolKind,
   type EventPayload,
@@ -254,6 +255,11 @@ export class SessionRuntime {
    * any. A refused change goes back to them (see `applySettings`).
    */
   private appliedSettings: AgentSettings | null = null;
+  /**
+   * Serializes the writers of `pendingComposerEvent` (a configure command's
+   * event and the runtime's own corrections), which share that one slot.
+   */
+  private composerSlot: Promise<void> = Promise.resolve();
   private modelReportsEnabled = false;
   private lastModelReport: AgentModelCatalog | null = null;
   /** Why no agent is running, reported when a prompt arrives anyway. */
@@ -1158,20 +1164,37 @@ export class SessionRuntime {
    * @param onApplied - Runs once the event is ordered before subsequent events.
    * @throws Error if the event could not be written. The command is then resent.
    */
-  private async commitComposerEvent(
+  private commitComposerEvent(
     commandId: string,
     event: NonNullable<SessionStore['state']['pendingComposerEvent']>,
     reply: CommandReply,
     onApplied?: () => void,
   ): Promise<void> {
-    const { state } = this.store;
-    state.pendingComposerEvent = event;
-    await this.recordCommand(commandId);
-    const written = this.emit(event);
-    onApplied?.();
-    if (!(await written)) throw new Error('Could not write the composer event');
-    state.pendingComposerEvent = undefined;
-    reply.ack();
+    return this.inComposerSlot(async () => {
+      const { state } = this.store;
+      state.pendingComposerEvent = event;
+      await this.recordCommand(commandId);
+      const written = this.emit(event);
+      onApplied?.();
+      if (!(await written)) throw new Error('Could not write the composer event');
+      if (state.pendingComposerEvent === event) state.pendingComposerEvent = undefined;
+      reply.ack();
+    });
+  }
+
+  /**
+   * Runs a write of `pendingComposerEvent` after the previous one settled.
+   *
+   * @param work - The write: set the slot, save, append, clear.
+   * @returns What `work` returns; rejects when it does.
+   */
+  private inComposerSlot<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.composerSlot.then(work, work);
+    this.composerSlot = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /**
@@ -1974,6 +1997,9 @@ export class SessionRuntime {
         onModelsChanged: () => {
           if (this.modelReportsEnabled) void this.reportModels();
         },
+        onAgentOptionsRefused: (names) => {
+          void this.dropRefusedOptions(names);
+        },
         emit: (event) => {
           this.onDriverSessionEvent(event);
         },
@@ -2198,8 +2224,12 @@ export class SessionRuntime {
       });
       // The driver kept its previous selection: record and publish it, so
       // the session (and a later recovery) does not show the refused one.
+      // Unless a newer command changed the settings meanwhile: it stays, and
+      // the next turn applies it.
       if (this.agent === agent && this.appliedSettings !== null) {
-        await this.revertSettings(this.appliedSettings);
+        if (isDeepStrictEqual(this.settings, settings)) {
+          await this.revertSettings(this.appliedSettings);
+        }
         this.attemptedSettings = this.appliedSettings;
         if (this.modelReportsEnabled) await this.reportModels();
         return this.agent === agent;
@@ -2218,23 +2248,73 @@ export class SessionRuntime {
    *
    * @param applied - Settings the driver last applied.
    */
-  private async revertSettings(applied: AgentSettings): Promise<void> {
-    const { session } = this.store.state;
+  private revertSettings(applied: AgentSettings): Promise<void> {
+    return this.inComposerSlot(() => this.writeRevertedSettings(applied));
+  }
+
+  /**
+   * The body of {@link SessionRuntime.revertSettings}, run in the composer slot.
+   *
+   * @param applied - Settings the driver last applied.
+   */
+  private async writeRevertedSettings(applied: AgentSettings): Promise<void> {
+    const { state } = this.store;
+    const { session } = state;
     session.model = applied.model;
     session.effort = applied.effort;
     if (applied.agentOptions === undefined) delete session.agentOptions;
     else session.agentOptions = applied.agentOptions;
-    await this.store.save().catch((error: unknown) => {
-      this.failStorage(error);
-    });
-    await this.emit({
-      type: 'session.configured',
+    // Saved with the state as pending, like a configure command's event, so a
+    // restart before the append still writes it once (see `start`).
+    const event = {
+      type: 'session.configured' as const,
       payload: {
         commandId: randomUUID(),
         ...this.settings,
         approvalMode: session.approvalMode ?? DEFAULT_APPROVAL_MODE,
       },
-    });
+    };
+    state.pendingComposerEvent = event;
+    try {
+      await this.store.save();
+    } catch (error) {
+      this.failStorage(error);
+      return;
+    }
+    if ((await this.emit(event)) && state.pendingComposerEvent === event) {
+      state.pendingComposerEvent = undefined;
+    }
+  }
+
+  /**
+   * Records agent options the driver reports the agent turned off on its own.
+   *
+   * @remarks
+   * They leave the applied and attempted settings, so a new driver instance
+   * is not asked for them again. The session's settings drop them too, and
+   * the configuration in effect is published, unless a newer command changed
+   * the settings meanwhile (the next turn applies it, and the agent may
+   * refuse again).
+   *
+   * @param names - The options turned off.
+   */
+  private async dropRefusedOptions(names: readonly AgentOptionName[]): Promise<void> {
+    if (this.halted || this.quiescing || this.appliedSettings === null) return;
+    const strip = (settings: AgentSettings): AgentSettings => {
+      const { agentOptions, ...selection } = settings;
+      const kept = Object.fromEntries(
+        Object.entries(agentOptions ?? {}).filter(
+          ([name]) => !(names as readonly string[]).includes(name),
+        ),
+      );
+      return Object.keys(kept).length === 0 ? selection : { ...selection, agentOptions: kept };
+    };
+    const current = isDeepStrictEqual(this.settings, this.appliedSettings);
+    this.appliedSettings = strip(this.appliedSettings);
+    this.attemptedSettings = strip(this.attemptedSettings);
+    if (current && !isDeepStrictEqual(this.settings, this.appliedSettings)) {
+      await this.revertSettings(this.appliedSettings);
+    }
   }
 
   /**

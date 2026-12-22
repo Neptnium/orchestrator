@@ -41,6 +41,7 @@ import type {
   AgentDriverId,
   AgentEffort,
   AgentModel,
+  AgentOptionName,
   AgentOptions,
   ApprovalMode,
   AttachmentRef,
@@ -253,6 +254,13 @@ export interface DriverSessionContext {
   approvalMode?: ApprovalMode;
   /** Triggers a new catalog report when the driver receives updated model information. */
   onModelsChanged?: () => void;
+  /**
+   * Reports agent options the agent turned off on its own after accepting
+   * them (Claude Code refusing fast mode later). The runtime records the
+   * options in effect, so the session shows them and a new driver instance
+   * does not ask for the refused ones again.
+   */
+  onAgentOptionsRefused?: (names: readonly AgentOptionName[]) => void;
   /** Reports plan, task and account updates during or between turns. */
   emit?: (event: DriverSessionEvent) => void;
   /** Logger bound to the session. */

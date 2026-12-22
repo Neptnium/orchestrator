@@ -849,6 +849,10 @@ class ClaudeCodeSession implements AgentSession {
         message: `Claude Code turned ${AGENT_OPTION_LABELS.fastMode.toLowerCase()} off: ${reason}`,
       },
     });
+    // Off from now on: the runtime records it, and this driver no longer asks for it.
+    const { fastMode: _refused, ...rest } = this.requestedOptions;
+    this.requestedOptions = rest;
+    this.ctx.onAgentOptionsRefused?.(['fastMode']);
   }
 
   private async selectSetting(category: 'model' | 'thought_level', value: string): Promise<void> {

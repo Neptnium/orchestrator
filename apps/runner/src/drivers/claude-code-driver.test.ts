@@ -1328,11 +1328,13 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     });
     const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
     const events: DriverSessionEvent[] = [];
+    const refused: (readonly string[])[] = [];
     const session = await driver.startSession({
       sessionId: 's',
       workdir: '/w',
       log: createLogger('silent'),
       emit: (event) => events.push(event),
+      onAgentOptionsRefused: (names) => refused.push(names),
     });
     try {
       await session.configure?.({
@@ -1353,6 +1355,8 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
           },
         ]);
       });
+      // The runtime records it, so a new driver does not ask for it again.
+      expect(refused).toEqual([['fastMode']]);
     } finally {
       await session.close();
     }

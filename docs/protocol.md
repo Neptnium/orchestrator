@@ -203,9 +203,10 @@ options that are on) applies like the model; absent means none (runners
 without `agent_options` never write it). A driver or model that does not
 take an option reports `model_unavailable` too, and the Claude driver
 reports `agent_option_refused` when Claude Code later turns fast mode off on
-its own. After such a refusal the runner goes back to the settings the
-driver still runs with and writes them as another `session.configured`,
-whose `commandId` is its own (no command asked for it).
+its own. After such a refusal (or fast mode turned off later) the runner
+goes back to the settings the driver still runs with and writes them as
+another `session.configured`, whose `commandId` is its own (no command asked
+for it); a command accepted meanwhile is kept and applied at the next turn.
 
 ```json
 { "commandId": "8b3e…", "model": "opus", "effort": "xhigh", "approvalMode": "auto" }
