@@ -1,6 +1,7 @@
 import type { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
 import { createDatabase } from '../db/database.js';
+import { chooseDeducedBlobStore, KEPT_LOCAL_BLOB_STORE_WARNING } from './blob-store-choice.js';
 import type { BlobStore } from './blob-store.js';
 import { LocalDiskBlobStore } from './local-disk-blob-store.js';
 import { S3BlobStore } from './s3-blob-store.js';
@@ -12,7 +13,11 @@ import { S3BlobStore } from './s3-blob-store.js';
 export const S3_USAGE_CONNECTIONS = 4;
 
 /**
- * Builds the blob store selected by `ORCH_BLOB_STORE`.
+ * Builds the blob store: S3 when `ORCH_S3_BUCKET` is set (or the deprecated
+ * `ORCH_BLOB_STORE` says so), the local disk otherwise. Logs the warning of a
+ * contradicting `ORCH_BLOB_STORE`. Without an explicit `ORCH_BLOB_STORE`, an
+ * installation that already holds local blobs and never wrote to S3 stays on
+ * the local store, with a warning (`chooseDeducedBlobStore`).
  *
  * @remarks
  * The S3 store checks its bucket before it is returned, so a server never
@@ -27,6 +32,15 @@ export const S3_USAGE_CONNECTIONS = 4;
  * @throws Error when the S3 bucket cannot be reached at start.
  */
 export async function createBlobStore(config: AppConfig, logger: JsonLogger): Promise<BlobStore> {
+  if (config.selectorWarnings.blobStore !== null) logger.warn(config.selectorWarnings.blobStore);
+  if (
+    config.blob.s3 !== null &&
+    !config.blob.storeExplicit &&
+    (await chooseDeducedBlobStore(config, logger)) === 'local'
+  ) {
+    logger.warn(KEPT_LOCAL_BLOB_STORE_WARNING);
+    return new LocalDiskBlobStore(config.blob.dir, config.blob);
+  }
   if (config.blob.s3 === null) return new LocalDiskBlobStore(config.blob.dir, config.blob);
   const db = createDatabase(config.databaseUrl, S3_USAGE_CONNECTIONS, logger);
   const store = new S3BlobStore(config.blob.s3, db, config.blob, true);

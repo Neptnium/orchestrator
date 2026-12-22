@@ -283,7 +283,8 @@ const ConfigSchema = z.object({
   ORCH_AGENT_CANCEL_GRACE_MS: z.string().optional(),
   ORCH_AGENT_DETACH_GRACE_MS: z.string().optional(),
   ORCH_AGENT_STOP_GRACE_MS: z.string().optional(),
-  ORCH_EVENT_BUS: z.enum(['memory', 'redis']).default('memory'),
+  // Deprecated: deduced from ORCH_REDIS_URL. An explicit value still decides (resolveEventBus).
+  ORCH_EVENT_BUS: optional(z.enum(['memory', 'redis'])),
   // Checked by resolveEventBus, only once Redis is selected; its errors never print the URL.
   ORCH_REDIS_URL: optional(z.string()),
   ORCH_INTERNAL_URL: optional(
@@ -304,7 +305,8 @@ const ConfigSchema = z.object({
     .int()
     .min(1024)
     .default(64 * 1024 ** 2),
-  ORCH_BLOB_STORE: z.enum(['local', 's3']).default('local'),
+  // Deprecated: deduced from ORCH_S3_BUCKET. An explicit value still decides (resolveBlobStore).
+  ORCH_BLOB_STORE: optional(z.enum(['local', 's3'])),
   ORCH_BLOB_DIR: z.string().default('/var/lib/orch/blobs'),
   // Checked by resolveBlobStore, only once S3 is selected.
   ORCH_S3_BUCKET: optional(z.string()),
@@ -448,8 +450,8 @@ export interface GitHubAppConfig {
 export type GitHostConfig = { provider: 'none' } | { provider: 'github'; github: GitHubAppConfig };
 
 /**
- * The event bus (`ORCH_EVENT_BUS`) and its settings: in-process for a single
- * server, Redis for several.
+ * The event bus and its settings: in-process for a single server, Redis for
+ * several (whenever `ORCH_REDIS_URL` is set).
  *
  * @remarks
  * `url` is a secret when it carries a password: registered for redaction at
@@ -633,11 +635,26 @@ export interface AppConfig {
   };
   /** Event bus implementation and its settings. */
   eventBus: EventBusConfig;
+  /**
+   * Start-up warnings of the deprecated selectors `ORCH_EVENT_BUS` and
+   * `ORCH_BLOB_STORE`: set only when an explicit value contradicts what
+   * `ORCH_REDIS_URL` or `ORCH_S3_BUCKET` imply (the explicit value still
+   * decides). Logged once by the bus and blob store factories.
+   */
+  selectorWarnings: { eventBus: string | null; blobStore: string | null };
   /** Byte limits for stored session history and each page sent to a reader. */
   history: { maxSessionBytes: number; maxPageBytes: number };
   /** Blob store settings. */
   blob: {
+    /**
+     * Store the configuration selects. With a bucket and no explicit
+     * `ORCH_BLOB_STORE` this is `s3`, but `createBlobStore` may keep an
+     * installation that already holds local blobs on the local store
+     * (`storeExplicit` false).
+     */
     store: 'local' | 's3';
+    /** Whether `ORCH_BLOB_STORE` set the store (it then always decides). */
+    storeExplicit: boolean;
     /** Directory of the local store. */
     dir: string;
     /** Settings of the S3 store; null for the local one. */
@@ -828,8 +845,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   if (observabilityProblems.length > 0) {
     throw new Error(`Invalid configuration: ${observabilityProblems.join('; ')}`);
   }
-  const eventBus = resolveEventBus(c);
-  const s3 = resolveS3(c);
+  const { eventBus, warning: eventBusWarning } = resolveEventBus(c);
+  const { store: blobStore, warning: blobStoreWarning } = resolveBlobStore(c);
+  const s3 = resolveS3(c, blobStore);
   let environmentKeys: EnvironmentKeys;
   try {
     environmentKeys = readEnvironmentKeys(c.ORCH_ENVIRONMENT_KEY, c.ORCH_ENVIRONMENT_PREVIOUS_KEYS);
@@ -909,7 +927,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       suspendOnShutdown:
         c.ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN ??
-        (c.ORCH_SANDBOX_PROVIDER === 'docker' && c.ORCH_EVENT_BUS === 'memory' ? 'all' : 'none'),
+        (c.ORCH_SANDBOX_PROVIDER === 'docker' && eventBus.kind === 'memory' ? 'all' : 'none'),
       provider: c.ORCH_SANDBOX_PROVIDER,
       profile: c.ORCH_SANDBOX_PROFILE,
       kubernetes: {
@@ -965,12 +983,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       tokenFile: c.ORCH_EGRESS_TOKEN_FILE ?? null,
     },
     eventBus,
+    selectorWarnings: { eventBus: eventBusWarning, blobStore: blobStoreWarning },
     history: {
       maxSessionBytes: c.ORCH_SESSION_HISTORY_MAX_BYTES,
       maxPageBytes: c.ORCH_SESSION_HISTORY_PAGE_MAX_BYTES,
     },
     blob: {
-      store: c.ORCH_BLOB_STORE,
+      store: blobStore,
+      storeExplicit: c.ORCH_BLOB_STORE !== undefined,
       dir: c.ORCH_BLOB_DIR,
       s3,
       toolOutputInlineBytes: c.ORCH_TOOL_OUTPUT_INLINE_BYTES,
@@ -1121,15 +1141,34 @@ function resolveRunnerUrl(raw: string | undefined, port: number, tls: boolean): 
 }
 
 /**
- * Checks the settings of the selected event bus.
+ * Deduces the event bus: Redis whenever `ORCH_REDIS_URL` is set, in-process
+ * otherwise. The deprecated `ORCH_EVENT_BUS` still decides when set, with a
+ * warning when it contradicts the URL.
  *
  * @param c - Parsed environment.
- * @returns The event bus configuration.
+ * @returns The event bus configuration, and the warning of a contradicting
+ *   `ORCH_EVENT_BUS` (null otherwise).
  * @throws Error when Redis is selected without a valid `ORCH_REDIS_URL`; the
  *   message never contains the URL, which can carry a password.
  */
-function resolveEventBus(c: z.infer<typeof ConfigSchema>): EventBusConfig {
-  if (c.ORCH_EVENT_BUS === 'memory') return { kind: 'memory' };
+function resolveEventBus(c: z.infer<typeof ConfigSchema>): {
+  eventBus: EventBusConfig;
+  warning: string | null;
+} {
+  if (c.ORCH_EVENT_BUS === 'memory') {
+    return {
+      eventBus: { kind: 'memory' },
+      warning:
+        c.ORCH_REDIS_URL === undefined
+          ? null
+          : 'ORCH_EVENT_BUS=memory keeps the in-process event bus although ORCH_REDIS_URL is ' +
+            'set. ORCH_EVENT_BUS is deprecated: Redis is used whenever ORCH_REDIS_URL is set. ' +
+            'Unset ORCH_REDIS_URL to stay in memory, or ORCH_EVENT_BUS to use Redis.',
+    };
+  }
+  if (c.ORCH_EVENT_BUS === undefined && c.ORCH_REDIS_URL === undefined) {
+    return { eventBus: { kind: 'memory' }, warning: null };
+  }
   const url = c.ORCH_REDIS_URL;
   if (url === undefined) {
     throw new Error('Invalid configuration: ORCH_REDIS_URL: required with ORCH_EVENT_BUS=redis');
@@ -1138,19 +1177,43 @@ function resolveEventBus(c: z.infer<typeof ConfigSchema>): EventBusConfig {
   if (parsed === null || (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:')) {
     throw new Error('Invalid configuration: ORCH_REDIS_URL: must be a redis:// or rediss:// URL');
   }
-  return { kind: 'redis', url };
+  return { eventBus: { kind: 'redis', url }, warning: null };
+}
+
+/**
+ * Deduces the blob store: S3 whenever `ORCH_S3_BUCKET` is set, the local disk
+ * otherwise. The deprecated `ORCH_BLOB_STORE` still decides when set, with a
+ * warning when it contradicts the bucket.
+ *
+ * @param c - Parsed environment.
+ * @returns The store, and the warning of a contradicting `ORCH_BLOB_STORE`
+ *   (null otherwise). `s3` without a bucket is refused by {@link resolveS3}.
+ */
+function resolveBlobStore(c: z.infer<typeof ConfigSchema>): {
+  store: 'local' | 's3';
+  warning: string | null;
+} {
+  const store = c.ORCH_BLOB_STORE ?? (c.ORCH_S3_BUCKET === undefined ? 'local' : 's3');
+  const warning =
+    c.ORCH_BLOB_STORE === 'local' && c.ORCH_S3_BUCKET !== undefined
+      ? 'ORCH_BLOB_STORE=local keeps blobs on the local disk although ORCH_S3_BUCKET is set. ' +
+        'ORCH_BLOB_STORE is deprecated: S3 is used whenever ORCH_S3_BUCKET is set. Unset ' +
+        'ORCH_S3_BUCKET to stay on disk, or ORCH_BLOB_STORE to use S3.'
+      : null;
+  return { store, warning };
 }
 
 /**
  * Checks the settings of the S3 blob store, when it is selected.
  *
  * @param c - Parsed environment.
+ * @param store - The store {@link resolveBlobStore} selected.
  * @returns The S3 settings, or null for the local store.
  * @throws Error listing every missing or invalid `ORCH_S3_*` variable; the
  *   secret key never appears in it.
  */
-function resolveS3(c: z.infer<typeof ConfigSchema>): S3BlobConfig | null {
-  if (c.ORCH_BLOB_STORE !== 's3') return null;
+function resolveS3(c: z.infer<typeof ConfigSchema>, store: 'local' | 's3'): S3BlobConfig | null {
+  if (store !== 's3') return null;
   const problems: string[] = [];
   if (c.ORCH_S3_BUCKET === undefined) {
     problems.push('ORCH_S3_BUCKET: required with ORCH_BLOB_STORE=s3');

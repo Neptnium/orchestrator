@@ -1,6 +1,7 @@
 // The S3 blob store against a real MinIO and Postgres. Two stores on one
 // database stand for two servers: the byte limits hold across them.
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   CreateBucketCommand,
@@ -19,12 +20,13 @@ import {
   type UnknownRow,
 } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { BlobLimits } from '../src/blob/local-disk-blob-store.js';
+import { KEPT_LOCAL_BLOB_STORE_WARNING } from '../src/blob/blob-store-choice.js';
+import { type BlobLimits, LocalDiskBlobStore } from '../src/blob/local-disk-blob-store.js';
 import type { BlobStore } from '../src/blob/blob-store.js';
 import { createBlobStore } from '../src/blob/create-blob-store.js';
 import { S3BlobStore } from '../src/blob/s3-blob-store.js';
 import { JsonLogger } from '../src/common/logger.js';
-import type { S3BlobConfig } from '../src/config/config.js';
+import type { AppConfig, S3BlobConfig } from '../src/config/config.js';
 import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
 import { MINIO_PASSWORD, MINIO_USER, startMinio, type TestContainer } from './containers.js';
 import { createTestDatabase, testConfig } from './harness.js';
@@ -401,5 +403,119 @@ describe('S3BlobStore', () => {
     stores.push(missing);
     await expect(missing.start()).rejects.toThrow(/orch-missing-bucket is not reachable/);
     await sleep(0);
+  });
+});
+
+describe('blob store choice without ORCH_BLOB_STORE', () => {
+  /** S3 stores built in the case: each holds a pool on its own database. */
+  const owned: S3BlobStore[] = [];
+  /**
+   * A configuration with a bucket and its own database, migrated or not, as
+   * an installation before (or at) its first upgraded start.
+   */
+  async function installation(
+    name: string,
+    options: { migrated?: boolean; env?: Record<string, string> } = {},
+  ) {
+    const isolated = await createTestDatabase();
+    if (options.migrated !== false) {
+      const own = createDatabase(isolated.url, 1, new JsonLogger('error'));
+      await migrateToLatest(own);
+      await own.destroy();
+    }
+    const config = testConfig(isolated.url, {
+      ORCH_S3_BUCKET: name,
+      ORCH_S3_ENDPOINT: `http://127.0.0.1:${String(minio.port)}`,
+      ORCH_S3_ACCESS_KEY_ID: MINIO_USER,
+      ORCH_S3_SECRET_ACCESS_KEY: MINIO_PASSWORD,
+      ...options.env,
+    });
+    return {
+      config,
+      cleanup: async () => {
+        for (const built of owned.splice(0)) await built.onModuleDestroy();
+        await rm(config.blob.dir, { recursive: true, force: true });
+        await isolated.drop();
+      },
+    };
+  }
+
+  /** Builds the store, records its warnings and closes an S3 store at the end. */
+  async function build(config: AppConfig) {
+    const logger = new JsonLogger('error');
+    const warnings: string[] = [];
+    logger.warn = (message: unknown) => {
+      warnings.push(String(message));
+    };
+    const built = await createBlobStore(config, logger);
+    if (built instanceof S3BlobStore) owned.push(built);
+    return { built, warnings };
+  }
+
+  it('keeps an upgraded installation that holds local blobs on the local store, readable', async () => {
+    const { config, cleanup } = await installation(`orch-unused-${randomUUID().slice(0, 8)}`);
+    try {
+      await new LocalDiskBlobStore(config.blob.dir, config.blob).put(
+        'sessions/s1/output',
+        Buffer.from('before the upgrade'),
+      );
+      for (let start = 0; start < 2; start++) {
+        const { built, warnings } = await build(config);
+        expect(built).toBeInstanceOf(LocalDiskBlobStore);
+        expect((await built.get('sessions/s1/output'))?.toString()).toBe('before the upgrade');
+        expect(warnings).toEqual([KEPT_LOCAL_BLOB_STORE_WARNING]);
+        await built.put(`sessions/s1/after-${String(start)}`, Buffer.from('x'));
+      }
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('uses S3 on a fresh installation with a bucket, before its first migration too', async () => {
+    for (const migrated of [true, false]) {
+      const { config, cleanup } = await installation(await bucket(), { migrated });
+      try {
+        const { built, warnings } = await build(config);
+        expect(built).toBeInstanceOf(S3BlobStore);
+        expect(warnings).toEqual([]);
+      } finally {
+        await cleanup();
+      }
+    }
+  });
+
+  it('stays on S3 once S3 holds objects, even with leftover local files', async () => {
+    const name = await bucket();
+    const { config, cleanup } = await installation(name);
+    try {
+      const first = (await build(config)).built;
+      await first.put('sessions/s1/output', Buffer.from('in s3'));
+      await new LocalDiskBlobStore(config.blob.dir, config.blob).put(
+        'sessions/old/output',
+        Buffer.from('left over'),
+      );
+      const { built, warnings } = await build(config);
+      expect(built).toBeInstanceOf(S3BlobStore);
+      expect((await built.get('sessions/s1/output'))?.toString()).toBe('in s3');
+      expect(warnings).toEqual([]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('lets an explicit ORCH_BLOB_STORE decide whatever the stores hold', async () => {
+    const name = await bucket();
+    const { config, cleanup } = await installation(name, { env: { ORCH_BLOB_STORE: 's3' } });
+    try {
+      await new LocalDiskBlobStore(config.blob.dir, config.blob).put(
+        'sessions/s1/output',
+        Buffer.from('local'),
+      );
+      expect((await build(config)).built).toBeInstanceOf(S3BlobStore);
+      const local = { ...config, blob: { ...config.blob, store: 'local' as const, s3: null } };
+      expect((await build(local)).built).toBeInstanceOf(LocalDiskBlobStore);
+    } finally {
+      await cleanup();
+    }
   });
 });

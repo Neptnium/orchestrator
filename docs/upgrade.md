@@ -143,6 +143,31 @@ as a comma-separated entry. Direct loopback, private LAN and link-local IP
 access continue to work with the defaults.
 See [HTTP hosts and origins](install.md#http-hosts-and-origins).
 
+## Blob store and event bus
+
+`ORCH_S3_BUCKET` now selects the S3 blob store and `ORCH_REDIS_URL` the
+Redis event bus; `ORCH_BLOB_STORE` and `ORCH_EVENT_BUS` are deprecated. An
+explicit value of either still decides, with a warning when it contradicts
+the bucket or the URL.
+
+Before the upgrade, check the variables you leave unset:
+
+- **Blob store.** Before, an unset `ORCH_BLOB_STORE` meant the local store
+  even with a bucket set. The server protects that case: with a bucket and
+  no `ORCH_BLOB_STORE`, it keeps the local store while the local directory
+  holds blobs and S3 holds none, and logs a warning at each start. S3 is
+  used once it holds objects, and on a fresh installation. To make the
+  choice explicit, unset an unused `ORCH_S3_BUCKET`, or set
+  `ORCH_BLOB_STORE=local`.
+- **Moving to S3.** Copy the blob files to the bucket first (same keys,
+  under `ORCH_S3_PREFIX`), then set `ORCH_BLOB_STORE=s3`. Removing a `local`
+  override without moving the blobs leaves them on the disk: the server keeps
+  using the local store only while S3 holds no object.
+- **Event bus.** Before, an unset `ORCH_EVENT_BUS` meant the in-process bus
+  even with a Redis URL set. Now a set `ORCH_REDIS_URL` selects Redis: the
+  server must reach it to start, and logs which bus it uses. Unset an unused
+  `ORCH_REDIS_URL` to stay in-process.
+
 ## Sessions on older sandbox images
 
 Changing a configured image selects it for new sandboxes. Existing Docker

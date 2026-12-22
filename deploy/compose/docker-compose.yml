@@ -54,7 +54,10 @@ services:
         PGUSER: ${ORCH_POSTGRES_USER:-orch}
         PGPASSWORD: ${ORCH_POSTGRES_PASSWORD:-change-me-too}
         PGDATABASE: ${ORCH_POSTGRES_DB:-orch}
-        ORCH_BLOB_STORE: ${ORCH_BLOB_STORE:-local}
+        # The blob store is S3 when ORCH_S3_BUCKET is set (ORCH_BLOB_STORE is
+        # deprecated, still honoured when set).
+        ORCH_BLOB_STORE: ${ORCH_BLOB_STORE:-}
+        ORCH_S3_BUCKET: ${ORCH_S3_BUCKET:-}
       ORCH_BACKUP_INTERVAL_SECONDS: ${ORCH_BACKUP_INTERVAL_SECONDS:-86400}
       ORCH_BACKUP_RETENTION_DAYS: ${ORCH_BACKUP_RETENTION_DAYS:-14}
     volumes:
@@ -287,10 +290,12 @@ services:
       # Several servers: the Redis EventBus and the S3 blob store (profile
       # multi, or your own Redis and S3). Kept in .env, like the Postgres
       # password: an `environment` entry would hide the same variable in
-      # .env.secrets.
-      ORCH_EVENT_BUS: ${ORCH_EVENT_BUS:-memory}
+      # .env.secrets. ORCH_REDIS_URL selects Redis and ORCH_S3_BUCKET selects
+      # S3; ORCH_EVENT_BUS and ORCH_BLOB_STORE are deprecated (an explicit
+      # value still decides, with a warning when it contradicts).
+      ORCH_EVENT_BUS: ${ORCH_EVENT_BUS:-}
       ORCH_REDIS_URL: ${ORCH_REDIS_URL:-}
-      ORCH_BLOB_STORE: ${ORCH_BLOB_STORE:-local}
+      ORCH_BLOB_STORE: ${ORCH_BLOB_STORE:-}
       ORCH_S3_BUCKET: ${ORCH_S3_BUCKET:-}
       ORCH_S3_REGION: ${ORCH_S3_REGION:-}
       ORCH_S3_ENDPOINT: ${ORCH_S3_ENDPOINT:-}
@@ -361,7 +366,7 @@ services:
   # --- Profile multi: several servers, for testing (docs/docker.md, "Several
   # servers"). Not a production setup: one host, one MinIO drive, no TLS.
 
-  # Signals between the servers (ORCH_EVENT_BUS=redis). Nothing to persist.
+  # Signals between the servers (selected by ORCH_REDIS_URL). Nothing to persist.
   redis:
     profiles: [multi]
     image: redis:8.2.3-alpine3.22@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba
@@ -375,7 +380,7 @@ services:
       timeout: 5s
       retries: 30
 
-  # The shared blob store (ORCH_BLOB_STORE=s3). Upstream MinIO no longer
+  # The shared blob store (selected by ORCH_S3_BUCKET). Upstream MinIO no longer
   # publishes images: this is Pigsty's community build of the same server.
   minio:
     profiles: [multi]

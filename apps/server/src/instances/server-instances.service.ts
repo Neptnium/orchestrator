@@ -58,8 +58,10 @@ export class ServerInstances {
     const others = await this.liveServers();
     if (others.length > 0) {
       const single = [
-        ...(this.config.eventBus.kind === 'memory' ? ['ORCH_EVENT_BUS=memory'] : []),
-        ...(this.config.blob.store === 'local' ? ['ORCH_BLOB_STORE=local'] : []),
+        ...(this.config.eventBus.kind === 'memory'
+          ? ['in-memory event bus: set ORCH_REDIS_URL']
+          : []),
+        ...(this.config.blob.store === 'local' ? ['local blob store: set ORCH_S3_BUCKET'] : []),
       ];
       if (single.length > 0) {
         this.logger.error(

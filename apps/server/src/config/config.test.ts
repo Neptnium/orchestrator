@@ -718,6 +718,61 @@ describe('config: several servers', () => {
     expect(config.internalUrl).toBeNull();
   });
 
+  it.each([
+    // [ORCH_EVENT_BUS, ORCH_REDIS_URL, bus, warns]
+    [undefined, undefined, 'memory', false],
+    [undefined, 'redis://r:6379', 'redis', false],
+    ['', 'redis://r:6379', 'redis', false],
+    ['redis', 'redis://r:6379', 'redis', false],
+    ['memory', undefined, 'memory', false],
+    ['memory', 'redis://r:6379', 'memory', true],
+  ] as const)(
+    'deduces the event bus: ORCH_EVENT_BUS=%s, ORCH_REDIS_URL=%s gives %s',
+    (selector, url, kind, warns) => {
+      const config = loadConfig({
+        ...base,
+        ...(selector === undefined ? {} : { ORCH_EVENT_BUS: selector }),
+        ...(url === undefined ? {} : { ORCH_REDIS_URL: url }),
+      });
+      expect(config.eventBus.kind).toBe(kind);
+      expect(config.selectorWarnings.eventBus !== null).toBe(warns);
+      if (warns) expect(config.selectorWarnings.eventBus).not.toContain('r:6379');
+      expect(config.sandbox.suspendOnShutdown).toBe(kind === 'memory' ? 'all' : 'none');
+    },
+  );
+
+  it.each([
+    // [ORCH_BLOB_STORE, ORCH_S3_BUCKET, store, warns]
+    [undefined, undefined, 'local', false],
+    [undefined, 'b', 's3', false],
+    ['', 'b', 's3', false],
+    ['s3', 'b', 's3', false],
+    ['local', undefined, 'local', false],
+    ['local', 'b', 'local', true],
+  ] as const)(
+    'deduces the blob store: ORCH_BLOB_STORE=%s, ORCH_S3_BUCKET=%s gives %s',
+    (selector, bucket, store, warns) => {
+      const config = loadConfig({
+        ...base,
+        ...(selector === undefined ? {} : { ORCH_BLOB_STORE: selector }),
+        ...(bucket === undefined ? {} : { ORCH_S3_BUCKET: bucket }),
+      });
+      expect(config.blob.store).toBe(store);
+      expect(config.blob.s3?.bucket ?? null).toBe(store === 's3' ? 'b' : null);
+      expect(config.selectorWarnings.blobStore !== null).toBe(warns);
+    },
+  );
+
+  it('still refuses an explicit Redis or S3 selector without its URL or bucket', () => {
+    expect(() => loadConfig({ ...base, ORCH_EVENT_BUS: 'redis' })).toThrow(
+      /ORCH_REDIS_URL: required with ORCH_EVENT_BUS=redis/,
+    );
+    expect(() => loadConfig({ ...base, ORCH_BLOB_STORE: 's3' })).toThrow(
+      /ORCH_S3_BUCKET: required with ORCH_BLOB_STORE=s3/,
+    );
+    expect(loadConfig(base).selectorWarnings).toEqual({ eventBus: null, blobStore: null });
+  });
+
   it('selects Redis, which needs a redis:// or rediss:// URL, never quoted in an error', () => {
     expect(
       loadConfig({ ...base, ORCH_EVENT_BUS: 'redis', ORCH_REDIS_URL: 'rediss://:pw@redis:6380/1' })
