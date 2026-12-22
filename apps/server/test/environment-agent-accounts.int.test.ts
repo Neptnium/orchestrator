@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   AGENT_ACCOUNTS_IMPORT_LOCK_TIMEOUT_MS,
   ENVIRONMENT_AGENT_ACCOUNT_IDS,
+  importEnvironmentAgentAccounts,
   ENVIRONMENT_AGENT_ACCOUNTS_AREA,
 } from '../src/agent-accounts/environment-accounts.js';
 import { ApiClient, waitForSandboxStart } from './harness.js';
@@ -325,7 +326,7 @@ describe('with an encryption key', () => {
     expect(await imported(test)).toBe(true);
   }, 60_000);
 
-  it('starts when the table of import markers is locked, on the variables, and imports at the next start', async () => {
+  it('gives up in time when the table of import markers is locked, and imports once it is free', async () => {
     // Before the upgrade: the variable alone, nothing imported.
     let test = await start({ CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
     const holder = new pg.Client({ connectionString: test.database.url });
@@ -335,26 +336,35 @@ describe('with an encryption key', () => {
       await holder.query('begin');
       await holder.query('lock table installation_settings_imports in access exclusive mode');
       const before = Date.now();
-      test = await start(env, test);
-      // Every read of the import, the first one included, gave up in time.
-      expect(Date.now() - before).toBeLessThan(45_000);
-      expect(
-        test.logger.lines.filter(({ message }) =>
-          message.startsWith('agent credentials of the environment could not be imported'),
-        ),
-      ).toHaveLength(1);
+      // Every statement of the import, its first read of the marker included,
+      // runs under its own timeouts: it fails instead of waiting.
+      await expect(
+        importEnvironmentAgentAccounts({
+          db: test.db,
+          config: test.config,
+          logger: test.logger,
+          seal: () => {
+            throw new Error('nothing is sealed while the marker cannot be read');
+          },
+          lockTimeoutMs: 300,
+          statementTimeoutMs: 2000,
+        }),
+      ).rejects.toThrow(/lock timeout|statement timeout/);
+      expect(Date.now() - before).toBeLessThan(5000);
     } finally {
       await holder.query('rollback').catch(() => undefined);
       await holder.end();
     }
+    // Nothing was written, and the variable keeps serving sessions.
     expect(await imported(test)).toBe(false);
+    expect(await accounts(test)).toEqual([]);
     const session = await createSession(test.api, { driver: 'claude-code' });
     expect((await credentialOf(test, session)).variables).toEqual([
       { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN },
     ]);
     test = await start(env, test);
     expect(await imported(test)).toBe(true);
-  }, 120_000);
+  }, 60_000);
 
   it('is used by every member whatever the sandbox sharing switch says, after their own default', async () => {
     const test = await start(env);

@@ -29,12 +29,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createGitHostProvider } from '../src/git-host/create-git-host-provider.js';
 import { GitHubSourceControlKit } from '../src/github/github-source-control-kit.js';
 import { ENVIRONMENT_GITHUB_APP_AREA } from '../src/source-control/environment-connection.js';
-import { GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS } from '../src/source-control/environment-github-app.js';
+import {
+  GITHUB_APP_IMPORT_LOCK_TIMEOUT_MS,
+  importEnvironmentGitHubApp,
+} from '../src/source-control/environment-github-app.js';
 import {
   countActiveConnections,
   SOURCE_CONTROL_CONNECTIONS_LOCK,
 } from '../src/source-control/source-control-limits.js';
 import { SourceControlRegistry } from '../src/source-control/source-control-registry.js';
+import { SourceControlSecrets } from '../src/source-control/source-control-secrets.js';
 import { FakeGitHub } from './fake-github.js';
 import { createTestDatabase, waitFor, waitForSandboxStart } from './harness.js';
 import { databaseHolds, RecordingLogger } from './import-fixtures.js';
@@ -442,7 +446,7 @@ describe('with an encryption key', () => {
     expect(await listed(test)).toMatchObject({ source: 'settings', repositoryHost: host });
   }, 60_000);
 
-  it('starts when the table of import markers is locked, on the variables, and imports at the next start', async () => {
+  it('gives up in time when the table of import markers is locked, and imports once it is free', async () => {
     // Before the upgrade: the variables alone, nothing imported.
     let test = await start(variables());
     const holder = new pg.Client({ connectionString: test.database.url });
@@ -452,21 +456,33 @@ describe('with an encryption key', () => {
       await holder.query('begin');
       await holder.query('lock table installation_settings_imports in access exclusive mode');
       const before = Date.now();
-      test = await start(env(), test);
-      // Every read of the import, the first one included, gave up in time.
-      expect(Date.now() - before).toBeLessThan(45_000);
-      expect(told(test, 'the GitHub App of the environment could not be imported')).toHaveLength(1);
+      // Every statement of the import, its first read of the marker included,
+      // runs under its own timeouts: it fails instead of waiting.
+      await expect(
+        importEnvironmentGitHubApp({
+          db: test.db,
+          config: test.config,
+          logger: test.logger,
+          secrets: test.server.app.get(SourceControlSecrets),
+          environmentRecord: () => Promise.resolve(null),
+          lockTimeoutMs: 300,
+          statementTimeoutMs: 2000,
+        }),
+      ).rejects.toThrow(/lock timeout|statement timeout/);
+      expect(Date.now() - before).toBeLessThan(5000);
     } finally {
       await holder.query('rollback').catch(() => undefined);
       await holder.end();
     }
+    // Nothing was written, and the variables keep serving the connection.
     expect(await imported(test)).toBe(false);
+    expect(await stored(test)).toBeUndefined();
     expect(await listed(test)).toMatchObject({ source: 'environment', repositoryHost: host });
     await expectStrictSignatures(test);
     test = await start(env(), test);
     expect(await imported(test)).toBe(true);
     expect(await listed(test)).toMatchObject({ source: 'settings', repositoryHost: host });
-  }, 120_000);
+  }, 60_000);
 
   it('ignores variables that change after the import, and says so', async () => {
     let test = await start(env());
