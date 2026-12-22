@@ -109,6 +109,33 @@ export interface ToolProgress {
   progress: 'recorded' | 'permission';
 }
 
+/**
+ * The runner's answer on standard error when a provider CLI asked for a
+ * credential and the server refused it: `refused <code> [<reason>]`, the
+ * server's refusal code and reason (no secret, no provider text).
+ *
+ * @param code - The server's refusal code (`GitCredentialErrorCode`).
+ * @param reason - Its reason, when the server gave one.
+ * @returns The line, with its newline.
+ */
+export function cliCredentialRefusal(code: string, reason?: string): string {
+  return `refused ${code}${reason === undefined ? '' : ` ${reason}`}\n`;
+}
+
+/**
+ * Reads {@link cliCredentialRefusal}'s line.
+ *
+ * @param stderr - What the runner answered on standard error.
+ * @returns The code and reason, or null when the answer is no refusal line.
+ */
+export function parseCliCredentialRefusal(
+  stderr: string,
+): { code: string; reason?: string } | null {
+  const match = /^refused ([a-z_]+)(?: ([a-z_]+))?\n?$/.exec(stderr.trim());
+  if (match === null || match[1] === undefined) return null;
+  return match[2] === undefined ? { code: match[1] } : { code: match[1], reason: match[2] };
+}
+
 /** A request of a tool to the runner. */
 export type ToolRequest =
   | {

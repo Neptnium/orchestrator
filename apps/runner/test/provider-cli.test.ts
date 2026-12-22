@@ -1,16 +1,25 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { promisify } from 'node:util';
 import { SecretRedactor } from '@app/protocol';
-import { expect, inject, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, inject, it } from 'vitest';
+import { createLogger } from '../src/log.js';
 import {
   executeProviderCli,
   isProviderCliManagementCommand,
   providerCliEnvironment,
+  runProviderCli,
 } from '../src/tools/provider-cli.js';
+import {
+  RUNNER_SOCKET_ENV,
+  SESSION_ID_ENV,
+  type ToolResponse,
+} from '../src/tools/tool-protocol.js';
+import { ToolServer, type ParsedToolRequest } from '../src/tools/tool-server.js';
 
 it.each(['gh', 'glab'])('loads the %s wrapper from the bundled tools', async (cli) => {
   const run = promisify(execFile);
@@ -96,3 +105,196 @@ it.each([
     expect(process.env[key]).not.toBe(token);
   },
 );
+
+describe('which repository the CLI reaches (several checkouts)', () => {
+  const git = promisify(execFile);
+  let root: string;
+  let socket: string;
+  let server: ToolServer;
+  let requests: ParsedToolRequest[];
+  let answer: (request: ParsedToolRequest) => ToolResponse;
+  const ids = { one: randomUUID(), two: randomUUID() };
+  const sessionId = randomUUID();
+
+  /** A clone the runner prepared: its origin and its repository id. */
+  async function checkout(dir: string, url: string, id: string | null): Promise<void> {
+    await mkdir(dir, { recursive: true });
+    await git('git', ['init', '-q', dir]);
+    await git('git', ['-C', dir, 'remote', 'add', 'origin', url]);
+    if (id !== null) await git('git', ['-C', dir, 'config', 'orch.repositoryId', id]);
+  }
+
+  /**
+   * Runs the wrapper with a fake CLI that prints the repository and whether
+   * it got a token.
+   */
+  async function run(cli: 'gh' | 'glab', args: string[], cwd: string) {
+    const binary = join(root, `fake-${cli}.mjs`);
+    await writeFile(
+      binary,
+      `#!${process.execPath}\nconst e = process.env;\nprocess.stdout.write([e.GH_REPO ?? e.GITLAB_REPO, e.GH_TOKEN ?? e.GITLAB_TOKEN ? 'token' : 'none', process.argv.slice(2).join(' ')].join('|'));\n`,
+      { mode: 0o755 },
+    );
+    let stdout = '';
+    let stderr = '';
+    const sink = (write: (text: string) => void) =>
+      new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          write(chunk.toString());
+          done();
+        },
+      });
+    const code = await runProviderCli(cli, args, {
+      binary,
+      cwd,
+      env: { [RUNNER_SOCKET_ENV]: socket, [SESSION_ID_ENV]: sessionId },
+      stdout: sink((text) => (stdout += text)),
+      stderr: sink((text) => (stderr += text)),
+    });
+    return { code, stdout, stderr };
+  }
+
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), 'orch-cli-')));
+    socket = join(root, 'tools.sock');
+    requests = [];
+    answer = () => ({
+      exitCode: 0,
+      stdout: 'username=x\npassword=synthetic-cli-token\n',
+      stderr: '',
+    });
+    server = await ToolServer.listen(
+      socket,
+      (request) => {
+        requests.push(request);
+        return Promise.resolve(answer(request));
+      },
+      createLogger('silent'),
+    );
+  });
+
+  afterEach(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const providers = [
+    { cli: 'gh', host: 'github.com', one: 'acme/one', two: 'acme/two' },
+    { cli: 'glab', host: 'gitlab.com', one: 'acme/one', two: 'acme/team/two' },
+  ] as const;
+
+  describe.each(providers)('$cli', ({ cli, host, one, two }) => {
+    const workspace = () => join(root, 'workspace');
+    beforeEach(async () => {
+      await checkout(join(workspace(), 'one'), `https://${host}/${one}.git`, ids.one);
+      await checkout(join(workspace(), 'two'), `https://${host}/${two}.git`, ids.two);
+    });
+
+    const credentialRequests = () =>
+      requests.flatMap((request) =>
+        request.tool === 'git-credential'
+          ? [{ repositoryId: request.repositoryId, input: request.input }]
+          : [],
+      );
+
+    it('reaches a session repository named by --repo from the workspace root', async () => {
+      for (const flag of ['--repo', '-R']) {
+        requests = [];
+        const result = await run(cli, [flag, two, 'issue', 'view', '1'], workspace());
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout.split('|').slice(0, 2)).toEqual([
+          cli === 'gh' ? `${host}/${two}` : `https://${host}/${two}`,
+          'token',
+        ]);
+        expect(credentialRequests()).toEqual([
+          { repositoryId: ids.two, input: `protocol=https\nhost=${host}\npath=${two}\n` },
+        ]);
+      }
+    });
+
+    it('accepts --repo as a URL and with an equals sign', async () => {
+      for (const args of [
+        [`--repo=${two}`, 'issue', 'list'],
+        ['--repo', `https://${host}/${two}`, 'issue', 'list'],
+        ['-R', `${host}/${two}`, 'issue', 'list'],
+      ]) {
+        requests = [];
+        const result = await run(cli, args, workspace());
+        expect(result.code, `${args.join(' ')}: ${result.stderr}`).toBe(0);
+        expect(credentialRequests().map(({ repositoryId }) => repositoryId)).toEqual([ids.two]);
+      }
+    });
+
+    it('lists the checkouts from the workspace root without --repo, and asks for nothing', async () => {
+      const result = await run(cli, ['issue', 'view', '1'], workspace());
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('not inside a repository');
+      expect(result.stderr).toContain(`${one} (one/)`);
+      expect(result.stderr).toContain(`${two} (two/)`);
+      expect(result.stderr).toContain('--repo');
+      expect(requests).toEqual([]);
+    });
+
+    it('uses the checkout that holds the current directory', async () => {
+      await mkdir(join(workspace(), 'one', 'src'));
+      const result = await run(cli, ['issue', 'view', '1'], join(workspace(), 'one', 'src'));
+      expect(result.code, result.stderr).toBe(0);
+      expect(credentialRequests().map(({ repositoryId }) => repositoryId)).toEqual([ids.one]);
+    });
+
+    it('lets --repo name another session repository from inside a checkout', async () => {
+      const result = await run(
+        cli,
+        ['--repo', two, 'issue', 'view', '1'],
+        join(workspace(), 'one'),
+      );
+      expect(result.code, result.stderr).toBe(0);
+      expect(credentialRequests().map(({ repositoryId }) => repositoryId)).toEqual([ids.two]);
+    });
+
+    it('refuses a repository that is not part of the session, and says so', async () => {
+      const result = await run(
+        cli,
+        ['--repo', 'other/elsewhere', 'issue', 'view', '1'],
+        workspace(),
+      );
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('other/elsewhere is not one of this session');
+      expect(result.stderr).toContain(one);
+      expect(requests).toEqual([]);
+    });
+
+    it('says what the server refused, with its code', async () => {
+      const cases = [
+        ['not_configured connection_missing', 'No source control connection serves'],
+        ['not_configured grant_missing', 'not granted'],
+        ['repository_unavailable', 'cannot reach'],
+        ['forbidden', '(forbidden)'],
+      ] as const;
+      for (const [refusal, text] of cases) {
+        answer = () => ({ exitCode: 0, stdout: '', stderr: `refused ${refusal}\n` });
+        const result = await run(cli, ['issue', 'view', '1'], join(workspace(), 'one'));
+        expect(result.code).toBe(1);
+        expect(result.stderr, refusal).toContain(text);
+        expect(result.stderr, refusal).toContain(`(${refusal.split(' ')[0]}`);
+        expect(result.stderr).not.toContain('no usable repository API credential');
+      }
+    });
+  });
+
+  it('uses the only checkout of a session from its folder', async () => {
+    await checkout(join(root, 'solo'), 'https://github.com/acme/solo.git', ids.one);
+    const result = await run('gh', ['pr', 'list'], join(root, 'solo'));
+    expect(result.code, result.stderr).toBe(0);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('says that a session without a repository has no checkout for the CLI', async () => {
+    const empty = join(root, 'home');
+    await mkdir(empty);
+    const result = await run('gh', ['issue', 'view', '1'], empty);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('no repository');
+    expect(requests).toEqual([]);
+  });
+});
