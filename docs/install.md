@@ -42,8 +42,8 @@ changed them).
 
 ## Sandbox capacity
 
-`ORCH_MAX_SANDBOXES` caps active session sandboxes across the installation
-(default 5). The organization's policy exposes `sandboxConcurrency` with
+**Settings → Sandboxes → Running at once** caps active session sandboxes
+across the installation (5 by default). The organization's policy exposes `sandboxConcurrency` with
 optional `perUser` and `perProject` caps. A cap left unset adds no restriction.
 For multi-user installations, a recommended per-user
 cap is about 80% of the global cap (4 with the stock cap of 5). A per-project
@@ -69,8 +69,8 @@ bash scripts/install.sh --version "$version"
 ```
 
 Add `--sandbox-profile hardened` to choose hardened sandboxes on first
-install. To change the profile afterwards, set `ORCH_SANDBOX_PROFILE` in
-`deploy/compose/.env` and run the installer again. See
+install: the first start takes it as the isolation of new sandboxes. To
+change it afterwards, use **Settings → Sandboxes → Isolation**. See
 [isolation profiles](docker.md#isolation-profiles) and the
 [rootless and user namespace setup](docker.md#linux-daemon-isolation).
 
@@ -237,9 +237,9 @@ using the same `database.existingSecret` reference.
 
 ### Kubernetes sandboxes
 
-Set `sandbox.profile=hardened` and `sandbox.podPidsLimit` to the kubelet's
-configured limit (at most 512 with the default server settings) to enable
-hardened sandboxes. Set `sandbox.userNamespaces=true` on clusters whose
+For hardened sandboxes, set `sandbox.podPidsLimit` to the kubelet's
+configured limit (at most the processes of one sandbox, 512 by default),
+then choose hardened isolation in **Settings → Sandboxes → Isolation**. Set `sandbox.userNamespaces=true` on clusters whose
 nodes, runtime and storage support pod user namespaces.
 
 Enable the Kubernetes provider for session provisioning. The chart deploys
@@ -267,8 +267,11 @@ using `sandbox.storageClass` and `sandbox.volumeMiB`. Set
 reach. See the [provider details](https://github.com/Neptnium/orchestrator/blob/3ece11848eeb6dba197bea8de42c363f87d25ece/docs/kubernetes.md)
 for network and storage requirements, including node-level PID limits.
 
-Use `sandbox.cpus`, `sandbox.memoryMiB` and `sandbox.maxActive` to size the
-workload. If you supply `sandbox.instanceId`, keep it stable and unique
+Size the workload in the app, under **Settings → Sandboxes** (the chart's
+former `sandbox.cpus`, `sandbox.memoryMiB`, `sandbox.resourceMax`,
+`sandbox.maxActive` and `sandbox.profile` are imported once when a values
+file still sets them, see [Upgrading](upgrade.md#environment-cleanup)). If
+you supply `sandbox.instanceId`, keep it stable and unique
 among releases sharing the sandbox namespace. Override `sandbox.agentsImage`
 to supply your own image built with the `agents` target. Configure pull
 credentials for private server images through `server.imagePullSecrets`.

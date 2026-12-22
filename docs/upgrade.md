@@ -132,7 +132,8 @@ the upgrade, and no variable of the table below stops the server:
   `environment variables refused`, with the variable and the page where the
   setting is saved: nothing is imported for it, and the safe value applies
   (the setting's default; for model access, through the gateway; for the
-  allowed hosts, the built-in list alone). For a constant, or a setting
+  allowed hosts, the built-in list alone; for the isolation, hardened; for
+  the registries and Dockerfile builds, none). For a constant, or a setting
   imported at an earlier start, the start logs the warning
   `environment variables not valid`: the built-in value or the saved setting
   applies.
@@ -174,6 +175,15 @@ Once a start logs none of these messages for a variable, remove it from
 | `ORCH_ATTACHMENT_MAX_USER_BYTES`           | Built in | 1 GiB of attachments not sent yet per person                                                 |
 | `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`     | Built in | 10000 attachments kept per person                                                            |
 | `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`   | Built in | 6 hours of life for an attachment never sent                                                 |
+| `ORCH_SANDBOX_CPUS`                        | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_MEMORY_MB`                   | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_RESOURCE_MAX`                | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_SANDBOX_PIDS_LIMIT`                  | Setting  | Settings › Sandboxes › Size                                                                  |
+| `ORCH_MAX_SANDBOXES`                       | Setting  | Settings › Sandboxes › Running at once                                                       |
+| `ORCH_SANDBOX_IDLE_STOP_MINUTES`           | Setting  | Settings › Sandboxes › Stop when idle                                                        |
+| `ORCH_SANDBOX_PROFILE`                     | Setting  | Settings › Sandboxes › Isolation                                                             |
+| `ORCH_SANDBOX_ALLOWED_REGISTRIES`          | Setting  | Settings › Sandboxes › Project images                                                        |
+| `ORCH_SANDBOX_DOCKERFILE_BUILDS`           | Setting  | Settings › Sandboxes › Project images                                                        |
 | `ORCH_SESSION_TTL_HOURS`                   | Setting  | Settings › Sign-in › Stay signed in for                                                      |
 | `ORCH_EGRESS_ALLOWLIST`                    | Setting  | Settings › Network › Allowed hosts                                                           |
 | `ORCH_SESSION_HISTORY_MAX_BYTES`           | Setting  | Settings › Data › Storage limits                                                             |
@@ -213,10 +223,24 @@ Other changes to the example files and the deployment:
   minutes. An installation that had also raised
   `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` keeps both values while that variable
   applies.
-- **Helm.** `server.fakeAgentEnabled` and `sandbox.orphanStopMinutes` left
-  `values.yaml`. A values file that sets them still installs: the fake agent
-  is offered when the first is `true`, and the second is passed to the
-  server as the deprecated variable above.
+- **Sandbox variables that had to agree** no longer stop the server when
+  they do not. A ceiling (`ORCH_SANDBOX_RESOURCE_MAX`) below the starting
+  size is read as the starting size, resource by resource. Hardened
+  isolation on Kubernetes without a kubelet `podPidsLimit` that covers a
+  sandbox (`ORCH_KUBERNETES_POD_PIDS_LIMIT`) starts the server, which
+  creates no hardened Pod until the limit is declared and logs
+  `hardened sandboxes cannot start` as an error; Settings › Sandboxes
+  refuses to save that combination.
+- **The installer** writes `ORCH_SANDBOX_PROFILE` to a new `.env` only for
+  `--sandbox-profile hardened`; the first start imports it.
+- **Helm.** `server.fakeAgentEnabled`, `sandbox.orphanStopMinutes`,
+  `sandbox.profile`, `sandbox.cpus`, `sandbox.memoryMiB`,
+  `sandbox.resourceMax` and `sandbox.maxActive` left `values.yaml`. A values
+  file that sets them still installs. The fake agent is offered when the
+  first is `true`; the second is passed to the server as the deprecated
+  variable above; the sandbox values are passed once for the import into
+  Settings › Sandboxes, and `sandbox.profile=hardened` still requires
+  `sandbox.podPidsLimit`.
 
 ## Projects adding their own hosts
 

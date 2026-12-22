@@ -31,10 +31,9 @@ sandbox:
   enabled: false
   # Let runners reconnect across server Pod restarts. Set all to suspend on SIGTERM.
   suspendOnShutdown: none
-  profile: standard
   # Enable only when the cluster's runtime and storage support pod user namespaces.
   userNamespaces: false
-  # Set to the kubelet podPidsLimit on sandbox nodes when using hardened.
+  # Set to the kubelet podPidsLimit on sandbox nodes when using hardened isolation.
   podPidsLimit: null
   # Override the release's sandbox images. Set image when using the source chart.
   image: ''
@@ -46,11 +45,8 @@ sandbox:
   storageClass: ''
   volumeMiB: 10240
   egressCidrs: []
-  cpus: 2
-  memoryMiB: 2048
-  # Optional hard maximum for live requests, e.g. {cpus: 4, memoryBytes: 4294967296}.
-  resourceMax: null
-  maxActive: 5
+  # Sandbox sizes, how many run at once and their isolation are set in the app,
+  # under Settings > Sandboxes.
 
 ingress:
   enabled: false

@@ -236,20 +236,11 @@ services:
       ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-${ORCH_APP_SLUG:-orchestrator}}
       ORCH_DOCKER_HOST: tcp://socket-proxy:2375
       ORCH_SANDBOX_NETWORK: &sandbox-network ${ORCH_SANDBOX_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes}
-      ORCH_SANDBOX_PROFILE: ${ORCH_SANDBOX_PROFILE:-standard}
       ORCH_SANDBOX_IMAGE: *sandbox-image
       ORCH_SANDBOX_AGENTS_IMAGE: *agents-image
-      ORCH_SANDBOX_ALLOWED_REGISTRIES: ${ORCH_SANDBOX_ALLOWED_REGISTRIES:-}
-      ORCH_SANDBOX_DOCKERFILE_BUILDS: ${ORCH_SANDBOX_DOCKERFILE_BUILDS:-false}
-      ORCH_SANDBOX_IDLE_STOP_MINUTES: ${ORCH_SANDBOX_IDLE_STOP_MINUTES:-0}
       # The server defaults to all with the single-server event bus and none with Redis.
       ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: ${ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN:-}
       ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: ${ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS:-180}
-      ORCH_SANDBOX_CPUS: ${ORCH_SANDBOX_CPUS:-2}
-      ORCH_SANDBOX_MEMORY_MB: ${ORCH_SANDBOX_MEMORY_MB:-2048}
-      ORCH_SANDBOX_RESOURCE_MAX: ${ORCH_SANDBOX_RESOURCE_MAX:-}
-      ORCH_SANDBOX_PIDS_LIMIT: ${ORCH_SANDBOX_PIDS_LIMIT:-512}
-      ORCH_MAX_SANDBOXES: ${ORCH_MAX_SANDBOXES:-5}
       # Several servers: the Redis EventBus and the S3 blob store (profile
       # multi, or your own Redis and S3). Kept in .env, like the Postgres
       # password: an `environment` entry would hide the same variable in
@@ -305,6 +296,15 @@ services:
       ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT:
       ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS:
       # Now in the app, under Settings: read once, when the server imports them.
+      ORCH_SANDBOX_CPUS:
+      ORCH_SANDBOX_MEMORY_MB:
+      ORCH_SANDBOX_RESOURCE_MAX:
+      ORCH_SANDBOX_PIDS_LIMIT:
+      ORCH_MAX_SANDBOXES:
+      ORCH_SANDBOX_IDLE_STOP_MINUTES:
+      ORCH_SANDBOX_PROFILE:
+      ORCH_SANDBOX_ALLOWED_REGISTRIES:
+      ORCH_SANDBOX_DOCKERFILE_BUILDS:
       ORCH_MODEL_GATEWAY_ONLY:
       ORCH_MODEL_GATEWAY_ANTHROPIC_URL:
       ORCH_MODEL_GATEWAY_OPENAI_URL:

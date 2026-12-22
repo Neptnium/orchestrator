@@ -11,10 +11,7 @@ import {
   type EgressMode,
   type EgressRule,
   type ModelGatewayApi,
-  SandboxProfileSchema,
   type SandboxProfile,
-  SandboxRegistrySchema,
-  SandboxComputeLimitsSchema,
   type SandboxComputeLimits,
 } from '@app/protocol';
 import { z } from 'zod';
@@ -34,7 +31,6 @@ import {
 } from '../observability/observability-config.js';
 import type { InboundLimits } from '../runner-gateway/inbound-budget.js';
 import type { KubernetesSandboxConfig } from '../sandbox/kubernetes-sandbox-provider.js';
-import { MIN_SANDBOX_MEMORY_MIB } from '../sandbox/sandbox-resources.js';
 import {
   AGENT_DEADLINE_VARIABLES,
   booleanVariable as bool,
@@ -184,7 +180,6 @@ const ConfigSchema = z.object({
     .default('default'),
   ORCH_SANDBOX_PROVIDER: z.enum(['docker', 'kubernetes']).default('docker'),
   ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: optional(z.enum(['all', 'none'])),
-  ORCH_SANDBOX_PROFILE: SandboxProfileSchema.default('standard'),
   ORCH_KUBERNETES_NAMESPACE: kubernetesNamespace.default('default'),
   ORCH_KUBERNETES_KUBECONFIG: optional(z.string().trim().min(1)),
   ORCH_KUBERNETES_SERVER_NAMESPACE: optional(kubernetesNamespace),
@@ -221,28 +216,11 @@ const ConfigSchema = z.object({
     }, 'Expected http://host:port, without credentials or path'),
   ORCH_SANDBOX_IMAGE: z.string().default('orch-sandbox:local'),
   ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
-  ORCH_SANDBOX_ALLOWED_REGISTRIES: z
-    .string()
-    .default('')
-    .transform((value) =>
-      value
-        .split(',')
-        .map((part) => part.trim())
-        .filter(Boolean),
-    )
-    .pipe(z.array(SandboxRegistrySchema)),
-  ORCH_SANDBOX_DOCKERFILE_BUILDS: bool.default(false),
   // Retired: ignored with a warning (the server learns the capability per image).
   ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: optional(z.string()),
   CLAUDE_CODE_OAUTH_TOKEN: optional(z.string()),
   ANTHROPIC_API_KEY: optional(z.string()),
   OPENAI_API_KEY: optional(z.string()),
-  ORCH_SANDBOX_IDLE_STOP_MINUTES: z.coerce.number().min(0).max(525600).default(0),
-  ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
-  ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(MIN_SANDBOX_MEMORY_MIB).default(2048),
-  ORCH_SANDBOX_RESOURCE_MAX: z.string().optional(),
-  ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
-  ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
   ORCH_FAKE_AGENT_ENABLED: bool.optional(),
   ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
@@ -716,23 +694,18 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   const legacy = readLegacyEnvironment(env);
   const k = legacy.values;
   const baseline = {
-    cpus: c.ORCH_SANDBOX_CPUS,
-    memoryBytes: c.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
+    cpus: k.ORCH_SANDBOX_CPUS,
+    memoryBytes: k.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
   };
-  const maxSetting = c.ORCH_SANDBOX_RESOURCE_MAX?.trim();
-  let resourceMax = baseline;
-  if (maxSetting) {
-    try {
-      resourceMax = SandboxComputeLimitsSchema.parse(JSON.parse(maxSetting));
-      if (resourceMax.cpus < baseline.cpus || resourceMax.memoryBytes < baseline.memoryBytes) {
-        throw new Error('maximum below sandbox defaults');
-      }
-    } catch {
-      throw new Error(
-        'Invalid configuration: ORCH_SANDBOX_RESOURCE_MAX must be a JSON object with cpus and memoryBytes at least as large as the sandbox defaults',
-      );
-    }
-  }
+  // No ceiling of its own: the largest sandbox is the starting size. A
+  // ceiling written below the starting size is raised to it, resource by
+  // resource, as Settings › Sandboxes reads a stored one: the variables no
+  // longer have to agree for the server to start.
+  const written = k.ORCH_SANDBOX_RESOURCE_MAX ?? baseline;
+  const resourceMax = {
+    cpus: Math.max(baseline.cpus, written.cpus),
+    memoryBytes: Math.max(baseline.memoryBytes, written.memoryBytes),
+  };
   const runnerTls = resolveRunnerTls(c);
   const runnerPort = runnerTls?.port ?? c.ORCH_LISTEN_PORT;
   const runnerServerUrl = resolveRunnerUrl(
@@ -744,18 +717,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     if (!/^[a-z0-9](?:[a-z0-9_.-]{0,61}[a-z0-9])?$/.test(c.ORCH_INSTANCE_ID)) {
       throw new Error('Invalid configuration: ORCH_INSTANCE_ID must be a Kubernetes label value');
     }
-    if (c.ORCH_SANDBOX_CPUS < 0.001) {
-      throw new Error('Invalid configuration: ORCH_SANDBOX_CPUS must be at least one millicpu');
-    }
-    if (
-      c.ORCH_SANDBOX_PROFILE === 'hardened' &&
-      (c.ORCH_KUBERNETES_POD_PIDS_LIMIT === undefined ||
-        c.ORCH_KUBERNETES_POD_PIDS_LIMIT > c.ORCH_SANDBOX_PIDS_LIMIT)
-    ) {
-      throw new Error(
-        'Invalid configuration: hardened Kubernetes sandboxes require ORCH_KUBERNETES_POD_PIDS_LIMIT to declare a kubelet podPidsLimit no greater than ORCH_SANDBOX_PIDS_LIMIT',
-      );
-    }
+    // The isolation and the sizes are settings now (Settings › Sandboxes):
+    // the page refuses hardened isolation without the kubelet's PID limit
+    // and a starting CPU under one millicore, and the provider refuses each
+    // hardened pod it cannot guard. See start-up-notices.ts for the log.
   }
   if ((c.ORCH_ADMIN_EMAIL === undefined) !== (c.ORCH_ADMIN_PASSWORD === undefined)) {
     const missing = c.ORCH_ADMIN_EMAIL === undefined ? 'ORCH_ADMIN_EMAIL' : 'ORCH_ADMIN_PASSWORD';
@@ -845,12 +810,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
     fakeAgentEnabled: c.ORCH_FAKE_AGENT_ENABLED ?? env.NODE_ENV !== 'production',
     sandbox: {
-      idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
+      idleStopMinutes: k.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       suspendOnShutdown:
         c.ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN ??
         (c.ORCH_SANDBOX_PROVIDER === 'docker' && eventBus.kind === 'memory' ? 'all' : 'none'),
       provider: c.ORCH_SANDBOX_PROVIDER,
-      profile: c.ORCH_SANDBOX_PROFILE,
+      profile: k.ORCH_SANDBOX_PROFILE,
       kubernetes: {
         namespace: c.ORCH_KUBERNETES_NAMESPACE,
         kubeconfigPath: c.ORCH_KUBERNETES_KUBECONFIG,
@@ -868,15 +833,15 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       network: c.ORCH_SANDBOX_NETWORK,
       restrictedNetwork: c.ORCH_SANDBOX_RESTRICTED_NETWORK,
       image: c.ORCH_SANDBOX_IMAGE,
-      allowedRegistries: new Set(c.ORCH_SANDBOX_ALLOWED_REGISTRIES),
-      dockerfileBuilds: c.ORCH_SANDBOX_DOCKERFILE_BUILDS,
+      allowedRegistries: new Set(k.ORCH_SANDBOX_ALLOWED_REGISTRIES),
+      dockerfileBuilds: k.ORCH_SANDBOX_DOCKERFILE_BUILDS,
       agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
       retiredPromptRunnerImagesSet: c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES !== undefined,
-      cpus: c.ORCH_SANDBOX_CPUS,
+      cpus: k.ORCH_SANDBOX_CPUS,
       memoryBytes: baseline.memoryBytes,
       resourceMax,
-      pidsLimit: c.ORCH_SANDBOX_PIDS_LIMIT,
-      maxActive: c.ORCH_MAX_SANDBOXES,
+      pidsLimit: k.ORCH_SANDBOX_PIDS_LIMIT,
+      maxActive: k.ORCH_MAX_SANDBOXES,
       maxSessions: k.ORCH_MAX_SESSIONS_PER_SANDBOX,
       runnerServerUrl,
       runnerTls,

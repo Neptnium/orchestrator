@@ -6,7 +6,8 @@ import { APP_SLUG, MAX_BROWSER_FRAME_RATE } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { LARGEST_BROWSER_FRAME_BYTES } from '../browser/frame-rate-limiter.js';
 import { DEFAULT_GITHUB_API_URL, loadConfig, retiredAgentHostVariables } from './config.js';
-import { legacyVariableDefault } from './legacy-environment.js';
+import { legacyVariableDefault, REFUSED_MESSAGE } from './legacy-environment.js';
+import { HARDENED_UNGUARDED_MESSAGE, startUpNotices } from './start-up-notices.js';
 
 const base = {
   ORCH_DATABASE_URL: 'postgres://x',
@@ -126,26 +127,126 @@ describe('config', () => {
     ).toBe('4');
   });
 
-  it('requires a kubelet PID limit within the configured sandbox ceiling for hardened', () => {
+  it('starts when hardened Kubernetes sandboxes lack their kubelet PID limit, and says none can start', () => {
+    // The isolation is a setting now: this combination no longer stops the
+    // server. Nothing runs unguarded (the provider refuses each hardened pod
+    // without the limit, kubernetes-sandbox-provider.test.ts, and Settings ›
+    // Sandboxes refuses to save it, sandbox-settings.test.ts); the start
+    // says so as an error while the environment still decides the isolation.
     const hardened = {
       ...base,
       ORCH_SANDBOX_PROVIDER: 'kubernetes',
       ORCH_SANDBOX_PROFILE: 'hardened',
       ORCH_KUBERNETES_USER_NAMESPACES: 'true',
     };
-    expect(() => loadConfig(hardened)).toThrow('ORCH_KUBERNETES_POD_PIDS_LIMIT');
-    expect(() => loadConfig({ ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '513' })).toThrow(
-      'ORCH_KUBERNETES_POD_PIDS_LIMIT',
-    );
-    expect(
-      loadConfig({ ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '512' }).sandbox,
-    ).toMatchObject({
+    const unguarded = [
+      {
+        level: 'error',
+        message: HARDENED_UNGUARDED_MESSAGE,
+        fields: {
+          variables: [
+            { variable: 'ORCH_SANDBOX_PROFILE', page: 'Settings › Sandboxes › Isolation' },
+            { variable: 'ORCH_SANDBOX_PIDS_LIMIT', page: 'Settings › Sandboxes › Size' },
+          ],
+        },
+      },
+    ];
+    for (const env of [hardened, { ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '513' }]) {
+      const config = loadConfig(env);
+      expect(config.sandbox.profile).toBe('hardened');
+      expect(startUpNotices(env, config, new Set())).toEqual(unguarded);
+      // Once the Sandboxes area is imported its page decides, and checks the same.
+      expect(startUpNotices(env, config, new Set(['sandboxes']))).toEqual([]);
+    }
+    const guarded = { ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '512' };
+    expect(loadConfig(guarded).sandbox).toMatchObject({
       profile: 'hardened',
       kubernetes: { userNamespaces: true, podPidsLimit: 512 },
     });
-    expect(() => loadConfig({ ...base, ORCH_SANDBOX_PROFILE: 'invalid' })).toThrow(
-      'ORCH_SANDBOX_PROFILE',
-    );
+    expect(startUpNotices(guarded, loadConfig(guarded), new Set())).toEqual([]);
+    // Docker's prerequisites are the engine's: the provider checks them at start.
+    const docker = { ...base, ORCH_SANDBOX_PROFILE: 'hardened' };
+    expect(startUpNotices(docker, loadConfig(docker), new Set())).toEqual([]);
+  });
+
+  it('never weakens the isolation for a profile that is not valid', () => {
+    const env = { ...base, ORCH_SANDBOX_PROFILE: 'hardend' };
+    expect(loadConfig(env).sandbox.profile).toBe('hardened');
+    expect(startUpNotices(env, loadConfig(env), new Set())).toEqual([
+      {
+        level: 'error',
+        message: REFUSED_MESSAGE,
+        fields: {
+          variables: [
+            { variable: 'ORCH_SANDBOX_PROFILE', page: 'Settings › Sandboxes › Isolation' },
+          ],
+        },
+      },
+    ]);
+    expect(loadConfig(base).sandbox.profile).toBe('standard');
+  });
+
+  it('starts when the sandbox size variables no longer agree', () => {
+    // An operator removed ORCH_SANDBOX_CPUS and ORCH_SANDBOX_MEMORY_MB (the
+    // defaults apply: 2 vCPU, 2048 MiB) and left a smaller ceiling behind.
+    const { sandbox } = loadConfig({
+      ...base,
+      ORCH_SANDBOX_RESOURCE_MAX: JSON.stringify({ cpus: 1, memoryBytes: 8 * 1024 ** 3 }),
+    });
+    // Each resource of the ceiling is at least the starting value, as
+    // Settings › Sandboxes reads a stored ceiling.
+    expect(sandbox.resourceMax).toEqual({ cpus: 2, memoryBytes: 8 * 1024 ** 3 });
+    expect(loadConfig(base).sandbox.resourceMax).toEqual({
+      cpus: 2,
+      memoryBytes: 2048 * 1024 ** 2,
+    });
+    expect(loadConfig({ ...base, ORCH_SANDBOX_RESOURCE_MAX: '  ' }).sandbox.resourceMax).toEqual({
+      cpus: 2,
+      memoryBytes: 2048 * 1024 ** 2,
+    });
+    // A ceiling that is not one gives no ceiling above the starting size.
+    for (const value of ['4', '{"cpus":4}', 'not json', '{"cpus":-1,"memoryBytes":1}']) {
+      const env = { ...base, ORCH_SANDBOX_CPUS: '3', ORCH_SANDBOX_RESOURCE_MAX: value };
+      expect(loadConfig(env).sandbox.resourceMax, value).toEqual({
+        cpus: 3,
+        memoryBytes: 2048 * 1024 ** 2,
+      });
+      expect(startUpNotices(env, loadConfig(env), new Set())[0]?.level, value).toBe('error');
+    }
+  });
+
+  it('falls back to the safe side for the other sandbox variables that are not valid', () => {
+    const env = {
+      ...base,
+      ORCH_SANDBOX_PROVIDER: 'kubernetes',
+      // Kubernetes counts CPU in millicores.
+      ORCH_SANDBOX_CPUS: '0.0001',
+      ORCH_SANDBOX_MEMORY_MB: '1',
+      ORCH_SANDBOX_PIDS_LIMIT: '4',
+      ORCH_MAX_SANDBOXES: '0',
+      ORCH_SANDBOX_IDLE_STOP_MINUTES: '-1',
+      ORCH_SANDBOX_ALLOWED_REGISTRIES: 'registry.example.com,not a registry!',
+      ORCH_SANDBOX_DOCKERFILE_BUILDS: 'yes',
+    };
+    const { sandbox } = loadConfig(env);
+    expect(sandbox).toMatchObject({
+      cpus: 2,
+      memoryBytes: 2048 * 1024 ** 2,
+      pidsLimit: 512,
+      maxActive: 5,
+      idleStopMinutes: 0,
+      dockerfileBuilds: false,
+    });
+    // No registry at all, rather than the part of the list that could be read.
+    expect([...sandbox.allowedRegistries]).toEqual([]);
+    const [refused, ...others] = startUpNotices(env, loadConfig(env), new Set());
+    expect(others).toEqual([]);
+    expect(refused?.level).toBe('error');
+    expect(refused?.message).toBe(REFUSED_MESSAGE);
+    expect(JSON.stringify(refused?.fields)).toContain('ORCH_SANDBOX_ALLOWED_REGISTRIES');
+    expect(JSON.stringify(refused?.fields)).toContain('Settings › Sandboxes › Project images');
+    // The same fraction of a CPU is a valid size with Docker.
+    expect(loadConfig({ ...base, ORCH_SANDBOX_CPUS: '0.0001' }).sandbox.cpus).toBe(0.0001);
   });
 
   it('provisions a secure endpoint even when compatibility accepts plaintext runners', () => {
@@ -170,7 +271,6 @@ describe('config', () => {
     ['ORCH_KUBERNETES_EGRESS_CIDRS', '192.0.2.0/36'],
     ['ORCH_KUBERNETES_SERVER_PORT', '0'],
     ['ORCH_INSTANCE_ID', 'invalid-label-'],
-    ['ORCH_SANDBOX_CPUS', '0.0001'],
   ])('rejects invalid Kubernetes configuration for %s', (key, value) => {
     expect(() =>
       loadConfig({ ...base, ORCH_SANDBOX_PROVIDER: 'kubernetes', [key]: value }),

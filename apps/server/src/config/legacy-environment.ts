@@ -5,7 +5,12 @@ import {
   installationSettingDefinition,
   MAX_ARTIFACT_BYTES,
   MAX_SANDBOX_SESSIONS,
+  type SandboxComputeLimits,
+  SandboxComputeLimitsSchema,
   SandboxOrphanStopMinutesSchema,
+  type SandboxProfile,
+  SandboxProfileSchema,
+  SandboxRegistrySchema,
 } from '@app/protocol';
 import { z } from 'zod';
 import {
@@ -14,6 +19,7 @@ import {
   LARGEST_BROWSER_FRAME_BYTES,
 } from '../browser/frame-rate-limiter.js';
 import { parseEgressAllowlist } from '../egress/egress-allowlist.js';
+import { MIN_SANDBOX_MEMORY_MIB } from '../sandbox/sandbox-resources.js';
 
 /*
  * Variables that left the server's environment. The environment keeps what
@@ -121,6 +127,31 @@ const egressAllowlist = z.string().transform((text, ctx): EgressRule[] => {
 });
 
 /**
+ * The largest sandbox as `ORCH_SANDBOX_RESOURCE_MAX` wrote it: a JSON object
+ * of CPUs and bytes. Nothing, or blanks, means "the starting size".
+ */
+const resourceMax = z.string().transform((text, ctx): SandboxComputeLimits | null => {
+  if (text.trim() === '') return null;
+  try {
+    return SandboxComputeLimitsSchema.parse(JSON.parse(text));
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'Expected a JSON object with cpus and memoryBytes' });
+    return z.NEVER;
+  }
+});
+
+/** Registries projects may pull images from, separated by commas. */
+const registries = z
+  .string()
+  .transform((value) =>
+    value
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean),
+  )
+  .pipe(z.array(SandboxRegistrySchema));
+
+/**
  * The time a Docker runner that lost its server waits before it suspends
  * its sandbox, in minutes. Kubernetes pods are not suspended this way.
  */
@@ -179,6 +210,19 @@ export const LEGACY_VARIABLES = {
   ORCH_ATTACHMENT_MAX_USER_BYTES: constant(GIB, integer(1)),
   ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT: constant(10_000, integer(1)),
   ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS: constant(6, integer(1)),
+  // Settings › Sandboxes. The size is in vCPU and MiB here, as the variables were.
+  ORCH_SANDBOX_CPUS: setting(2, z.coerce.number().positive()),
+  ORCH_SANDBOX_MEMORY_MB: setting(2048, integer(MIN_SANDBOX_MEMORY_MIB)),
+  // Not valid: no ceiling of its own, so the largest sandbox is the starting size.
+  ORCH_SANDBOX_RESOURCE_MAX: setting<SandboxComputeLimits | null>(null, resourceMax),
+  ORCH_SANDBOX_PIDS_LIMIT: setting(512, integer(16)),
+  ORCH_MAX_SANDBOXES: setting(5, integer(1)),
+  ORCH_SANDBOX_IDLE_STOP_MINUTES: setting(0, z.coerce.number().min(0).max(525_600)),
+  // Not valid: hardened, the restrictive side (a host that cannot run it says so).
+  ORCH_SANDBOX_PROFILE: setting<SandboxProfile>('standard', SandboxProfileSchema, 'hardened'),
+  // Not valid: no registry and no build, which are the defaults.
+  ORCH_SANDBOX_ALLOWED_REGISTRIES: setting<string[]>([], registries),
+  ORCH_SANDBOX_DOCKERFILE_BUILDS: setting(false, booleanVariable),
   // Settings › Sign-in.
   ORCH_SESSION_TTL_HOURS: setting(24 * 30, integer(1)),
   // Settings › Network.
@@ -285,7 +329,13 @@ export function readLegacyEnvironment(env: NodeJS.ProcessEnv): LegacyEnvironment
     const raw = env[name];
     if (raw === undefined || raw === '') continue;
     const parsed = variable.schema.safeParse(raw);
-    if (!parsed.success) {
+    // Kubernetes counts CPU in millicores: less than one would be a pod of `0m`.
+    const tooSmall =
+      name === 'ORCH_SANDBOX_CPUS' &&
+      env.ORCH_SANDBOX_PROVIDER === 'kubernetes' &&
+      parsed.success &&
+      (parsed.data as number) < 0.001;
+    if (!parsed.success || tooSmall) {
       // Never the value that was written, and never a guess: the safe side.
       if (variable.whenRefused !== undefined) values[name] = variable.whenRefused;
       invalid.push(name);

@@ -75,6 +75,29 @@ helm template chart "$chart" --namespace chart-app --kube-version "$kube_version
   -f "$tests/external.yaml" --set server.fakeAgentEnabled=false > "$temp/fake-off.snap"
 diff -u "$tests/external.snap" "$temp/fake-off.snap"
 
+# Sandbox sizes and isolation are settings of the app now. The chart passes
+# what an older values file still sets, for the one-time import, and nothing
+# otherwise; hardened isolation set there still needs the kubelet's limit.
+helm template chart "$chart" --namespace chart-app --kube-version "$kube_version" \
+  -f "$tests/bundled.yaml" \
+  --set sandbox.cpus=4,sandbox.memoryMiB=4096,sandbox.maxActive=9 \
+  --set sandbox.profile=hardened,sandbox.podPidsLimit=512 \
+  --set sandbox.resourceMax.cpus=8,sandbox.resourceMax.memoryBytes=8589934592 \
+  > "$temp/sandbox-values.snap"
+for variable in ORCH_SANDBOX_CPUS ORCH_SANDBOX_MEMORY_MB ORCH_SANDBOX_RESOURCE_MAX \
+  ORCH_MAX_SANDBOXES ORCH_SANDBOX_PROFILE; do
+  grep -Fq "name: $variable" "$temp/sandbox-values.snap" || {
+    printf 'Expected a set value to be passed as %s.\n' "$variable" >&2
+    exit 1
+  }
+  if grep -Fq "name: $variable" "$tests/bundled.snap"; then
+    printf 'Expected %s to be absent from the bundled scenario.\n' "$variable" >&2
+    exit 1
+  fi
+done
+reject bundled sandbox.profile=hardened 'sandbox.podPidsLimit must declare the kubelet podPidsLimit'
+reject bundled sandbox.profile=invalid /sandbox/profile
+
 reject external database.url=inline-value 'additional properties'
 reject external server.fakeAgentEnabled=invalid /server/fakeAgentEnabled
 reject external sandbox.enabled=true 'sandbox.image must name the sandbox image'

@@ -122,9 +122,9 @@ header. Build requests contain the context without runtime credentials. See
 
 ### Isolation profiles
 
-Set `ORCH_SANDBOX_PROFILE=standard` or `hardened` for newly created sandboxes.
-The installer accepts `--sandbox-profile hardened` and Helm uses
-`sandbox.profile=hardened`. The organization's policy can require hardened
+Choose standard or hardened isolation for newly created sandboxes under
+**Settings → Sandboxes → Isolation**. The installer accepts
+`--sandbox-profile hardened` for a first install. The organization's policy can require hardened
 sandboxes. A stricter policy takes
 effect when compute is created, including when a sleeping sandbox wakes on
 its existing volume. Recreate running sandboxes to apply a profile change.
@@ -162,7 +162,8 @@ Docker uses its built-in seccomp profile and the configured PID limit.
 Kubernetes uses `RuntimeDefault` seccomp and requires the operator to set
 `podPidsLimit` on all eligible kubelets. Declare that actual limit with
 `ORCH_KUBERNETES_POD_PIDS_LIMIT` or Helm's `sandbox.podPidsLimit`. It must be
-at most `ORCH_SANDBOX_PIDS_LIMIT` (512 by default). The declaration does not
+at most the processes of one sandbox (**Settings → Sandboxes → Size**, 512
+by default). The declaration does not
 change the kubelet configuration.
 
 Kubernetes sets `runAsNonRoot` and UID/GID 1001 in both profiles. On clusters
@@ -273,7 +274,8 @@ compose down --volumes --rmi local
 
 Expect a remapped UID, zero capabilities, `NoNewPrivs: 1`, `Seccomp: 2`,
 and finite CPU, memory and PID limits. Repeat with
-`ORCH_SANDBOX_PROFILE=standard` and use `docker exec "$sandbox" sudo -n id`
+standard isolation (a fresh stack without the variable) and use
+`docker exec "$sandbox" sudo -n id`
 to verify sudo runs as container root. On a disposable rootless daemon
 without CPU delegation, startup should fail with the cgroup prerequisite
 in the installer or server logs. Run the tests on separate daemons to
@@ -294,8 +296,9 @@ sets, no-new-privileges, and seccomp filtering.
 - Kubernetes runtime enforcement and pod user namespaces on a real cluster.
   The provider tests verify both Pod specifications against a fake API. On
   an eligible cluster, follow the [Kubernetes smoke test](kubernetes.md#manual-smoke-test-with-kind)
-  with `ORCH_SANDBOX_PROFILE=hardened`, `ORCH_KUBERNETES_POD_PIDS_LIMIT=512`
-  and `ORCH_KUBERNETES_USER_NAMESPACES=true` set on the server. Use a cluster
+  with hardened isolation chosen in Settings → Sandboxes, and
+  `ORCH_KUBERNETES_POD_PIDS_LIMIT=512` and
+  `ORCH_KUBERNETES_USER_NAMESPACES=true` set on the server. Use a cluster
   with kubelet `podPidsLimit: 512` and user namespace support. After a fake
   turn completes, check the pod's `hostUsers` and runner process:
 
@@ -602,8 +605,8 @@ is only in the proxy's log.
 Agents can request different CPU and memory limits on a running sandbox.
 Admins set three tiers per resource in the policy pages: the default of a new
 sandbox, the automatic approval maximum and the approval maximum.
-`ORCH_SANDBOX_CPUS` and `ORCH_SANDBOX_MEMORY_MB` seed the default, and
-`ORCH_SANDBOX_RESOURCE_MAX` is the installation ceiling no tier can exceed.
+**Settings → Sandboxes → Size** gives the starting size, which seeds the
+default, and the installation ceiling no tier can exceed.
 See [Sandbox resource requests](sandbox-resources.md) for ceilings and approvals.
 
 All addressed by name, unversioned paths (dockerode's default):

@@ -106,13 +106,15 @@ spec:
             {{- if .Values.sandbox.enabled }}
             - name: ORCH_SANDBOX_PROVIDER
               value: kubernetes
+            {{- with .Values.sandbox.profile }}
             - name: ORCH_SANDBOX_PROFILE
-              value: {{ .Values.sandbox.profile | quote }}
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.sandbox.userNamespaces }}
             - name: ORCH_KUBERNETES_USER_NAMESPACES
               value: 'true'
             {{- end }}
-            {{- if eq .Values.sandbox.profile "hardened" }}
+            {{- if eq (.Values.sandbox.profile | default "") "hardened" }}
             {{- $_ := required "sandbox.podPidsLimit must declare the kubelet podPidsLimit for hardened sandboxes" .Values.sandbox.podPidsLimit }}
             {{- end }}
             {{- with .Values.sandbox.podPidsLimit }}
@@ -145,16 +147,23 @@ spec:
             - name: ORCH_SANDBOX_AGENTS_IMAGE
               value: {{ . | quote }}
             {{- end }}
+            {{- /* Deprecated values, now Settings > Sandboxes: passed on only when a values file still sets them, for the one-time import. */}}
+            {{- with .Values.sandbox.cpus }}
             - name: ORCH_SANDBOX_CPUS
-              value: {{ .Values.sandbox.cpus | toString | quote }}
+              value: {{ . | toString | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.memoryMiB }}
             - name: ORCH_SANDBOX_MEMORY_MB
-              value: {{ .Values.sandbox.memoryMiB | toString | quote }}
+              value: {{ . | toString | quote }}
+            {{- end }}
             {{- with .Values.sandbox.resourceMax }}
             - name: ORCH_SANDBOX_RESOURCE_MAX
               value: {{ . | toJson | quote }}
             {{- end }}
+            {{- with .Values.sandbox.maxActive }}
             - name: ORCH_MAX_SANDBOXES
-              value: {{ .Values.sandbox.maxActive | toString | quote }}
+              value: {{ . | toString | quote }}
+            {{- end }}
             {{- else }}
             - name: ORCH_SANDBOX_PROVIDER
               value: docker

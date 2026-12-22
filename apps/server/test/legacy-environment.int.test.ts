@@ -12,7 +12,11 @@ import {
   NOT_VALID_MESSAGE,
   REFUSED_MESSAGE,
 } from '../src/config/legacy-environment.js';
-import { readImportMarks, startUpNotices } from '../src/config/start-up-notices.js';
+import {
+  HARDENED_UNGUARDED_MESSAGE,
+  readImportMarks,
+  startUpNotices,
+} from '../src/config/start-up-notices.js';
 import { type Db, DATABASE } from '../src/db/database.js';
 import { parseEgressAllowlist } from '../src/egress/egress-allowlist.js';
 import { readInstallationEgressRules } from '../src/egress/installation-egress-rules.js';
@@ -168,6 +172,9 @@ describe('an installation upgraded with its env file unchanged', () => {
       ORCH_AUDIT_RETENTION_DAYS: '90',
       ORCH_BLOB_MAX_STORE_BYTES: String(4 * GIB),
       ORCH_MODEL_GATEWAY_ONLY: 'true',
+      ORCH_SANDBOX_CPUS: '4',
+      ORCH_SANDBOX_MEMORY_MB: '4096',
+      ORCH_MAX_SANDBOXES: '9',
       // Became constants.
       ORCH_MAX_USER_STREAMS: '250',
       ORCH_RUNNER_CLOCK_SKEW_SECONDS: '600',
@@ -189,6 +196,9 @@ describe('an installation upgraded with its env file unchanged', () => {
       'agents.gatewayOnly': { value: true, source: 'imported' },
       'data.auditRetentionDays': { value: 90, source: 'imported' },
       'data.fileStoreBytes': { value: 4 * GIB, source: 'imported' },
+      'sandboxes.defaultCpus': { value: 4, source: 'imported' },
+      'sandboxes.defaultMemoryBytes': { value: 4 * GIB, source: 'imported' },
+      'sandboxes.maxRunning': { value: 9, source: 'imported' },
       'signIn.sessionHours': { value: 12, source: 'imported' },
     });
     const imported = first.told('settings imported from the environment');
@@ -266,6 +276,8 @@ describe('an installation upgraded with its env file unchanged', () => {
       'data.auditRetentionDays': 90,
       'data.fileStoreBytes': 4 * GIB,
       'agents.gatewayOnly': true,
+      'sandboxes.defaultCpus': 4,
+      'sandboxes.maxRunning': 9,
     });
     expect(last.config.streamLimits.perUser).toBe(100);
     expect(last.config.runnerClockSkewSeconds).toBe(300);
@@ -280,6 +292,63 @@ describe('an installation upgraded with its env file unchanged', () => {
     expect(started.notices).toEqual([]);
     expect(started.stored).toEqual({});
     expect(started.settings).toEqual(defaultInstallationSettings());
+  });
+});
+
+describe('sandbox variables that used to have to agree', () => {
+  it('starts with a ceiling left below the starting size', async () => {
+    // The operator removed ORCH_SANDBOX_CPUS and ORCH_SANDBOX_MEMORY_MB and
+    // left a ceiling of 1 vCPU behind: the previous release stopped here.
+    const env = {
+      ...cleaned(previousRelease()),
+      ORCH_SANDBOX_RESOURCE_MAX: JSON.stringify({ cpus: 1, memoryBytes: 8 * GIB }),
+    };
+    const started = await start(env);
+    expect(started.live).toBe(200);
+    expect(started.ready).toBe(200);
+    expect(started.notices).toEqual([]);
+    // The ceiling is never below the starting size (2 vCPU by default).
+    expect(started.config.sandbox.resourceMax).toEqual({ cpus: 2, memoryBytes: 8 * GIB });
+    expect(started.stored).toEqual({
+      'sandboxes.resourceMax': {
+        value: { cpus: 2, memoryBytes: 8 * GIB },
+        source: 'imported',
+      },
+    });
+  });
+
+  it('starts with hardened Kubernetes isolation that lacks its kubelet PID limit, and says so', async () => {
+    // What the chart of the previous release passed for these values.
+    const env = {
+      ...cleaned(previousRelease()),
+      ORCH_SANDBOX_PROVIDER: 'kubernetes',
+      ORCH_SANDBOX_PROFILE: 'hardened',
+    };
+    const first = await start(env);
+    expect(first.live).toBe(200);
+    expect(first.ready).toBe(200);
+    // An error at the start that decides the isolation from the environment:
+    // no hardened pod can be created until the limit is declared (the
+    // provider refuses each one, kubernetes-sandbox-provider.test.ts).
+    expect(first.notices).toEqual([
+      {
+        level: 'error',
+        message: HARDENED_UNGUARDED_MESSAGE,
+        fields: {
+          variables: [
+            { variable: 'ORCH_SANDBOX_PROFILE', page: 'Settings › Sandboxes › Isolation' },
+            { variable: 'ORCH_SANDBOX_PIDS_LIMIT', page: 'Settings › Sandboxes › Size' },
+          ],
+        },
+      },
+    ]);
+    // The isolation asked for is kept, never weakened.
+    expect(first.settings['sandboxes.isolation']).toBe('hardened');
+    // Afterwards the setting decides, and its page checks the same rule.
+    const second = await start(env);
+    expect(second.marks.has('sandboxes')).toBe(true);
+    expect(second.notices).toEqual([]);
+    expect(second.settings['sandboxes.isolation']).toBe('hardened');
   });
 });
 

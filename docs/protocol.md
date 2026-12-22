@@ -8460,7 +8460,9 @@ to one connection, are never persisted or replayed, and close on disconnect.
 
 A project can set `settings.sandboxIdleStopMinutes` through the existing
 project settings PATCH. A number is the timeout in minutes, zero disables
-idle stops, and null inherits `ORCH_SANDBOX_IDLE_STOP_MINUTES` (default zero).
+idle stops, and null inherits the installation's value
+(`sandboxes.idleStopMinutes`, Settings › Sandboxes › Stop when idle; zero by
+default).
 
 The session remains ready while its sandbox sleeps. Session detail reports
 the sandbox as `idle_stopping`, `sleeping`, `waking`, `starting`, or
