@@ -170,6 +170,7 @@ export default defineConfig({
         items: [
           { text: 'Backups', link: '/docs/backup-recovery.html' },
           { text: 'Upgrades', link: '/docs/upgrade.html' },
+          { text: 'Installation settings', link: '/docs/settings-store.html' },
           { text: 'Observability', link: '/docs/observability.html' },
           { text: 'Usage and limits', link: '/docs/budgets.html' },
           { text: 'Scaling', link: '/operate.html#scaling' },

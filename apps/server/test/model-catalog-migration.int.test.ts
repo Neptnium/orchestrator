@@ -100,7 +100,7 @@ it('applies the final catalog refresh sequence before subsequent migrations', as
         getMigrations: () =>
           Promise.resolve({
             ...migrations,
-            '0936-fixture': {
+            '9999-fixture': {
               up: async () => {
                 await sql`select 1`.execute(db);
               },

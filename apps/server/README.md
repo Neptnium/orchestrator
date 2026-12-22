@@ -18,6 +18,7 @@ through the socket proxy.
 | `src/auth/`              | `AuthService` (seeded admin, scrypt, cookie sessions), global guard,                                                                                                                        |
 |                          | `SetupService` (first-run setup token, first admin)                                                                                                                                         |
 | `src/sessions/`          | Sessions API, collaborator access, SSE stream, commands                                                                                                                                     |
+| `src/settings/`          | Installation settings stored in Postgres, and their copy from the environment at start-up (docs/settings-store.md)                                                                          |
 | `src/sessions/presence/` | Viewer heartbeats, presence refresh signals and shared composer leases                                                                                                                      |
 | `src/share-links/`       | Signed-in redemption and management of expiring project and session links                                                                                                                   |
 | `src/teams/`             | Organization teams, resource grants, effective access and removal impact                                                                                                                    |

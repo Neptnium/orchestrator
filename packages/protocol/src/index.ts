@@ -105,3 +105,4 @@ export * from './task-sync.js';
 export * from './artifact-publications.js';
 export * from './sandbox-admin.js';
 export * from './kill-switch.js';
+export * from './installation-settings.js';
