@@ -1,5 +1,5 @@
 // The merge rules of an organization (`PUT /api/organizations/:id/merge-rules`),
-// which the Source control settings page saves: three fields of the
+// which the Source control settings page saves: two fields of the
 // organization's policy, replaced in the stored policy without writing back
 // any other field.
 import {
@@ -43,34 +43,21 @@ const stored = async (): Promise<OrganizationPolicy> =>
 const replacePolicy = (policy: OrganizationPolicy) =>
   test.api.json<PolicySettings>('PUT', policiesPath, policy);
 
-async function team(name: string): Promise<string> {
-  const created = await test.api.json<{ id: string }>(
-    'POST',
-    `/api/organizations/${organizationId}/teams`,
-    { name },
-    [200, 201],
-  );
-  return created.id;
-}
-
 beforeEach(async () => {
   await replacePolicy({});
 });
 
 describe('saving the merge rules', () => {
-  it('replaces the three merge fields and answers the policy', async () => {
-    const red = await team(`Red ${Date.now().toString()}`);
+  it('replaces the two merge fields and answers the policy', async () => {
     await replacePolicy({ allowedAgents: ['fake'], approvalsToMerge: 1 });
     const answer = await test.api.json<PolicySettings>('PUT', rulesPath, {
       requirePullRequestReview: true,
       approvalsToMerge: 2,
-      teamApprovalsToMerge: { [red]: 3 },
     });
     const expected = {
       allowedAgents: ['fake'],
       requirePullRequestReview: true,
       approvalsToMerge: 2,
-      teamApprovalsToMerge: { [red]: 3 },
     };
     expect(answer.policy).toEqual(expected);
     expect(await stored()).toEqual(expected);
@@ -148,21 +135,16 @@ describe('saving the merge rules', () => {
     expect(await refused.json()).toMatchObject({ code: 'sandbox_resource_tier_above_bound' });
   });
 
-  it('refuses what the policy refuses: a number out of bounds, another field, an unknown team', async () => {
+  it('refuses what the policy refuses: a number out of bounds, another field, the removed number per team', async () => {
     await replacePolicy({ approvalsToMerge: 1, allowedAgents: ['fake'] });
     for (const body of [
       { approvalsToMerge: 11 },
       { approvalsToMerge: -1 },
       { allowedAgents: ['claude-code'] },
-      { teamApprovalsToMerge: { 'not-an-id': 1 } },
+      { teamApprovalsToMerge: { '11111111-1111-4111-8111-111111111111': 1 } },
     ]) {
       expect((await test.api.request('PUT', rulesPath, body)).status).toBe(400);
     }
-    const unknown = await test.api.request('PUT', rulesPath, {
-      teamApprovalsToMerge: { '11111111-1111-4111-8111-111111111111': 1 },
-    });
-    expect(unknown.status).toBe(400);
-    expect(await unknown.json()).toMatchObject({ code: 'unknown_team' });
     expect(await stored()).toEqual({ approvalsToMerge: 1, allowedAgents: ['fake'] });
   });
 
@@ -195,7 +177,7 @@ describe('saving the merge rules', () => {
       actor_user_id: admin.id,
       outcome: 'success',
       metadata: {
-        policyFields: ['requirePullRequestReview', 'approvalsToMerge', 'teamApprovalsToMerge'],
+        policyFields: ['requirePullRequestReview', 'approvalsToMerge'],
       },
     });
   });

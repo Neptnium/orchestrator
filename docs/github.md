@@ -461,7 +461,7 @@ request".
 - **Never retried.** A merge whose answer was lost (5xx, network) may have
   happened: the provider does not repeat it, the server re-reads the pull
   request at its next sync.
-- **Approvals to merge.** When the organization, a team or the project asks
+- **Approvals to merge.** When the organization or the project asks
   for approvals (protocol.md, "Approvals to merge"), the server counts the
   pull request's reviews (`listReviews`): each reviewer's latest decision,
   an approval only for the head commit (`commit_id`), never one by the

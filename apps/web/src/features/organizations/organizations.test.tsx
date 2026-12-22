@@ -132,22 +132,15 @@ describe('organization settings', () => {
     });
   });
 
-  it('saves approvals to merge for the organization and per team', async () => {
+  it('saves approvals to merge for the organization, with no number per team', async () => {
     const path = `/api/organizations/${team.id}/policies`;
-    const red = { id: '00000000-0000-4000-8000-0000000000a1', name: 'Red team' };
-    const gone = '00000000-0000-4000-8000-0000000000a2';
     const app = await renderApp({
       route: `${general}/policies`,
       mock: { organizationAccount: organizationAccount('admin') },
       respond: ({ method, pathname }) => {
-        if (pathname === `/api/organizations/${team.id}/teams`) {
-          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
-        }
         if (pathname !== path) return undefined;
-        // The stored policy names a team deleted since.
         return json(200, {
-          policy:
-            method === 'PUT' ? {} : { approvalsToMerge: 1, teamApprovalsToMerge: { [gone]: 3 } },
+          policy: method === 'PUT' ? { approvalsToMerge: 2 } : { approvalsToMerge: 1 },
           instanceDefaults: {},
           affectedProjects: [],
         });
@@ -155,42 +148,15 @@ describe('organization settings', () => {
     });
     const organization = await waitFor(() => input('Approvals to merge'));
     expect(organization.value).toBe('1');
-    const teamField = await waitFor(() => input('Approvals to merge for Red team'));
+    // The approvals per team are gone: one number for the organization.
+    expect(document.querySelector('input[name^="teamApprovals:"]')).toBeNull();
+    expect(hasText('A project can ask for more, never fewer.')).toBe(true);
     typeInto(organization, '2');
-    typeInto(teamField, '3');
     click(button('Save policies'));
     await waitFor(() => hasText('Policies saved.'));
-    // The deleted team is dropped; the listed one is saved.
-    expect(app.requests).toContainEqual({
-      method: 'PUT',
-      path,
-      body: { approvalsToMerge: 2, teamApprovalsToMerge: { [red.id]: 3 } },
-    });
-  });
-
-  it('keeps edits made before the team list arrives', async () => {
-    const red = { id: '00000000-0000-4000-8000-0000000000a3', name: 'Red team' };
-    let teamsArrive: () => void = () => undefined;
-    const teamsHeld = new Promise<void>((resolve) => {
-      teamsArrive = resolve;
-    });
-    await renderApp({
-      route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('admin') },
-      respond: async ({ pathname }) => {
-        if (pathname === `/api/organizations/${team.id}/teams`) {
-          await teamsHeld;
-          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
-        }
-        if (pathname !== `/api/organizations/${team.id}/policies`) return undefined;
-        return json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] });
-      },
-    });
-    const organization = await waitFor(() => input('Approvals to merge'));
-    typeInto(organization, '4');
-    teamsArrive();
-    await waitFor(() => input('Approvals to merge for Red team'));
-    expect(input('Approvals to merge').value).toBe('4');
+    expect(app.requests).toContainEqual({ method: 'PUT', path, body: { approvalsToMerge: 2 } });
+    // The page no longer reads the teams.
+    expect(app.requests.some((request) => request.path.endsWith('/teams'))).toBe(false);
   });
 
   it('renames the deployment organization without a switcher or lifecycle controls', async () => {

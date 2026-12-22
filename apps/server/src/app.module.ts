@@ -30,6 +30,8 @@ import { ModelGatewayTokensService } from './model-gateway/model-gateway-tokens.
 import { ModelProviderTransport } from './model-gateway/model-provider-transport.js';
 import { ModelRoutingController } from './model-gateway/model-routing.controller.js';
 import { AgentsSettingsController } from './model-gateway/agents-settings.controller.js';
+import { AgentRulesController } from './model-gateway/agent-rules.controller.js';
+import { PublicLinksController } from './data-lifecycle/public-links.controller.js';
 import { SignInSettingsController } from './auth/sign-in-settings.controller.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
@@ -345,6 +347,8 @@ export class AppModule {
         RunnerAgentLoginController,
         ModelRoutingController,
         AgentsSettingsController,
+        AgentRulesController,
+        PublicLinksController,
         SignInSettingsController,
         CuesController,
         SourceControlController,

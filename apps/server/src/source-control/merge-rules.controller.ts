@@ -16,7 +16,7 @@ import { OrganizationPoliciesService } from '../organizations/organization-polic
 
 /**
  * The merge rules of an organization, edited on the Source control settings
- * page: three fields of the organization's policy.
+ * page: two fields of the organization's policy.
  *
  * @remarks
  * The policy route takes a whole policy, so a page that edits a few fields
@@ -40,8 +40,8 @@ export class MergeRulesController {
    * @param body - The merge rules; a field left out is removed.
    * @param request - HTTP request for audit origin.
    * @returns The updated policy and the projects it affects.
-   * @throws HttpException 400 for an invalid body or a team that is not the
-   *   organization's, 403 without `organization.policies.manage`.
+   * @throws HttpException 400 for an invalid body, 403 without
+   *   `organization.policies.manage`.
    */
   @Put('organizations/:id/merge-rules')
   update(
