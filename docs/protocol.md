@@ -1452,8 +1452,11 @@ next to its `index.html`. The id is the start of the SHA-256 of the built
 files (`WEB_BUILD_ID_PATTERN`): the same sources give the same id on every
 server of a release, and any change to the built app changes it. A server
 without a built web app, or with a missing or unreadable `build-id`, sends no
-header and starts as usual. The web app compares it with the id it was built with
-(`__ORCH_BUILD_ID__`): once an answer differs, it shows "A new version is
+header and starts as usual. The build also writes the id into its
+`index.html`, as `<meta name="orch-build">` (`WEB_BUILD_META`): the page is
+revalidated on every load, while chunks keep the bytes their year-long cached
+names were made from. The web app compares the header with the id of the page
+it loaded: once an answer differs, it shows "A new version is
 available." with a Reload button, and a response it cannot parse is reported
 as "This page needs a reload after the update." It never reloads by itself,
 and an answer with its own id afterwards (another server during a rolling

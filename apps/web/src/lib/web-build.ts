@@ -1,4 +1,4 @@
-import { isWebBuildId } from '@app/protocol';
+import { isWebBuildId, WEB_BUILD_META } from '@app/protocol';
 import { useSyncExternalStore } from 'react';
 
 /*
@@ -10,8 +10,23 @@ import { useSyncExternalStore } from 'react';
  * does not turn it off, so the banner does not flicker.
  */
 
-/** This bundle's id, or null in the dev server (the flag then never turns on). */
-let ownBuild: string | null = typeof __ORCH_BUILD_ID__ === 'string' ? __ORCH_BUILD_ID__ : null;
+/**
+ * Reads this tab's build id from the page it loaded (the build writes it
+ * there, see `vite-plugins/build-id.ts`).
+ *
+ * @returns The id, or null in the dev server and in tests (no tag): the flag
+ *   then never turns on.
+ */
+function pageBuild(): string | null {
+  if (typeof document === 'undefined') return null;
+  const content = document
+    .querySelector<HTMLMetaElement>(`meta[name="${WEB_BUILD_META}"]`)
+    ?.getAttribute('content');
+  return isWebBuildId(content) ? content : null;
+}
+
+/** This tab's id, or null when it has none. */
+let ownBuild: string | null = pageBuild();
 let newVersion = false;
 const listeners = new Set<() => void>();
 

@@ -1,24 +1,27 @@
-import { isWebBuildId } from '../../../packages/protocol/src/web-build.ts';
+import { isWebBuildId, WEB_BUILD_META } from '../../../packages/protocol/src/web-build.ts';
 import { describe, expect, it } from 'vitest';
-import { BUILD_ID_PLACEHOLDER, type OutputFile, stampBuildId } from './build-id.ts';
+import { type OutputFile, stampBuildId } from './build-id.ts';
+
+const PAGE = '<html><head><title>App</title></head><body></body></html>';
 
 /**
- * A small build: one chunk that reads the id, a stylesheet, and the page.
+ * A small build: one chunk, a stylesheet, and the page.
  *
- * @param code - The chunk's code around the id.
+ * @param code - The chunk's code.
  * @param html - The page.
  * @returns The output files.
  */
-function bundle(code = 'console.log(1)', html = '<html></html>'): Record<string, OutputFile> {
+function bundle(code = 'console.log(1)', html = PAGE): Record<string, OutputFile> {
   return {
-    'assets/index-abc.js': {
-      type: 'chunk',
-      fileName: 'assets/index-abc.js',
-      code: `const id="${BUILD_ID_PLACEHOLDER}";${code}`,
-    },
+    'assets/index-abc.js': { type: 'chunk', fileName: 'assets/index-abc.js', code },
     'assets/index-def.css': { type: 'asset', fileName: 'assets/index-def.css', source: 'a{}' },
     'index.html': { type: 'asset', fileName: 'index.html', source: html },
   };
+}
+
+function page(files: Record<string, OutputFile>): string {
+  const html = files['index.html'];
+  return html?.type === 'asset' && typeof html.source === 'string' ? html.source : '';
 }
 
 describe('stampBuildId', () => {
@@ -36,15 +39,21 @@ describe('stampBuildId', () => {
       source: new TextEncoder().encode('b{}'),
     };
     expect(stampBuildId(styled)).not.toBe(id);
-    expect(stampBuildId(bundle('console.log(1)', '<html lang="en"></html>'))).toBe(id);
+    expect(stampBuildId(bundle('console.log(1)', PAGE.replace('App', 'Other')))).toBe(id);
   });
 
-  it('writes an id of the placeholder length into every chunk', () => {
+  it('writes the id into the page only: chunks keep the bytes their cached names were hashed from', () => {
     const files = bundle();
     const id = stampBuildId(files);
     expect(isWebBuildId(id)).toBe(true);
-    expect(id).toHaveLength(BUILD_ID_PLACEHOLDER.length);
     const chunk = files['assets/index-abc.js'];
-    expect(chunk?.type === 'chunk' ? chunk.code : '').toBe(`const id="${id}";console.log(1)`);
+    expect(chunk?.type === 'chunk' ? chunk.code : '').toBe('console.log(1)');
+    expect(page(files)).toBe(
+      `<html><head><title>App</title><meta name="${WEB_BUILD_META}" content="${id}"></head><body></body></html>`,
+    );
+  });
+
+  it('refuses a page without a head, rather than build an app that never knows its id', () => {
+    expect(() => stampBuildId(bundle('x', '<html></html>'))).toThrow(/head/);
   });
 });

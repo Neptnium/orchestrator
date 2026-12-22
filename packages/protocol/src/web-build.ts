@@ -1,13 +1,20 @@
 /*
  * The build identity shared by the web bundle and the server that serves it.
- * The web build makes a new id each time and writes it into its output
- * ({@link WEB_BUILD_ID_FILE}); the server, which ships that output, sends it
+ * The web build derives an id from its output and writes it into its page
+ * ({@link WEB_BUILD_META}) and next to it ({@link WEB_BUILD_ID_FILE}); the server, which ships that output, sends it
  * on every API answer ({@link WEB_BUILD_HEADER}). A tab still running an
  * older bundle sees a different id and asks the person to reload.
  */
 
 /** Response header carrying the build id of the web app the server serves. */
 export const WEB_BUILD_HEADER = 'x-orch-build';
+
+/**
+ * Name of the `<meta>` tag of the built `index.html` that holds the build id:
+ * the page is revalidated on every load, so a tab knows the id of the bundle
+ * it runs (cached chunks are never rewritten).
+ */
+export const WEB_BUILD_META = 'orch-build';
 
 /** Name of the file, at the root of the built web app, that holds its build id. */
 export const WEB_BUILD_ID_FILE = 'build-id';
