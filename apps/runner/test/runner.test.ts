@@ -1063,9 +1063,19 @@ it('runs a session recorded in the removed agent host mode with its own driver i
   legacy.session.agentExecutionMode = 'agent_host';
   await writeFile(statePath, JSON.stringify(legacy));
   expect(SessionStateSchema.parse(legacy).session).not.toHaveProperty('agentExecutionMode');
+  // What the hosted fake saved at its last `[fake:remember]`, and no local transcript.
+  const directory = join(sessionsRoot(h.dataDir), sessionId);
+  await writeFile(join(directory, 'hosted-fake-checkpoint.txt'), 'snowdrop');
 
   await h.startRunner();
-  h.server.sendCommand(promptCommand(sessionId, '[fake:remember] snowdrop'));
+  h.server.sendCommand(promptCommand(sessionId, '[fake:recall]'));
   await h.nth(sessionId, 'turn.completed', 1);
   expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([]);
+  expect(
+    h.storage
+      .ofType(sessionId, 'assistant.delta')
+      .map((event) => event.payload.text)
+      .join(''),
+  ).toBe('snowdrop');
+  expect(existsSync(join(directory, 'hosted-fake-checkpoint.txt'))).toBe(false);
 });

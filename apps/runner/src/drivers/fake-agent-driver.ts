@@ -10,7 +10,7 @@ import {
 } from '@app/protocol';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFile, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -136,16 +136,43 @@ export class FakeAgentDriver implements AgentDriver {
     if (conversation !== undefined && conversation.id === undefined) {
       await conversation.saveId(id);
     }
+    const transcript =
+      conversation === undefined ? undefined : join(conversation.directory, `fake-${id}.txt`);
+    if (conversation !== undefined && transcript !== undefined) {
+      await adoptHostedCheckpoint(conversation.directory, transcript);
+    }
     return new FakeAgentSession(
       ctx.workdir,
       this.speed,
       ctx.env ?? {},
       this.gitCommandTimeoutMs,
       ctx.mcp?.servers.map(({ name }) => name) ?? [],
-      conversation === undefined ? undefined : join(conversation.directory, `fake-${id}.txt`),
+      transcript,
       ctx.onAgentOptionsRefused,
     );
   }
+}
+
+/** What the removed agent host mode's fake process saved, the same text as a transcript. */
+const HOSTED_CHECKPOINT_FILE = 'hosted-fake-checkpoint.txt';
+
+/**
+ * Takes over the text a session saved while the removed agent host mode ran
+ * it, when the session has no transcript of its own yet, so that
+ * `[fake:recall]` still finds it.
+ *
+ * @param directory - The session's conversation directory.
+ * @param transcript - The transcript path of this driver.
+ */
+async function adoptHostedCheckpoint(directory: string, transcript: string): Promise<void> {
+  const exists = await access(transcript).then(
+    () => true,
+    () => false,
+  );
+  if (exists) return;
+  await rename(join(directory, HOSTED_CHECKPOINT_FILE), transcript).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  });
 }
 
 const DEFAULT_FAKE_MODEL: AgentModel = {
