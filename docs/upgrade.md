@@ -283,6 +283,13 @@ was on (its default). Check these projects after the upgrade:
 - to let the agent merge on its own again, set the project's "Approvals to
   merge" to None, if the organization asks for none either.
 
+During a rolling upgrade, a server of the previous version can no longer
+switch a project to Auto with the switch on, or turn the switch on again, while
+the project asks for no approval to merge: that save fails, where it would
+otherwise store a requirement this version does not apply. Set "Approvals to
+merge" instead, on a server of this version. Its other saves of project
+settings work as before.
+
 Projects whose agent merges are **Ask** or **Off**, and projects in Auto with
 the switch off, keep their number. A project switched to Auto later starts
 with the number it has: with None, the agent merges without a review, and

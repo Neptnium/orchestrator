@@ -8876,8 +8876,14 @@ request's base, as for opening it (`workerReviewRefusal`); otherwise
 There used to be a project option `requireApprovedReview` (on by default)
 that asked for one approval of the head before the agent merged under
 `auto`. The migration `remove-approved-review-checkbox` gave at least 1
-approval to merge to the projects in `auto` that had it on, then removed it;
-a project settings request that still carries it is refused (400).
+approval to merge to the projects in `auto` that had it on, and removed it
+there; a project settings request that still carries it is refused (400).
+Where it was off it is left in the stored settings, ignored by this version,
+for a server of the previous version, which reads its absence as on. A check
+constraint on `projects.settings`
+(`projects_settings_approved_review_check`) refuses the combination that
+would mislead during a rolling upgrade: `auto`, the option on, and fewer than
+1 approval to merge.
 
 Under `auto`, the key is recorded before the host is asked and marked merged
 after: a replay with the same `id` answers that merge, or
