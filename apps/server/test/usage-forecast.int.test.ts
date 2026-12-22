@@ -38,7 +38,6 @@ let member: Me;
 beforeEach(async () => {
   test = await startSettingsServer({
     ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
-    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
   });
   owner = await test.api.json('GET', '/api/auth/me');
   member = await test.other.json('GET', '/api/auth/me');

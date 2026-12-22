@@ -156,7 +156,6 @@ describe('merging pull requests', () => {
       ORCH_GITHUB_API_URL: fake.url,
       ORCH_GITHUB_HOST: 'github.example',
       ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
-      ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
     });
     sandboxes = new StubSandboxProvider();
     server = await startTestServer(config, sandboxes);

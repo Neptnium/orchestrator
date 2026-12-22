@@ -119,7 +119,7 @@ beforeAll(async () => {
   config = testConfig(database.url, {
     ORCH_MAX_SANDBOXES: '200',
     ORCH_SANDBOX_IMAGE: 'test-orchestrator-runner',
-    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
   });
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);

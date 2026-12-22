@@ -51,7 +51,6 @@ const cleanups: (() => Promise<void>)[] = [];
 beforeEach(async () => {
   const config = {
     ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
-    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
     ORCH_PUBLIC_ORIGIN: 'https://app.example.test',
   };
   primary = await startSettingsServer(config);

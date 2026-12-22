@@ -27,7 +27,14 @@ import { type BusTopic, EVENT_BUS, type EventBus } from '../src/bus/event-bus.js
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
-import { MAX_PUSH_PLAINTEXT_BYTES, openVapid } from '../src/notifications/push-crypto.js';
+import { readEnvironmentKeys } from '../src/environment/environment-cipher.js';
+import { loadPushConfig } from '../src/notifications/push-config.js';
+import {
+  generateVapid,
+  MAX_PUSH_PLAINTEXT_BYTES,
+  openVapid,
+  sealVapid,
+} from '../src/notifications/push-crypto.js';
 import {
   NotificationsService,
   type RaiseNotification,
@@ -66,11 +73,16 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function start(encryptionKey?: string) {
-  config = testConfig(
-    database.url,
-    encryptionKey === undefined ? {} : { ORCH_PUSH_ENCRYPTION_KEY: encryptionKey },
-  );
+/**
+ * Starts a server.
+ * @param environmentKey - `ORCH_ENVIRONMENT_KEY`, which turns Web Push on.
+ * @param env - Other variables.
+ */
+async function start(environmentKey?: string, env: Record<string, string> = {}) {
+  config = testConfig(database.url, {
+    ...(environmentKey === undefined ? {} : { ORCH_ENVIRONMENT_KEY: environmentKey }),
+    ...env,
+  });
   const blobDir = config.blob.dir;
   cleanups.push(() => rm(blobDir, { recursive: true, force: true }));
   provider = new StubSandboxProvider();
@@ -435,6 +447,13 @@ describe('notification centre', () => {
   });
 });
 
+/** The Web Push sealing key a server derives from this `ORCH_ENVIRONMENT_KEY`. */
+function derivedPushKey(environmentKey: string): Buffer {
+  const key = loadPushConfig(readEnvironmentKeys(environmentKey, undefined), undefined).sealingKey;
+  if (key === null) throw new Error('No derived key');
+  return key;
+}
+
 function browserSubscription(ending: string): PushSubscriptionRequest {
   return {
     endpoint: `https://push.example.com/${ending}`,
@@ -604,7 +623,7 @@ describe('Web Push', () => {
     expect((await stale).status).toBe(401);
   });
 
-  it('disables registration and leaves the database key table empty without a wrapping key', async () => {
+  it('disables registration and leaves the database key table empty without ORCH_ENVIRONMENT_KEY', async () => {
     await start();
     expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual({
       publicKey: null,
@@ -616,9 +635,9 @@ describe('Web Push', () => {
     expect(await db.selectFrom('push_vapid_keys').selectAll().execute()).toEqual([]);
   });
 
-  it('persists one encrypted VAPID identity across concurrent first use and server restarts', async () => {
-    const wrapping = randomBytes(32);
-    await start(wrapping.toString('base64url'));
+  it('persists one VAPID identity, sealed with the derived key, across first use and restarts', async () => {
+    const environmentKey = randomBytes(32).toString('base64');
+    await start(environmentKey);
     expect(await db.selectFrom('push_vapid_keys').selectAll().execute()).toEqual([]);
     const keys = await Promise.all(
       Array.from({ length: 5 }, () => owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')),
@@ -627,20 +646,156 @@ describe('Web Push', () => {
     const dto = WebPushPublicKeySchema.parse(keys[0]);
     expect(dto.publicKey).not.toBeNull();
     const row = await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow();
-    expect(openVapid(row.public_key, row.private_key_ciphertext, wrapping).publicKey).toBe(
-      dto.publicKey,
+    expect(row.sealed_with).toBe('environment_key');
+    expect(
+      openVapid(row.public_key, row.private_key_ciphertext, derivedPushKey(environmentKey))
+        .publicKey,
+    ).toBe(dto.publicKey);
+    // A wrong main key never replaces the stored identity.
+    await server.close();
+    await start(randomBytes(32).toString('base64'));
+    expect((await owner.request('GET', PUSH + '/public-key')).status).toBe(503);
+    expect(await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow()).toEqual(
+      row,
     );
     await server.close();
-    await start(randomBytes(32).toString('base64url'));
-    expect((await owner.request('GET', PUSH + '/public-key')).status).toBe(503);
-    const stillStored = await db
-      .selectFrom('push_vapid_keys')
-      .selectAll()
-      .executeTakeFirstOrThrow();
-    expect(stillStored).toEqual(row);
-    await server.close();
-    await start(wrapping.toString('base64url'));
+    await start(environmentKey);
     expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual(dto);
+  });
+
+  it('reseals a key stored before the rotation of ORCH_ENVIRONMENT_KEY', async () => {
+    const former = randomBytes(32).toString('base64');
+    await start(former);
+    const dto = await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key');
+    await server.close();
+    const current = randomBytes(32).toString('base64');
+    await start(current, { ORCH_ENVIRONMENT_PREVIOUS_KEYS: former });
+    expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual(dto);
+    const row = await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow();
+    expect(
+      openVapid(row.public_key, row.private_key_ciphertext, derivedPushKey(current)).publicKey,
+    ).toBe(dto.publicKey);
+  });
+
+  describe('upgrade from ORCH_PUSH_ENCRYPTION_KEY', () => {
+    /** Stores a VAPID key and a subscription as a server before the derivation did. */
+    async function storeLegacy(retired: Buffer): Promise<string> {
+      const identity = generateVapid();
+      await db
+        .insertInto('push_vapid_keys')
+        .values({
+          id: 1,
+          public_key: identity.publicKey,
+          private_key_ciphertext: sealVapid(identity, retired),
+        })
+        .execute();
+      const me = await owner.json<Me>('GET', '/api/auth/me');
+      const browser = browserSubscription('legacy');
+      await db
+        .insertInto('push_subscriptions')
+        .values({
+          id: randomUUID(),
+          user_id: me.id,
+          endpoint: browser.endpoint,
+          p256dh: browser.keys.p256dh,
+          auth: browser.keys.auth,
+          revision: randomUUID(),
+        })
+        .execute();
+      return identity.publicKey;
+    }
+
+    it('reseals the stored key with the derived key and keeps the subscriptions', async () => {
+      const retired = randomBytes(32);
+      await start();
+      const publicKey = await storeLegacy(retired);
+      expect(
+        (await db.selectFrom('push_vapid_keys').select('sealed_with').executeTakeFirstOrThrow())
+          .sealed_with,
+      ).toBe('push_encryption_key');
+      await server.close();
+      const environmentKey = randomBytes(32).toString('base64');
+      await start(environmentKey, { ORCH_PUSH_ENCRYPTION_KEY: retired.toString('base64url') });
+      expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual({
+        publicKey,
+      });
+      const row = await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow();
+      expect(row.sealed_with).toBe('environment_key');
+      expect(
+        openVapid(row.public_key, row.private_key_ciphertext, derivedPushKey(environmentKey))
+          .publicKey,
+      ).toBe(publicKey);
+      expect(await db.selectFrom('push_subscriptions').select('id').execute()).toHaveLength(1);
+      // The retired variable is ignored from now on: removing it changes nothing.
+      await server.close();
+      await start(environmentKey);
+      expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual({
+        publicKey,
+      });
+      expect(await db.selectFrom('push_subscriptions').select('id').execute()).toHaveLength(1);
+    });
+
+    it.each([
+      ['unset', undefined],
+      ['a different key', randomBytes(32).toString('base64url')],
+    ])(
+      'replaces the VAPID pair and drops the subscriptions when the old key is %s',
+      async (_case, retired) => {
+        await start();
+        const publicKey = await storeLegacy(randomBytes(32));
+        await server.close();
+        const environmentKey = randomBytes(32).toString('base64');
+        await start(
+          environmentKey,
+          retired === undefined ? {} : { ORCH_PUSH_ENCRYPTION_KEY: retired },
+        );
+        const replaced = await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key');
+        expect(replaced.publicKey).not.toBeNull();
+        expect(replaced.publicKey).not.toBe(publicKey);
+        const row = await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow();
+        expect(row.sealed_with).toBe('environment_key');
+        expect(
+          openVapid(row.public_key, row.private_key_ciphertext, derivedPushKey(environmentKey))
+            .publicKey,
+        ).toBe(replaced.publicKey);
+        expect(await db.selectFrom('push_subscriptions').select('id').execute()).toEqual([]);
+      },
+    );
+
+    it('reseals a key a server of the previous version stored after this one started', async () => {
+      // Rolling upgrade: the table was empty at start-up, then an old replica
+      // answered the first public-key request with its own key.
+      const retired = randomBytes(32);
+      const environmentKey = randomBytes(32).toString('base64');
+      await start(environmentKey, { ORCH_PUSH_ENCRYPTION_KEY: retired.toString('base64url') });
+      const publicKey = await storeLegacy(retired);
+      expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual({
+        publicKey,
+      });
+      const row = await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow();
+      expect(row.sealed_with).toBe('environment_key');
+      expect(
+        openVapid(row.public_key, row.private_key_ciphertext, derivedPushKey(environmentKey))
+          .publicKey,
+      ).toBe(publicKey);
+      expect(await db.selectFrom('push_subscriptions').select('id').execute()).toHaveLength(1);
+    });
+
+    it('keeps Web Push off, and the stored key, without ORCH_ENVIRONMENT_KEY', async () => {
+      const retired = randomBytes(32);
+      await start();
+      await storeLegacy(retired);
+      const row = await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow();
+      await server.close();
+      await start(undefined, { ORCH_PUSH_ENCRYPTION_KEY: retired.toString('base64url') });
+      expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual({
+        publicKey: null,
+      });
+      expect(await db.selectFrom('push_vapid_keys').selectAll().executeTakeFirstOrThrow()).toEqual(
+        row,
+      );
+      expect(await db.selectFrom('push_subscriptions').select('id').execute()).toHaveLength(1);
+    });
   });
 
   it('protects registration, key replacement and owner-scoped unsubscription', async () => {
