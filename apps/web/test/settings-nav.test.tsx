@@ -84,6 +84,7 @@ const ORGANIZATION = [
   'Teams',
   'Invitations',
   'Policies',
+  'Network',
   'Usage and budgets',
   'Sandboxes',
   'Memory',

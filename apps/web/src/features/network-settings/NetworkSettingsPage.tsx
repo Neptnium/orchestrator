@@ -34,7 +34,12 @@ function LoadError({ error, retry }: { error: unknown; retry: () => void }) {
   );
 }
 
-/** The installation's part: egress mode and allowed hosts. */
+/**
+ * The installation's part: egress mode and allowed hosts.
+ *
+ * @param props - Whether the viewer may save.
+ * @returns The groups, or their loading or error state.
+ */
 function InstallationNetwork({ canManage }: { canManage: boolean }) {
   const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
   const settings = useQuery({
@@ -69,7 +74,12 @@ function InstallationNetwork({ canManage }: { canManage: boolean }) {
   );
 }
 
-/** The organization's part: its policy's network rules for projects. */
+/**
+ * The organization's part: its policy's network rules for projects.
+ *
+ * @param props - The organization.
+ * @returns The form, or its loading or error state.
+ */
 function OrganizationNetwork({ organizationId }: { organizationId: string }) {
   const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
   const policies = useQuery({
