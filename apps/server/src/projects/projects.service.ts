@@ -7,8 +7,8 @@ import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import {
   mcpPolicyViolations,
   projectPolicyViolations,
+  projectStartingSizeRefusals,
   requirePolicy,
-  supportsCap,
 } from '../organizations/policy-checks.js';
 import {
   organizationError,
@@ -758,15 +758,14 @@ export class ProjectsService {
           if (refusal !== null) throw new BadRequestException(refusal);
         }
         if (patch.agents !== undefined) await this.settings.checkAgents(actor.id, patch.agents, tx);
-        for (const resource of ['diskBytes', 'pidsLimit'] as const) {
-          if (
-            patch.sandboxResources?.[resource] !== undefined &&
-            !supportsCap(this.config, resource)
-          ) {
-            throw new BadRequestException(
-              `The sandbox provider cannot enforce a per-project ${resource} limit.`,
-            );
-          }
+        if (patch.sandboxResources !== undefined) {
+          const refusals = projectStartingSizeRefusals(
+            layers,
+            settings.sandboxResources,
+            previous.sandboxResources,
+            sandboxSettings,
+          );
+          if (refusals.length > 0) throw new BadRequestException(refusals.join(' '));
         }
         changes.settings = JSON.stringify(settings);
       }

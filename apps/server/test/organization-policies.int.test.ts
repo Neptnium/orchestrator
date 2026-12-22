@@ -184,8 +184,9 @@ it('validates sandbox resource tiers against the installation ceiling and their 
   const lowered = await test.api.request('PATCH', projectPath(project), {
     settings: { sandboxResources: { approvalMax: { cpus: 0.05 } } },
   });
+  // A project no longer sets an approval maximum at all.
   expect(lowered.status).toBe(400);
-  expect(JSON.stringify(await lowered.json())).toContain('at least 0.1 vCPU');
+  expect(JSON.stringify(await lowered.json())).toContain('approvalMax');
 
   const tiers = {
     default: { cpus: 0.5, memoryBytes: GIB },
@@ -318,7 +319,7 @@ it('reports legacy settings, lets admins repair them by section and refuses star
   await test.api.json('PATCH', projectPath(project), {
     settings: {
       egress: { allowedHosts: ['*.example.test'] },
-      sandboxResources: { default: { cpus: 2 }, pidsLimit: 100 },
+      sandboxResources: { default: { cpus: 2 } },
     },
   });
   // Projects cannot add their own hosts.
@@ -329,7 +330,8 @@ it('reports legacy settings, lets admins repair them by section and refuses star
   expect(blocked.affectedProjects).toMatchObject([
     {
       id: project.id,
-      violations: [{ policy: 'allowedExtraHosts' }, { policy: 'sandboxResources' }],
+      // The policy's process cap applies to every project: no project value to repair.
+      violations: [{ policy: 'allowedExtraHosts' }],
     },
   ]);
   await refused(
@@ -345,10 +347,6 @@ it('reports legacy settings, lets admins repair them by section and refuses star
   await test.api.json('PATCH', projectPath(project), {
     settings: { egress: { allowedHosts: [] } },
   });
-  await refused(
-    test.api.request('POST', '/api/sessions', { name: 'blocked', projectId: project.id }),
-    'sandboxResources',
-  );
   await test.api.json('PATCH', projectPath(project), {
     settings: { sandboxResources: { default: { cpus: 0.5 } } },
   });

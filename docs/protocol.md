@@ -2382,7 +2382,7 @@ cap, the higher number of approvals). What remains of it for one release:
 | `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                                                                                                                                                                                                                                 |
 | `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                                                                                                                                                                                                                               |
 | `allowedExtraHosts`        | Whether projects can add their own egress rules: left out, they can; `[]`, they cannot (their additions are refused, and a project holding some is blocked until they are removed). A request accepts only `[]`; a stored pattern list, from before or from a server of the previous version, reads as left out. Installation and git-host allowances still apply. |
-| `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. A project only lowers them.                                                                                                                                                                                                    |
+| `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. A project sets only `default`.                                                                                                                                                                                                 |
 | `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). An omitted field adds no cap.                                                                                                                                                                                                                                                          |
 | `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                                                                                                                                                                                                                   |
 | `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                                                                                                                                                                                                                    |
@@ -2418,9 +2418,15 @@ and limit. A wake refusal appears as `wake_failed` in the session sandbox
 status, with the quota in its reason. The retained workspace can be retried
 when capacity becomes available.
 
-`PATCH /api/projects/:id` accepts `settings.sandboxResources` as a replacement
-for the project's resource overrides, or `null` to clear them. Project tier
-values above the organization's tiers are clamped. Policy settings responses
+`PATCH /api/projects/:id` accepts `settings.sandboxResources` as
+`{ default: { cpus?, memoryBytes? } }`, the project's starting size, or `null`
+to inherit the workspace's. Any other field is refused with HTTP 400. A value
+above the workspace's automatic approval maximum returns HTTP 400 naming it,
+unless it equals the stored value; a stored value above it (the workspace
+lowered its maximum since) is clamped when a sandbox starts. A stored project
+may still hold `autoApproveMax`, `approvalMax`, `diskBytes` or `pidsLimit`,
+written by an earlier version: they are ignored at read
+(`RETIRED_PROJECT_SANDBOX_FIELDS`) and dropped at the next save. Policy settings responses
 carry `sandboxResourceBounds`: the installation `ceiling`, and in `inherited`
 the tiers a policy that sets none gets from the installation. Saving a tier
 above the ceiling returns HTTP 400 with

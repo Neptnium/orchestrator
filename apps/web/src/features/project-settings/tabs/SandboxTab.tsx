@@ -1,27 +1,28 @@
 import {
-  formatSandboxMemory,
+  formatSandboxMemoryGiB,
   GIB,
   ProjectSettingsPatchSchema,
-  SANDBOX_RESOURCE_TIERS,
   SANDBOX_TIER_RESOURCES,
   SandboxIdleMinutesSchema,
   type Project,
-  type SandboxResourceLimits,
-  type SandboxResourceTier,
+  type SandboxComputeTier,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { useId, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../../lib/http';
 import { Button } from '../../../ui/Button';
-import { InheritedField, type InheritedSource } from '../../../ui/InheritedField';
+import {
+  InheritedField,
+  type InheritedLink,
+  type InheritedSource,
+} from '../../../ui/InheritedField';
 import { TextField } from '../../../ui/TextField';
 import { Toggle } from '../../../ui/Toggle';
 import { InlineEditor, PencilButton, SavingIndicator, SettingRow, useRowEditor } from '../controls';
 import {
   inheritedSandboxSize,
   SERVER_DEFAULT,
-  useOrganizationPoliciesLink,
-  type InheritedSandboxSize,
+  useSandboxSizeLink,
   type TierResource,
 } from '../inherited';
 import { FieldMessage, SectionTitle, TabScroll } from '../layout';
@@ -37,8 +38,9 @@ import { ScriptsTab } from './ScriptsTab';
  * gathered from General and Scripts. Image, size, idle stop, extra hosts,
  * the shared orchestrator sandbox, then the setup and cleanup scripts.
  * Fields a project may leave empty say what they inherit
- * (`InheritedField`): the size comes from the organization's policy, the
- * idle timeout and the image from the server.
+ * (`InheritedField`): the starting size comes from Settings › Sandboxes
+ * (the project sets nothing else about the size), the idle timeout and the
+ * image from the server.
  */
 
 /** Props of a Sandbox row. */
@@ -212,151 +214,105 @@ function ExtraHostsForm({ project }: RowProps) {
   );
 }
 
-/** Plain names of the size tiers (the report's "Sandbox › Size" card). */
-const TIER_TEXT: Readonly<Record<SandboxResourceTier, string>> = {
-  default: 'A new sandbox starts with',
-  autoApproveMax: 'An agent may grow it without asking, up to',
-  approvalMax: "With a person's approval, up to",
-};
+/** The starting size's text in its two fields: vCPU, and GiB for memory. */
+type SizeValues = Record<TierResource, string>;
 
-/** Text of every size field, keyed `<tier>.<resource>`, `diskGiB` and `pidsLimit`. */
-type SizeValues = Record<string, string>;
+/** The plain name of the size row (the plan's "Project settings › Sandbox › Size"). */
+const STARTS = 'A new sandbox starts with';
 
 /**
- * The form key of a tier field.
+ * An amount as people read and type it: vCPU as stored, memory in GiB the
+ * field saves as exactly that byte count (never rounded, so a limit shown
+ * can be typed and saved, and a tiny one does not read as 0 GiB).
  *
- * @param tier - The tier.
  * @param resource - CPU or memory.
- * @returns The key.
+ * @param value - Cores, or bytes.
+ * @returns "4 vCPU" or "1.236 GiB".
  */
-function tierKey(tier: SandboxResourceTier, resource: TierResource): string {
-  return `${tier}.${resource}`;
+function shown(resource: TierResource, value: number): string {
+  return resource === 'cpus' ? `${String(value)} vCPU` : formatSandboxMemoryGiB(value);
 }
 
 /**
  * A stored amount as the field shows it: vCPU as is, bytes in GiB.
  *
- * @param bytes - True for a byte count.
+ * @param resource - CPU or memory.
  * @param value - The amount, or undefined.
  * @returns The text, empty for undefined.
  */
-function toText(bytes: boolean, value: number | undefined): string {
+function toText(resource: TierResource, value: number | undefined): string {
   if (value === undefined) return '';
   // Dividing by 2^30 is exact and String() is the shortest text that parses
   // back to the same number, so an unchanged value saves unchanged.
-  return String(bytes ? value / GIB : value);
+  return String(resource === 'memoryBytes' ? value / GIB : value);
 }
 
 /**
- * The fields' text for stored limits.
+ * The fields' text for a stored starting size.
  *
- * @param limits - The project's limits, or undefined.
- * @returns The text of every field.
+ * @param size - The project's starting size, or undefined.
+ * @returns The text of both fields.
  */
-function sizeValues(limits: SandboxResourceLimits | undefined): SizeValues {
-  const values: SizeValues = {};
-  for (const tier of SANDBOX_RESOURCE_TIERS) {
-    for (const resource of SANDBOX_TIER_RESOURCES) {
-      values[tierKey(tier, resource)] = toText(
-        resource === 'memoryBytes',
-        limits?.[tier]?.[resource],
-      );
-    }
-  }
-  values.diskGiB = toText(true, limits?.diskBytes);
-  values.pidsLimit = toText(false, limits?.pidsLimit);
-  return values;
+function sizeValues(size: SandboxComputeTier | undefined): SizeValues {
+  return {
+    cpus: toText('cpus', size?.cpus),
+    memoryBytes: toText('memoryBytes', size?.memoryBytes),
+  };
 }
 
 /**
- * Reads a field: empty inherits, anything else is a number (NaN when not
- * one, which the schema refuses).
- *
- * @param text - The field's text.
- * @param bytes - True for an amount entered in GiB and stored in bytes.
- * @returns The stored amount, or undefined for an empty field.
- */
-function fromText(text: string | undefined, bytes: boolean): number | undefined {
-  if (text === undefined || text.trim() === '') return undefined;
-  const value = Number(text);
-  return bytes ? Math.round(value * GIB) : value;
-}
-
-/**
- * The limits the fields describe, with empty fields left out.
+ * The starting size the fields describe, with empty fields left out (a
+ * field the schema refuses holds NaN).
  *
  * @param values - The fields' text.
- * @returns The limits.
+ * @returns The starting size.
  */
-function readSize(values: SizeValues): SandboxResourceLimits {
-  const limits: SandboxResourceLimits = {};
-  for (const tier of SANDBOX_RESOURCE_TIERS) {
-    const entry: Partial<Record<TierResource, number>> = {};
-    for (const resource of SANDBOX_TIER_RESOURCES) {
-      const value = fromText(values[tierKey(tier, resource)], resource === 'memoryBytes');
-      if (value !== undefined) entry[resource] = value;
-    }
-    if (Object.keys(entry).length > 0) limits[tier] = entry;
+function readSize(values: SizeValues): SandboxComputeTier {
+  const size: SandboxComputeTier = {};
+  for (const resource of SANDBOX_TIER_RESOURCES) {
+    const text = values[resource];
+    if (text.trim() === '') continue;
+    const value = Number(text);
+    size[resource] = resource === 'memoryBytes' ? Math.round(value * GIB) : value;
   }
-  const diskBytes = fromText(values.diskGiB, true);
-  if (diskBytes !== undefined) limits.diskBytes = diskBytes;
-  const pidsLimit = fromText(values.pidsLimit, false);
-  if (pidsLimit !== undefined) limits.pidsLimit = pidsLimit;
-  return limits;
+  return size;
 }
 
 /** Props of {@link SizeField}. */
 interface SizeFieldProps {
-  /** Form key of the field. */
-  name: string;
-  /** Visible label. */
-  label: string;
-  /** Accessible name of its reset action. */
-  resetLabel: string;
+  /** CPU or memory. */
+  resource: TierResource;
   /** The field's text. */
   value: string;
-  /** The inherited amount as shown, if known. */
-  inherited: string | undefined;
-  /** The inherited amount as the field would hold it, for the placeholder. */
-  placeholder: string | undefined;
+  /** The workspace's starting amount, if known. */
+  inherited: number | undefined;
   /** Disables the field (a save runs). */
   disabled: boolean;
-  /** Decimal (vCPU, GiB) or whole (processes) numbers. */
-  step: string;
   /** Changes the text. */
   onChange: (text: string) => void;
 }
 
 /**
- * One size field: empty, it shows the organization's value as its
+ * One starting size field: empty, it shows the workspace's value as its
  * placeholder and under it; set, "Reset to inherited" empties it (saved with
  * the form).
  *
- * @param props - Field name, label, text, inherited value and handler.
+ * @param props - Resource, text, inherited value and handler.
  * @returns The field.
  */
-function SizeField({
-  name,
-  label,
-  resetLabel,
-  value,
-  inherited,
-  placeholder,
-  disabled,
-  step,
-  onChange,
-}: SizeFieldProps) {
+function SizeField({ resource, value, inherited, disabled, onChange }: SizeFieldProps) {
   const id = useId();
+  const name = resource === 'cpus' ? 'CPU' : 'memory';
   const source: InheritedSource = {
-    label: 'Organization default',
-    ...(inherited === undefined ? {} : { value: inherited }),
+    label: 'Workspace starting size',
+    ...(inherited === undefined ? {} : { value: shown(resource, inherited) }),
   };
   return (
     <InheritedField
       id={`${id}-inherited`}
       source={source}
       overridden={value.trim() !== ''}
-      resetLabel={resetLabel}
+      resetLabel={`Reset the starting ${name} to inherited`}
       resetting={disabled}
       onReset={() => {
         onChange('');
@@ -364,15 +320,15 @@ function SizeField({
     >
       <TextField
         id={id}
-        name={name}
+        name={`default.${resource}`}
         type="number"
         inputMode="decimal"
-        label={label}
-        step={step}
+        label={resource === 'cpus' ? 'CPU (vCPU)' : 'Memory (GiB)'}
+        step={resource === 'cpus' ? '0.001' : 'any'}
         min={0}
         value={value}
         disabled={disabled}
-        placeholder={placeholder ?? 'Inherit'}
+        placeholder={inherited === undefined ? 'Inherit' : toText(resource, inherited)}
         aria-describedby={`${id}-inherited`}
         onChange={(event) => {
           onChange(event.target.value);
@@ -383,163 +339,23 @@ function SizeField({
   );
 }
 
-/** Props of {@link SizeForm}. */
-interface SizeFormProps {
-  /** The fields' text: the draft, else the saved limits. */
-  values: SizeValues;
-  /** Whether the fields differ from the saved limits. */
-  changed: boolean;
-  /** What the project inherits. */
-  inherited: InheritedSandboxSize;
-  /** A save runs. */
-  pending: boolean;
-  /** Changes one field's text. */
-  onChange: (key: string, text: string) => void;
-  /** Saves the limits the fields describe, or reports why it cannot. */
-  onSave: (limits: SandboxResourceLimits) => void;
-  /** Reports a field the browser could not read as a number. */
-  onInvalid: (message: string) => void;
-}
-
 /**
- * The size fields and their save button. Controlled by
- * {@link SandboxSizeSection}, which outlives the optimistic update of a
- * save, so a refused save keeps the draft and its reason.
+ * The label and two fields of the starting size: the plain name on the
+ * left, the fields on the right (stacked on phones).
  *
- * @param props - Field text, inherited values, state and handlers.
- * @returns The form.
- */
-function SizeForm({
-  values,
-  changed,
-  inherited,
-  pending,
-  onChange,
-  onSave,
-  onInvalid,
-}: SizeFormProps) {
-  const set = (key: string) => (text: string) => {
-    onChange(key, text);
-  };
-  return (
-    <form
-      noValidate
-      className="flex flex-col gap-1"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!changed) return;
-        // "1e" in a number field reads as empty: it must not save as inherited.
-        const unreadable = [...event.currentTarget.querySelectorAll('input')].find(
-          (input) => input.validity.badInput,
-        );
-        if (unreadable !== undefined) {
-          const label = unreadable.labels?.[0]?.textContent ?? 'this field';
-          onInvalid(`Enter a number in ${label}, or leave it empty to inherit.`);
-          unreadable.focus();
-          return;
-        }
-        onSave(readSize(values));
-      }}
-    >
-      {SANDBOX_RESOURCE_TIERS.map((tier) => (
-        <TierGroup key={tier} tier={tier}>
-          {SANDBOX_TIER_RESOURCES.map((resource) => {
-            const bytes = resource === 'memoryBytes';
-            const amount = inherited.tiers[tier][resource];
-            const key = tierKey(tier, resource);
-            return (
-              <SizeField
-                key={resource}
-                name={key}
-                label={bytes ? 'Memory (GiB)' : 'CPU (vCPU)'}
-                resetLabel={`Reset ${TIER_TEXT[tier].toLowerCase()} ${bytes ? 'memory' : 'CPU'} to inherited`}
-                value={values[key] ?? ''}
-                inherited={
-                  amount === undefined
-                    ? undefined
-                    : bytes
-                      ? formatSandboxMemory(amount)
-                      : `${String(amount)} vCPU`
-                }
-                placeholder={amount === undefined ? undefined : toText(bytes, amount)}
-                disabled={pending}
-                step={bytes ? 'any' : '0.001'}
-                onChange={set(key)}
-              />
-            );
-          })}
-        </TierGroup>
-      ))}
-      <TierGroup label="Fixed for the sandbox's life">
-        <SizeField
-          name="diskGiB"
-          label="Disk (GiB)"
-          resetLabel="Reset disk to inherited"
-          value={values.diskGiB ?? ''}
-          inherited={
-            inherited.diskBytes === undefined ? undefined : formatSandboxMemory(inherited.diskBytes)
-          }
-          placeholder={
-            inherited.diskBytes === undefined ? undefined : toText(true, inherited.diskBytes)
-          }
-          disabled={pending}
-          step="any"
-          onChange={set('diskGiB')}
-        />
-        <SizeField
-          name="pidsLimit"
-          label="Processes (PIDs)"
-          resetLabel="Reset processes to inherited"
-          value={values.pidsLimit ?? ''}
-          inherited={
-            inherited.pidsLimit === undefined
-              ? undefined
-              : `${String(inherited.pidsLimit)} processes`
-          }
-          placeholder={
-            inherited.pidsLimit === undefined ? undefined : toText(false, inherited.pidsLimit)
-          }
-          disabled={pending}
-          step="1"
-          onChange={set('pidsLimit')}
-        />
-      </TierGroup>
-      {changed && (
-        <div className="pt-2">
-          <Button type="submit" variant="primary" disabled={pending}>
-            Save sandbox size
-          </Button>
-        </div>
-      )}
-    </form>
-  );
-}
-
-/**
- * A labelled group of two size fields: the tier's plain name on the left,
- * the fields on the right (stacked on phones).
- *
- * @param props - The tier (or a label) and its two fields.
+ * @param props - The two fields.
  * @returns The group.
  */
-function TierGroup({
-  tier,
-  label,
-  children,
-}: {
-  tier?: SandboxResourceTier;
-  label?: string;
-  children: ReactNode;
-}) {
+function SizeGroup({ children }: { children: ReactNode }) {
   const labelId = useId();
   return (
     <div
       role="group"
       aria-labelledby={labelId}
-      className="grid min-w-0 grid-cols-[minmax(0,1fr)_11rem_11rem] items-start gap-x-4 gap-y-2 border-b border-line py-3 mobile:grid-cols-1"
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)_11rem_11rem] items-start gap-x-4 gap-y-2 py-3 mobile:grid-cols-1"
     >
       <span id={labelId} className="pt-6 text-ui text-ink mobile:pt-0">
-        {tier === undefined ? label : TIER_TEXT[tier]}
+        {STARTS}
       </span>
       {children}
     </div>
@@ -547,43 +363,108 @@ function TierGroup({
 }
 
 /**
- * The "Size" section: CPU and memory of each tier, disk and processes. A
- * field left empty uses the organization's value, which the section links
- * to; "Reset to inherited" at the top clears every field at once. The
- * section holds the draft, the save and its error: the optimistic update
- * of a save changes the saved limits, and a refusal rolls them back, while
- * the draft and the reason stay.
+ * Where the starting size comes from, and how far a project may take it:
+ * "Inherited from Settings › Sandboxes › Size. Type a value to use another
+ * starting size in this project, up to 4 vCPU and 4 GiB." The link is
+ * followed in the app (the settings close, after asking about unsaved
+ * changes) unless a modifier key asks for another tab.
+ *
+ * @param props - The link and the workspace's automatic approval maximum.
+ * @returns The line.
+ */
+function SizeSource({
+  link,
+  maximum,
+}: {
+  link: InheritedLink;
+  maximum: Partial<Record<TierResource, number>>;
+}) {
+  const { cpus, memoryBytes } = maximum;
+  return (
+    <p className="m-0 text-secondary text-ink-3">
+      Inherited from{' '}
+      <a
+        href={link.href}
+        className="text-ink-2 underline underline-offset-2 mobile:inline-flex mobile:min-h-10 mobile:items-center"
+        onClick={(event) => {
+          const elsewhere =
+            event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+          if (link.onNavigate === undefined || elsewhere) return;
+          event.preventDefault();
+          link.onNavigate(link.href);
+        }}
+      >
+        {link.label}
+      </a>
+      . Type a value to use another starting size in this project, up to{' '}
+      {cpus !== undefined && memoryBytes !== undefined ? (
+        <span className="font-medium text-ink-2">
+          {shown('cpus', cpus)} and {shown('memoryBytes', memoryBytes)}
+        </span>
+      ) : (
+        "the workspace's automatic approval maximum"
+      )}
+      .
+    </p>
+  );
+}
+
+/**
+ * The "Size" section: the starting CPU and memory of the project's
+ * sandboxes. A field left empty uses the workspace's starting size; a value
+ * may be lower or higher, up to the workspace's automatic approval maximum,
+ * which the server checks (a refusal rereads the maximum shown).
+ * When the workspace lowered that maximum below a stored value, the
+ * section says which size applies. The section holds the draft, the save
+ * and its error: the optimistic update of a save changes the saved size,
+ * and a refusal rolls it back, while the draft and the reason stay.
  *
  * @param props - The project.
  * @returns The section.
  */
 function SandboxSizeSection({ project }: RowProps) {
   const patch = useProjectPatch(project.id);
-  const link = useOrganizationPoliciesLink();
+  const link = useSandboxSizeLink();
   const organizationId = project.organizationId;
   const policy = useQuery({
     ...organizationPolicyQuery(organizationId ?? ''),
     enabled: organizationId !== undefined,
   });
-  const saved = project.settings.sandboxResources;
-  // Null while nothing is edited: the fields then follow the saved limits.
+  const saved = project.settings.sandboxResources?.default;
+  // Null while nothing is edited: the fields then follow the saved size.
   const [draft, setDraft] = useState<SizeValues | null>(null);
   const [invalid, setInvalid] = useState<string | null>(null);
   const values = draft ?? sizeValues(saved);
   const changed = draft !== null && JSON.stringify(readSize(draft)) !== JSON.stringify(saved ?? {});
   useUnsavedChanges('sandbox.size', 'the sandbox size', changed);
-  const save = (sandboxResources: SandboxResourceLimits | null): void => {
+  const { tiers } = inheritedSandboxSize(policy.data);
+  const maximum = tiers.autoApproveMax;
+  const clamped = SANDBOX_TIER_RESOURCES.flatMap((resource) => {
+    const value = saved?.[resource];
+    const limit = maximum[resource];
+    return value === undefined || limit === undefined || value <= limit
+      ? []
+      : [{ resource, value, limit }];
+  });
+  const save = (size: SandboxComputeTier): void => {
+    const sandboxResources = Object.keys(size).length === 0 ? null : { default: size };
     const result = ProjectSettingsPatchSchema.safeParse({ sandboxResources });
     if (!result.success) {
       setInvalid(result.error.issues[0]?.message ?? 'Check the sandbox size.');
       return;
     }
+    // The server checks the value against the current maximum, which may
+    // have changed since the policy was read: no local refusal.
     setInvalid(null);
     patch.mutate(
       { settings: result.data },
       {
         onSuccess: () => {
           setDraft(null);
+        },
+        onError: () => {
+          // A refusal names the maximum; show the current one next to it.
+          if (organizationId !== undefined) void policy.refetch();
         },
       },
     );
@@ -592,39 +473,60 @@ function SandboxSizeSection({ project }: RowProps) {
   return (
     <section aria-label="Size">
       <SectionTitle>Size</SectionTitle>
-      <InheritedField
-        className="pt-1"
-        source={{
-          label: 'Organization policy',
-          link,
-        }}
-        overridden={saved !== undefined}
-        resetting={patch.isPending}
-        resetLabel="Reset the whole sandbox size to inherited"
-        onReset={() => {
-          save(null);
-        }}
-      />
       {policy.isError && (
         <FieldMessage tone="note">
-          The organization's values could not be read: {errorMessage(policy.error)}
+          The workspace's values could not be read: {errorMessage(policy.error)}
         </FieldMessage>
       )}
-      <SizeForm
-        values={values}
-        changed={changed}
-        inherited={inheritedSandboxSize(policy.data)}
-        pending={patch.isPending}
-        onChange={(key, text) => {
-          setDraft((current) => ({ ...(current ?? sizeValues(saved)), [key]: text }));
-          setInvalid(null);
+      <form
+        noValidate
+        className="flex flex-col gap-1 border-b border-line pb-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!changed) return;
+          // "1e" in a number field reads as empty: it must not save as inherited.
+          const unreadable = [...event.currentTarget.querySelectorAll('input')].find(
+            (input) => input.validity.badInput,
+          );
+          if (unreadable !== undefined) {
+            const label = unreadable.labels?.[0]?.textContent ?? 'this field';
+            setInvalid(`Enter a number in ${label}, or leave it empty to inherit.`);
+            unreadable.focus();
+            return;
+          }
+          save(readSize(draft));
         }}
-        onSave={(limits) => {
-          save(Object.keys(limits).length === 0 ? null : limits);
-        }}
-        onInvalid={setInvalid}
-      />
-      {message !== null && <FieldMessage className="pt-1">{message}</FieldMessage>}
+      >
+        <SizeGroup>
+          {SANDBOX_TIER_RESOURCES.map((resource) => (
+            <SizeField
+              key={resource}
+              resource={resource}
+              value={values[resource]}
+              inherited={tiers.default[resource]}
+              disabled={patch.isPending}
+              onChange={(text) => {
+                setDraft((current) => ({ ...(current ?? sizeValues(saved)), [resource]: text }));
+                setInvalid(null);
+              }}
+            />
+          ))}
+        </SizeGroup>
+        <SizeSource link={link} maximum={maximum} />
+        {clamped.map(({ resource, value, limit }) => (
+          <FieldMessage key={resource} tone="note">
+            {`The workspace's automatic approval maximum is now ${shown(resource, limit)}: new sandboxes start with ${shown(resource, limit)}, not the ${shown(resource, value)} saved here.`}
+          </FieldMessage>
+        ))}
+        {changed && (
+          <div className="pt-2">
+            <Button type="submit" variant="primary" disabled={patch.isPending}>
+              Save sandbox size
+            </Button>
+          </div>
+        )}
+        {message !== null && <FieldMessage className="pt-1">{message}</FieldMessage>}
+      </form>
     </section>
   );
 }

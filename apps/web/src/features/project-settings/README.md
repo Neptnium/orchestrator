@@ -60,10 +60,14 @@ notifications, webhooks).
 - Cues: list, create, edit and delete; the row's play button sends the cue
   to a live session of the project.
 - Inherited fields (`ui/InheritedField`, sources in `inherited.ts`): the
-  sandbox size falls back to the organization's policy (read with
-  `organizationPolicyQuery`, linked to Settings › Organization › Policies);
-  the idle stop, the image and where agents run fall back to the server's
-  configuration, which the app cannot read, so they name it. A set value
+  sandbox starting size (CPU and memory, the only size a project sets) falls
+  back to the workspace's (read with `organizationPolicyQuery`, resolved by
+  `inheritedSandboxSize` as the server does, linked to Settings › Sandboxes ›
+  Size). A project may set it lower or higher, up to the workspace's
+  automatic approval maximum, which the tab names; above it the save is
+  refused, and a saved value above a lowered maximum gets a note saying
+  which size applies. The idle stop and the image fall back to the
+  server's configuration, which the app cannot read, so they name it. A set value
   shows "Reset to inherited". The Environment tab links the organization's
   variables to Settings › Organization › Secrets.
 - Routes a server does not have yet (404) show "This server does not … yet"

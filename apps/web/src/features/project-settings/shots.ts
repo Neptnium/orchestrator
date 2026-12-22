@@ -75,6 +75,21 @@ const ORGANIZATION_MOCK = {
 };
 
 /**
+ * The same project with a starting size of 6 vCPU saved before the
+ * workspace lowered its automatic maximum to 4: the tab says 4 applies.
+ */
+const CLAMPED_MOCK = {
+  ...ORGANIZATION_MOCK,
+  sampleProject: {
+    ...settingsProjectInOrganization,
+    settings: {
+      ...settingsProjectInOrganization.settings,
+      sandboxResources: { default: { cpus: 6 } },
+    },
+  },
+};
+
+/**
  * A phone shot of a settings screen (no phone mockup exists for the modal).
  *
  * @param tab - The tab, or undefined for the navigation screen.
@@ -115,6 +130,14 @@ export default [
         name: 'settings-sandbox-inherited',
         route: settingsUrl('sandbox'),
         mock: ORGANIZATION_MOCK,
+        initScript: organizationPolicy,
+        fullPage: false,
+        waitFor: 'section[aria-label="Size"] input[placeholder="4"]',
+      },
+      {
+        name: 'settings-sandbox-size-clamped',
+        route: settingsUrl('sandbox'),
+        mock: CLAMPED_MOCK,
         initScript: organizationPolicy,
         fullPage: false,
         waitFor: 'section[aria-label="Size"] input[placeholder="4"]',

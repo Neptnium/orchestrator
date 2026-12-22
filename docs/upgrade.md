@@ -132,6 +132,24 @@ script sending a list of patterns gets 400. During a rolling update, a
 server of the previous version reads and writes the field as before; a
 list it writes reads as "on" on this version.
 
+## Projects set only their starting size
+
+A project's sandbox size is now its starting CPU and memory alone, which may
+also go above the workspace's, up to the workspace's automatic approval
+maximum (Settings › Sandboxes › Size). The per-project caps other than the
+starting size, its own automatic and approval maximums, disk and process
+caps, no longer apply: the workspace's tiers and limits do, so a project that
+lowered them now gets the workspace's values. A migration
+(`project-starting-size`) removes them and keeps the starting size each
+project actually had, read against the workspace's starting size at the time
+of the upgrade; a saved value at or above it applied as the workspace's and
+now inherits it.
+
+During a rolling update, a server of the previous version may still save the
+removed caps: this version ignores them and drops them at the next save. A
+starting size it saves above the workspace's applies on this version, up to
+the automatic maximum.
+
 ## One policy layer
 
 The instance policy defaults (**Settings → Policy defaults**) are folded into
