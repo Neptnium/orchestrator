@@ -64,6 +64,18 @@ function parseMcp(
 }
 
 /**
+ * Says what an MCP limit lets projects declare, in the "Advanced" summary.
+ *
+ * @param servers - The allowed declarations, or undefined for no limit.
+ * @returns The sentence.
+ */
+function describeMcpLimit(servers: readonly unknown[] | undefined): string {
+  if (servers === undefined) return 'Projects may declare any MCP server';
+  if (servers.length === 0) return 'No MCP server allowed';
+  return `${String(servers.length)} MCP ${servers.length === 1 ? 'server' : 'servers'} allowed`;
+}
+
+/**
  * The network rules of the organization's policy, for its projects: whether
  * they must run with restricted egress, whether they may add their own
  * hosts, and which MCP servers they may declare.
@@ -97,10 +109,25 @@ export function ProjectRulesForm({
   );
   const [projectHosts, setProjectHosts] = useState(projectsCanAddHosts(policy));
   const [limitMcp, setLimitMcp] = useState(policy.allowedMcpServers !== undefined);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [mcp, setMcp] = useState(JSON.stringify(policy.allowedMcpServers ?? [], null, 2));
 
   const parsedMcp = limitMcp ? parseMcp(mcp) : null;
   const mcpProblem = parsedMcp !== null && 'error' in parsedMcp ? parsedMcp.error : null;
+  // The summary of the closed "Advanced" says what the server enforces (the
+  // saved limit), then a draft that differs from it, so neither hides.
+  const draftMcp = !limitMcp
+    ? undefined
+    : parsedMcp !== null && 'value' in parsedMcp
+      ? parsedMcp.value
+      : null;
+  const savedSummary = describeMcpLimit(policy.allowedMcpServers);
+  const draftSummary =
+    draftMcp === null
+      ? null
+      : JSON.stringify(draftMcp) === JSON.stringify(policy.allowedMcpServers)
+        ? undefined
+        : describeMcpLimit(draftMcp);
 
   const save = useMutation({
     mutationFn: (rules: UpdateNetworkPolicy) =>
@@ -159,47 +186,73 @@ export function ProjectRulesForm({
             />
           )}
         />
-        <SettingsRow
-          label="Limit the MCP servers"
-          description="Off: a project may declare any MCP server."
-          control={({ labelId, descriptionId }) => (
-            <Toggle
-              checked={limitMcp}
-              onCheckedChange={setLimitMcp}
-              aria-labelledby={labelId}
-              aria-describedby={descriptionId}
-              disabled={save.isPending}
-              touchTarget
-            />
-          )}
-        />
-        {limitMcp && (
-          <div className="flex flex-col gap-2 py-3">
-            <Textarea
-              id={mcpId}
-              label="MCP servers allowed (JSON)"
-              value={mcp}
-              onChange={(event) => {
-                setMcp(event.target.value);
-              }}
-              rows={6}
-              spellCheck={false}
-              aria-invalid={mcpProblem !== null}
-              aria-describedby={`${mcpId}-hint`}
-              className="[&_textarea]:font-mono"
-            />
-            <p id={`${mcpId}-hint`} className="m-0 text-secondary text-ink-3">
-              Copy each full declaration from a project&rsquo;s MCP servers. A project may declare
-              only one of these, exactly; an empty list allows none.
-            </p>
-            {mcpProblem !== null && (
-              <p role="alert" className="m-0 text-secondary text-red">
-                {mcpProblem}
-              </p>
-            )}
-          </div>
-        )}
       </SettingsGroup>
+      <details
+        className="min-w-0"
+        open={advancedOpen}
+        onToggle={(event) => {
+          setAdvancedOpen(event.currentTarget.open);
+        }}
+      >
+        <summary className="cursor-pointer px-4 text-ui text-ink-2 mobile:py-2.5">
+          Advanced <span className="text-secondary text-ink-3">· {savedSummary}</span>
+          {draftSummary === null ? (
+            <span className="text-secondary text-red">
+              {' · Not saved: the MCP servers are not valid JSON'}
+            </span>
+          ) : (
+            draftSummary !== undefined && (
+              <span className="text-secondary text-ink-3">
+                {` · Not saved: ${draftSummary.charAt(0).toLowerCase()}${draftSummary.slice(1)}`}
+              </span>
+            )
+          )}
+        </summary>
+        <div className="mt-2.5">
+          <SettingsGroup title="MCP servers">
+            <SettingsRow
+              label="Limit the MCP servers"
+              description="Off: a project may declare any MCP server."
+              control={({ labelId, descriptionId }) => (
+                <Toggle
+                  checked={limitMcp}
+                  onCheckedChange={setLimitMcp}
+                  aria-labelledby={labelId}
+                  aria-describedby={descriptionId}
+                  disabled={save.isPending}
+                  touchTarget
+                />
+              )}
+            />
+            {limitMcp && (
+              <div className="flex flex-col gap-2 py-3">
+                <Textarea
+                  id={mcpId}
+                  label="MCP servers allowed (JSON)"
+                  value={mcp}
+                  onChange={(event) => {
+                    setMcp(event.target.value);
+                  }}
+                  rows={6}
+                  spellCheck={false}
+                  aria-invalid={mcpProblem !== null}
+                  aria-describedby={`${mcpId}-hint`}
+                  className="[&_textarea]:font-mono"
+                />
+                <p id={`${mcpId}-hint`} className="m-0 text-secondary text-ink-3">
+                  Copy each full declaration from a project&rsquo;s MCP servers. A project may
+                  declare only one of these, exactly; an empty list allows none.
+                </p>
+                {mcpProblem !== null && (
+                  <p role="alert" className="m-0 text-secondary text-red">
+                    {mcpProblem}
+                  </p>
+                )}
+              </div>
+            )}
+          </SettingsGroup>
+        </div>
+      </details>
       {blocked > 0 && (
         <p className="m-0 text-secondary text-caution">
           {blocked === 1 ? '1 project does' : `${String(blocked)} projects do`} not follow the

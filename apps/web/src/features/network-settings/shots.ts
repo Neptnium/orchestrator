@@ -51,8 +51,13 @@ export default [
         mock: owner,
         waitFor: hosts,
         // The organization policy of the samples is empty: projects can add
-        // their own hosts (switched off here), and the MCP servers are not limited.
-        clicks: ['[role="switch"] >> nth=2', '[role="switch"] >> nth=3'],
+        // their own hosts (switched off here), and the MCP servers are not
+        // limited (switched on here, under Advanced: open it first).
+        clicks: [
+          '[role="switch"] >> nth=2',
+          'summary:has-text("Advanced")',
+          '[role="switch"] >> nth=3',
+        ],
         fullPage: true,
       },
       {
