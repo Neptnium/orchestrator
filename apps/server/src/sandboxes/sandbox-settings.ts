@@ -307,6 +307,23 @@ export function isolationRefusals(
 }
 
 /**
+ * Lists why the provider could not apply a starting CPU: Kubernetes counts
+ * CPU in millicores, so less than 0.001 vCPU would be `0m`, the rule the
+ * configuration applied to `ORCH_SANDBOX_CPUS`. Docker takes fractions.
+ * @param values - The settings after the change.
+ * @param config - The configuration: the provider.
+ * @returns One message per refusal.
+ */
+export function startingCpuRefusals(
+  values: Pick<SandboxSettingValues, 'sandboxes.defaultCpus'>,
+  config: Pick<AppConfig, 'sandbox'>,
+): string[] {
+  return config.sandbox.provider === 'kubernetes' && values['sandboxes.defaultCpus'] < 0.001
+    ? ['Kubernetes counts CPU in millicores: a sandbox starts with at least 0.001 vCPU.']
+    : [];
+}
+
+/**
  * Saves sandbox settings from Settings › Sandboxes and records one
  * `settings.update` audit event naming the changed settings, in the same
  * transaction. Values equal to the current ones are not written.
@@ -352,6 +369,12 @@ export async function saveSandboxSettings(
     const refusals = sandboxSettingsRefusals(next);
     if (refusals.length > 0) {
       throw apiError(400, refusals.join(' '), { code: 'sandbox_settings_invalid' });
+    }
+    if ('sandboxes.defaultCpus' in update) {
+      const tooSmall = startingCpuRefusals(next, config);
+      if (tooSmall.length > 0) {
+        throw apiError(400, tooSmall.join(' '), { code: 'sandbox_settings_invalid' });
+      }
     }
     // Only a change of isolation or processes is checked: a save of another
     // card must not fail on what the environment changed meanwhile.

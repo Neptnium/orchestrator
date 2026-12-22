@@ -1,7 +1,7 @@
 import { defaultInstallationSettings } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/config.js';
-import { isolationRefusals } from './sandbox-settings.js';
+import { isolationRefusals, startingCpuRefusals } from './sandbox-settings.js';
 
 const config = (env: Record<string, string> = {}) =>
   loadConfig({ ORCH_DATABASE_URL: 'postgres://unused', NODE_ENV: 'production', ...env });
@@ -36,5 +36,20 @@ describe('isolationRefusals', () => {
 
   it('leaves Docker to its prerequisite check', () => {
     expect(isolationRefusals(values('hardened'), config())).toEqual([]);
+  });
+});
+
+describe('startingCpuRefusals', () => {
+  // Kubernetes counts CPU in millicores: a smaller starting CPU would be 0m.
+  it('refuses a Kubernetes starting CPU below one millicore', () => {
+    const kubernetes = config({ ORCH_SANDBOX_PROVIDER: 'kubernetes' });
+    expect(startingCpuRefusals({ 'sandboxes.defaultCpus': 0.0001 }, kubernetes)).toEqual([
+      'Kubernetes counts CPU in millicores: a sandbox starts with at least 0.001 vCPU.',
+    ]);
+    expect(startingCpuRefusals({ 'sandboxes.defaultCpus': 0.001 }, kubernetes)).toEqual([]);
+  });
+
+  it('accepts it on Docker, which takes fractions of a CPU', () => {
+    expect(startingCpuRefusals({ 'sandboxes.defaultCpus': 0.0001 }, config())).toEqual([]);
   });
 });

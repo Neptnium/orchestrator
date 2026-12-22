@@ -204,3 +204,35 @@ it('shows the automatic maximum a blank field inherits from the default being se
   typeInto(sizeInputs()[0]!, '6');
   expect(sizeInputs()[2]!.placeholder).toBe('6');
 });
+
+it('shows the saved settings in the fields it did not edit', async () => {
+  // Another tab removed registry.example.com meanwhile: the save's answer has it gone.
+  const afterSave = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    values: {
+      ...sandboxSettings.values,
+      'sandboxes.imageRegistries': ['ghcr.io'],
+      'sandboxes.dockerfileBuilds': true,
+    },
+  });
+  await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) =>
+      request.pathname === SANDBOX_SETTINGS_ROUTE && request.method === 'PUT'
+        ? json(200, afterSave)
+        : undefined,
+  });
+  const registries = await waitFor(() =>
+    field<HTMLTextAreaElement>('Registries projects may pull their image from'),
+  );
+  expect(registries.value).toBe('ghcr.io\nregistry.example.com');
+  click(
+    document.querySelector<HTMLButtonElement>('form[aria-label="Project images"] [role=switch]')!,
+  );
+  click(button('Save project images'));
+  await waitFor(() => named('[role=status]', 'Project images saved.') !== null);
+  expect(field<HTMLTextAreaElement>('Registries projects may pull their image from')!.value).toBe(
+    'ghcr.io',
+  );
+});

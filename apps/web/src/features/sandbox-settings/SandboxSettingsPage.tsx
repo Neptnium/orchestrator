@@ -454,6 +454,31 @@ function draftOf(view: SandboxSettingsView): ServerDraft {
 }
 
 /**
+ * The setting a field edits: the two halves of the largest sandbox are one.
+ * @param key - The field's draft key.
+ * @returns The setting.
+ */
+function settingOfField(key: string): SandboxSettingKey {
+  return (key.startsWith('ceiling.') ? 'sandboxes.resourceMax' : key) as SandboxSettingKey;
+}
+
+/**
+ * The saved text of every field of a setting.
+ * @param saved - The fields' text from the saved settings.
+ * @param setting - The setting.
+ * @returns Its fields and their text.
+ */
+function fieldsOf(
+  saved: ServerDraft,
+  setting: SandboxSettingKey,
+): Record<string, string | undefined> {
+  const all = saved as Record<string, string | undefined>;
+  return setting === 'sandboxes.resourceMax'
+    ? { 'ceiling.cpus': all['ceiling.cpus'], 'ceiling.memoryBytes': all['ceiling.memoryBytes'] }
+    : { [setting]: all[setting] };
+}
+
+/**
  * Reads the update a card's fields describe.
  * @param keys - The card's settings.
  * @param draft - The fields' text.
@@ -577,7 +602,8 @@ function ServerCard({
   render: (fields: ServerFields) => ReactNode;
 }) {
   const client = useQueryClient();
-  const [draft, setDraft] = useState<Record<string, string | undefined>>(() => draftOf(view));
+  // Edited fields only: every other field shows the latest saved settings.
+  const [draft, setDraft] = useState<Record<string, string | undefined>>({});
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
   // The settings whose fields were changed: only they are sent, so a value
   // another administrator saved meanwhile in another field is kept.
@@ -588,6 +614,7 @@ function ServerCard({
     onSuccess: (saved) => {
       client.setQueryData(sandboxSettingsKeys.settings, saved);
       setEdited(new Set());
+      setDraft({});
       // The ceiling bounds the policy's tiers: their page reads it again.
       void client.invalidateQueries({ queryKey: ['policies'] });
       setFeedback({ error: false, message: `${title} saved.` });
@@ -598,12 +625,18 @@ function ServerCard({
   });
   const formId = useId();
   const readOnly = !view.canManage || save.isPending;
-  const set = (key: string, value: string): void => {
-    setDraft((current) => ({ ...current, [key]: value }));
-    // The two halves of the largest sandbox are one setting.
-    const setting = (
-      key.startsWith('ceiling.') ? 'sandboxes.resourceMax' : key
-    ) as SandboxSettingKey;
+  const saved = draftOf(view);
+  const editedField = (key: string): boolean => edited.has(settingOfField(key));
+  const value = (key: string): string | undefined =>
+    editedField(key) ? draft[key] : (saved as Record<string, string | undefined>)[key];
+  const set = (key: string, text: string): void => {
+    const setting = settingOfField(key);
+    setDraft((current) => ({
+      // The first edit of a setting starts from its saved fields (both halves
+      // of the largest sandbox).
+      ...(edited.has(setting) ? current : { ...current, ...fieldsOf(saved, setting) }),
+      [key]: text,
+    }));
     setEdited((current) => new Set([...current, setting]));
   };
   const origin = (key: SandboxSettingKey): string =>
@@ -615,7 +648,7 @@ function ServerCard({
       setFeedback({ error: false, message: 'Nothing to save.' });
       return;
     }
-    const update = updateOf(changed, draft);
+    const update = updateOf(changed, { ...saved, ...draft });
     if (typeof update === 'string') {
       setFeedback({ error: true, message: update });
       return;
@@ -633,7 +666,7 @@ function ServerCard({
       step={step}
       min={0}
       readOnly={readOnly}
-      value={draft[key] ?? ''}
+      value={value(key) ?? ''}
       hint={[hint, origin(key)].filter(Boolean).join(' ')}
       onChange={(event) => {
         set(key, event.target.value);
@@ -651,7 +684,7 @@ function ServerCard({
             aria-labelledby={labelId}
             aria-describedby={descriptionId}
             disabled={readOnly}
-            value={draft['sandboxes.isolation']}
+            value={value('sandboxes.isolation')}
             onChange={(event) => {
               set('sandboxes.isolation', event.target.value);
             }}
@@ -669,7 +702,7 @@ function ServerCard({
           rows={3}
           placeholder="registry.example.com"
           readOnly={readOnly}
-          value={draft['sandboxes.imageRegistries'] ?? ''}
+          value={value('sandboxes.imageRegistries') ?? ''}
           aria-describedby={`${formId}-registries`}
           onChange={(event) => {
             set('sandboxes.imageRegistries', event.target.value);
@@ -690,7 +723,7 @@ function ServerCard({
             aria-labelledby={labelId}
             touchTarget
             disabled={readOnly}
-            checked={draft['sandboxes.dockerfileBuilds'] === 'true'}
+            checked={value('sandboxes.dockerfileBuilds') === 'true'}
             onCheckedChange={(checked) => {
               set('sandboxes.dockerfileBuilds', String(checked));
             }}
@@ -710,7 +743,7 @@ function ServerCard({
             step="0.001"
             min={0}
             readOnly={readOnly}
-            value={draft['ceiling.cpus'] ?? ''}
+            value={value('ceiling.cpus') ?? ''}
             placeholder={toFieldText('cpus', view.values['sandboxes.defaultCpus'])}
             onChange={(event) => {
               set('ceiling.cpus', event.target.value);
@@ -724,7 +757,7 @@ function ServerCard({
             step="any"
             min={0}
             readOnly={readOnly}
-            value={draft['ceiling.memoryBytes'] ?? ''}
+            value={value('ceiling.memoryBytes') ?? ''}
             placeholder={toFieldText('memoryBytes', view.values['sandboxes.defaultMemoryBytes'])}
             onChange={(event) => {
               set('ceiling.memoryBytes', event.target.value);
@@ -751,7 +784,7 @@ function ServerCard({
             step="0.001"
             min={0}
             readOnly={readOnly}
-            value={draft['sandboxes.defaultCpus'] ?? ''}
+            value={value('sandboxes.defaultCpus') ?? ''}
             onChange={(event) => {
               set('sandboxes.defaultCpus', event.target.value);
             }}
@@ -764,7 +797,7 @@ function ServerCard({
             step="any"
             min={0}
             readOnly={readOnly}
-            value={draft['sandboxes.defaultMemoryBytes'] ?? ''}
+            value={value('sandboxes.defaultMemoryBytes') ?? ''}
             onChange={(event) => {
               set('sandboxes.defaultMemoryBytes', event.target.value);
             }}
