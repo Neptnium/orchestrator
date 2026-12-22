@@ -220,17 +220,8 @@ describe('one policy layer', () => {
   });
 
   it('answers the former instance defaults route with the organization policy', async () => {
-    const team = randomUUID();
-    await test.db
-      .insertInto('teams')
-      .values({ id: team, organization_id: organization, name: 'Core' })
-      .execute();
-    await test.api.json('PUT', policies(), {
-      approvalsToMerge: 1,
-      teamApprovalsToMerge: { [team]: 2 },
-    });
-    // The alias never carried the team approvals: it does not send what its
-    // own PUT refuses, so a script can read, change one field and write back.
+    await test.api.json('PUT', policies(), { approvalsToMerge: 1 });
+    // A script can read, change one field and write back.
     const read = await test.api.json<PolicySettings>('GET', ALIAS);
     expect(read.policy).toEqual({ approvalsToMerge: 1 });
     const written = await test.api.json<PolicySettings>('PUT', ALIAS, {
@@ -238,15 +229,18 @@ describe('one policy layer', () => {
       maxApprovalMode: 'auto',
     });
     expect(written.policy).toEqual({ approvalsToMerge: 1, maxApprovalMode: 'auto' });
-    // The write replaced the organization's policy and kept its team approvals.
+    // The write replaced the organization's policy.
     expect((await test.api.json<PolicySettings>('GET', policies())).policy).toEqual({
       approvalsToMerge: 1,
       maxApprovalMode: 'auto',
-      teamApprovalsToMerge: { [team]: 2 },
     });
-    expect(
-      (await test.api.request('PUT', ALIAS, { teamApprovalsToMerge: { [team]: 3 } })).status,
-    ).toBe(400);
+    // The approvals per team are removed: neither route takes them.
+    const team = randomUUID();
+    for (const path of [ALIAS, policies()]) {
+      expect(
+        (await test.api.request('PUT', path, { teamApprovalsToMerge: { [team]: 3 } })).status,
+      ).toBe(400);
+    }
     // Only an instance administrator, as before.
     expect((await test.other.request('PUT', ALIAS, {})).status).toBe(403);
     // The old table is neither read nor written.
@@ -254,7 +248,6 @@ describe('one policy layer', () => {
       (await sql<{ policy: unknown }>`select policy from instance_policy_defaults`.execute(test.db))
         .rows,
     ).toEqual([{ policy: {} }]);
-    await test.db.deleteFrom('teams').where('id', '=', team).execute();
   });
 
   it('keeps the anonymous artifact links setting for an organization owner, through the alias too', async () => {

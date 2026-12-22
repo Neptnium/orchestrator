@@ -157,9 +157,6 @@ export type SandboxResourceBounds = z.infer<typeof SandboxResourceBoundsSchema>;
 /** Most approvals a policy layer can require before a pull request merges. */
 export const MAX_APPROVALS_TO_MERGE = 10;
 
-/** Most teams an organization policy can name in `teamApprovalsToMerge`. */
-export const MAX_TEAM_APPROVAL_POLICIES = 200;
-
 /** Schema of a number of approvals to merge, 0 (none) to {@link MAX_APPROVALS_TO_MERGE}. */
 export const ApprovalsToMergeSchema = z.int().min(0).max(MAX_APPROVALS_TO_MERGE);
 
@@ -168,9 +165,8 @@ export const ApprovalsToMergeSchema = z.int().min(0).max(MAX_APPROVALS_TO_MERGE)
  *
  * @remarks
  * `approvalsToMerge` is the number of distinct approvals of a pull request's
- * current head that every merge from the product needs. `teamApprovalsToMerge`
- * holds the team layer: a team's number applies to the projects the team is
- * granted on. A team and a project tighten, never loosen: see
+ * current head that every merge from the product needs. A project can ask
+ * for more in its own settings, never for fewer: see
  * {@link effectiveApprovalsToMerge}.
  *
  * `allowedExtraHosts` says whether projects can add their own hosts to what
@@ -203,13 +199,6 @@ export const OrganizationPolicySchema = z.strictObject({
   allowedMcpServers: ProjectMcpServersSchema.optional(),
   allowAnonymousArtifactLinks: z.boolean().optional(),
   approvalsToMerge: ApprovalsToMergeSchema.optional(),
-  teamApprovalsToMerge: z
-    .record(IdSchema, ApprovalsToMergeSchema)
-    .refine(
-      (teams) => Object.keys(teams).length <= MAX_TEAM_APPROVAL_POLICIES,
-      `At most ${String(MAX_TEAM_APPROVAL_POLICIES)} teams`,
-    )
-    .optional(),
 });
 
 /** The organization's policy, the one policy layer of an installation. */
@@ -217,10 +206,14 @@ export type OrganizationPolicy = z.infer<typeof OrganizationPolicySchema>;
 
 /**
  * Fields an earlier version kept in a policy, dropped when a stored one is
- * read: `allowedAgentExecutionModes` (the removed agent host mode), which a
+ * read: `allowedAgentExecutionModes` (the removed agent host mode) and
+ * `teamApprovalsToMerge` (the removed approvals to merge per team), which a
  * server of the previous version can still write during a rolling upgrade.
  */
-export const RETIRED_POLICY_FIELDS = ['allowedAgentExecutionModes'] as const;
+export const RETIRED_POLICY_FIELDS = [
+  'allowedAgentExecutionModes',
+  'teamApprovalsToMerge',
+] as const;
 
 /**
  * Reads a policy as stored, by this version or an earlier one: like
@@ -346,10 +339,14 @@ export function agentAllowlistViolation(
   return undefined;
 }
 
-/** Where a number of approvals to merge comes from. */
+/**
+ * Where a number of approvals to merge comes from: the organization or the
+ * project. `instance` and `team`, and a team's `name`, stay readable for
+ * the answers of an older server; this version sends neither.
+ */
 export const ApprovalsSourceSchema = z.object({
   scope: z.enum(['instance', 'organization', 'team', 'project']),
-  /** The team's name for a team layer; null otherwise. */
+  /** Always null now; an older server names the team of a `team` layer. */
   name: z.string().max(200).nullable(),
   approvals: ApprovalsToMergeSchema,
 });
@@ -358,18 +355,15 @@ export const ApprovalsSourceSchema = z.object({
 export type ApprovalsSource = z.infer<typeof ApprovalsSourceSchema>;
 
 /**
- * The approvals a merge needs under every layer: the organization, the
- * teams granted on the project, and the project. The largest number wins,
- * so a lower layer tightens and never loosens.
+ * The approvals a merge needs under every layer: the organization and the
+ * project. The larger number wins, so a project tightens and never loosens.
  *
  * @param layers - The organization's policy.
- * @param teams - The teams granted on the project, with their names.
  * @param project - The project's own number, or null.
  * @returns The number, and the layers that set one (0 included), in order.
  */
 export function effectiveApprovalsToMerge(
   layers: PolicyLayers,
-  teams: readonly { id: string; name: string }[],
   project: number | null,
 ): { required: number; sources: ApprovalsSource[] } {
   const sources: ApprovalsSource[] = [];
@@ -377,11 +371,6 @@ export function effectiveApprovalsToMerge(
     if (policy.approvalsToMerge !== undefined) {
       sources.push({ scope, name: null, approvals: policy.approvalsToMerge });
     }
-  }
-  const organization = layers.find(({ scope }) => scope === 'organization')?.policy;
-  for (const team of teams) {
-    const approvals = organization?.teamApprovalsToMerge?.[team.id];
-    if (approvals !== undefined) sources.push({ scope: 'team', name: team.name, approvals });
   }
   if (project !== null) sources.push({ scope: 'project', name: null, approvals: project });
   return { required: Math.max(0, ...sources.map(({ approvals }) => approvals)), sources };

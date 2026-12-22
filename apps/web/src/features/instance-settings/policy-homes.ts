@@ -109,11 +109,6 @@ export const POLICY_FIELD_HOMES: Record<
     name: 'Approvals to merge',
     control: 'Approvals to merge',
   },
-  teamApprovalsToMerge: {
-    ...sourceControl,
-    name: 'Approvals to merge per team',
-    control: 'Approvals to merge for ',
-  },
 };
 
 /**

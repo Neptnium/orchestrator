@@ -105,9 +105,8 @@ export class OrganizationPoliciesService {
    * @remarks
    * With `organizationId` null the call comes from the former instance
    * defaults route, kept as an alias for one release: an instance
-   * administrator replaces the organization's policy, whose team approvals
-   * (which that route never carried) are kept. Only an organization owner
-   * changes the anonymous artifact links setting, through either route.
+   * administrator replaces the organization's policy. Only an organization
+   * owner changes the anonymous artifact links setting, through either route.
    *
    * An {@link PolicyUpdater} instead of a policy changes some fields only:
    * it gets the stored policy inside this transaction, after the policy
@@ -128,19 +127,12 @@ export class OrganizationPoliciesService {
     policy: OrganizationPolicy | PolicyUpdater,
   ): Promise<PolicySettings> {
     await this.db.transaction().execute(async (tx) => {
-      const refuseTeams = () =>
-        apiError(400, 'Teams belong to an organization: set their approvals there', {
-          code: 'team_policy_at_instance',
-        });
       const alias = organizationId === null;
       if (alias) {
         requireAction(
           { instanceAdmin: user.admin === true, role: null },
           'instance.policies.manage',
         );
-        if (typeof policy !== 'function' && policy.teamApprovalsToMerge !== undefined) {
-          throw refuseTeams();
-        }
       }
       const id = organizationId ?? (await this.installationOrganization(tx));
       if (id === null) {
@@ -163,13 +155,6 @@ export class OrganizationPoliciesService {
       const stored = StoredOrganizationPolicySchema.parse(row.policy);
       const next =
         typeof policy === 'function' ? OrganizationPolicySchema.parse(policy(stored)) : policy;
-      if (
-        alias &&
-        typeof policy === 'function' &&
-        JSON.stringify(next.teamApprovalsToMerge) !== JSON.stringify(stored.teamApprovalsToMerge)
-      ) {
-        throw refuseTeams();
-      }
       // An updater that leaves the tiers as stored is not refused for them: a
       // tier saved under a higher ceiling stays readable (and clamped), and
       // must not block a change of other fields.
@@ -179,14 +164,7 @@ export class OrganizationPoliciesService {
       ) {
         this.requireTiers(next, stored, (await readSandboxSettings(tx, this.config)).resourceMax);
       }
-      let replacement: OrganizationPolicy = alias
-        ? {
-            ...next,
-            ...(stored.teamApprovalsToMerge === undefined
-              ? {}
-              : { teamApprovalsToMerge: stored.teamApprovalsToMerge }),
-          }
-        : await this.ownTeams(tx, id, next, stored);
+      let replacement: OrganizationPolicy = next;
       if (!owner) {
         const before = stored.allowAnonymousArtifactLinks;
         if (
@@ -213,52 +191,9 @@ export class OrganizationPoliciesService {
   }
 
   /**
-   * Checks the team layer of a replacement: a team that was deleted since
-   * the policy was saved is dropped; a team that is not one of this
-   * organization's, and was not saved before, is refused.
-   * @param db - The replacing transaction.
-   * @param organizationId - The organization whose policy is replaced.
-   * @param policy - The replacement.
-   * @param stored - The policy saved before.
-   * @returns The replacement without deleted teams.
-   * @throws HttpException 400 `unknown_team` naming the first unknown team.
-   */
-  private async ownTeams(
-    db: DbOrTx,
-    organizationId: string,
-    policy: OrganizationPolicy,
-    stored: OrganizationPolicy,
-  ): Promise<OrganizationPolicy> {
-    const entries = Object.entries(policy.teamApprovalsToMerge ?? {});
-    if (entries.length === 0) return policy;
-    const own = await db
-      .selectFrom('teams')
-      .select('id')
-      .where('organization_id', '=', organizationId)
-      .where(
-        'id',
-        'in',
-        entries.map(([id]) => id),
-      )
-      .execute();
-    const known = new Set(own.map(({ id }) => id));
-    const saved = stored.teamApprovalsToMerge ?? {};
-    const unknown = entries.find(([id]) => !known.has(id) && !(id in saved));
-    if (unknown !== undefined) {
-      throw apiError(400, `Team ${unknown[0]} is not a team of this organization`, {
-        code: 'unknown_team',
-      });
-    }
-    const kept = entries.filter(([id]) => known.has(id));
-    const { teamApprovalsToMerge: _dropped, ...rest } = policy;
-    return kept.length === 0 ? rest : { ...rest, teamApprovalsToMerge: Object.fromEntries(kept) };
-  }
-
-  /**
    * Reports incompatible projects from a consistent database snapshot.
    * @param organizationId - Organization to inspect, or null for the former
-   *   instance route, which answers with the installation's organization
-   *   without its team approvals.
+   *   instance route, which answers with the installation's organization.
    * @returns The saved policy, the bounds of its sandbox tiers and settings violations.
    */
   async settings(organizationId: string | null): Promise<PolicySettings> {
@@ -288,13 +223,8 @@ export class OrganizationPoliciesService {
           );
           return violations.length === 0 ? [] : [{ id: projectId, name, violations }];
         });
-        const policy = layers[0]?.policy ?? {};
-        // The former instance route never carried team approvals and refuses
-        // them on a write: it does not send them either, so what it returns
-        // can be sent back.
-        const { teamApprovalsToMerge: _teams, ...withoutTeams } = policy;
         return {
-          policy: organizationId === null ? withoutTeams : policy,
+          policy: layers[0]?.policy ?? {},
           instanceDefaults: {},
           sandboxResourceBounds: this.bounds(sandbox),
           affectedProjects,

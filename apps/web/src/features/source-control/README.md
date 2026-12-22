@@ -38,13 +38,13 @@ to it. For a GitHub App, use
 ## Merge rules
 
 Under the connections, the card "Merge rules" (`MergeRules.tsx`) edits the
-three fields of the organization's policy that decide when a pull request may
+two fields of the organization's policy that decide when a pull request may
 merge: "Require review before merging worker pull requests"
-(`requirePullRequestReview`), "Approvals to merge" (`approvalsToMerge`) and
-one number per team (`teamApprovalsToMerge`). It is shown to whoever may
+(`requirePullRequestReview`) and "Approvals to merge" (`approvalsToMerge`). A
+project can ask for more approvals in its own settings. It is shown to whoever may
 manage the organization's policies, including an organization admin without
 an instance role, who sees the card and the notice that connections need an
-instance admin. A save sends these three fields only
+instance admin. A save sends these two fields only
 (`PUT /api/organizations/:id/merge-rules`): the server replaces them in the
 stored policy and keeps every other field, so what another page or
 administrator saved meanwhile is never written back.

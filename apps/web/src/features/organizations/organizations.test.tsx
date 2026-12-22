@@ -15,7 +15,6 @@ import {
   SSO_PROVIDERS_PATH,
   organizationInvitationsPath,
   organizationMembersPath,
-  organizationMergeRulesPath,
   organizationPath,
   scimSettingsPath,
   organizationSecretsPath,
@@ -152,7 +151,7 @@ describe('organization settings', () => {
     ).toEqual([
       'Sandbox size: Sandboxes',
       'Restricted egress, Hosts projects add, MCP servers: Network',
-      'Review before merging, Approvals to merge, Approvals to merge per team: Source control',
+      'Review before merging, Approvals to merge: Source control',
     ]);
     expect(named('main a', 'Network')?.getAttribute('href')).toBe('/settings/network');
     expect(named('main a', 'Source control')?.getAttribute('href')).toBe(
@@ -209,7 +208,6 @@ describe('organization settings', () => {
     // Saved elsewhere since the page loaded.
     stored = {
       approvalsToMerge: 3,
-      teamApprovalsToMerge: { [team.id]: 4 },
       sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 256 },
     };
     click(document.querySelector<HTMLInputElement>('input[name="requireHardenedSandbox"]')!);
@@ -223,7 +221,6 @@ describe('organization settings', () => {
         path,
         body: {
           approvalsToMerge: 3,
-          teamApprovalsToMerge: { [team.id]: 4 },
           sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 512 },
           requireHardenedSandbox: true,
         },
@@ -252,70 +249,6 @@ describe('organization settings', () => {
     click(button('Save policies'));
     await waitFor(() => hasText('Policies saved.'));
     expect(app.requests).toContainEqual({ method: 'PUT', path, body: { sandboxResources } });
-  });
-
-  // The approvals to merge moved from Policies to Source control, with these cases.
-  it('saves approvals to merge for the organization and per team on Source control', async () => {
-    const path = `/api/organizations/${team.id}/policies`;
-    const red = { id: '00000000-0000-4000-8000-0000000000a1', name: 'Red team' };
-    const gone = '00000000-0000-4000-8000-0000000000a2';
-    const app = await renderApp({
-      route: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
-      mock: { organizationAccount: organizationAccount('admin') },
-      respond: ({ method, pathname }) => {
-        if (pathname === `/api/organizations/${team.id}/teams`) {
-          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
-        }
-        if (pathname === organizationMergeRulesPath(team.id) && method === 'PUT') {
-          return json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] });
-        }
-        if (pathname !== path) return undefined;
-        // The stored policy names a team deleted since.
-        return json(200, {
-          policy: { approvalsToMerge: 1, teamApprovalsToMerge: { [gone]: 3 } },
-          instanceDefaults: {},
-          affectedProjects: [],
-        });
-      },
-    });
-    const organization = await waitFor(() => input('Approvals to merge'));
-    expect(organization.value).toBe('1');
-    const teamField = await waitFor(() => input('Approvals to merge for Red team'));
-    typeInto(organization, '2');
-    typeInto(teamField, '3');
-    click(button('Save merge rules'));
-    await waitFor(() => hasText('Merge rules saved.'));
-    // The deleted team is dropped; the listed one is saved.
-    expect(app.requests).toContainEqual({
-      method: 'PUT',
-      path: organizationMergeRulesPath(team.id),
-      body: { approvalsToMerge: 2, teamApprovalsToMerge: { [red.id]: 3 } },
-    });
-  });
-
-  it('keeps edits made before the team list arrives on Source control', async () => {
-    const red = { id: '00000000-0000-4000-8000-0000000000a3', name: 'Red team' };
-    let teamsArrive: () => void = () => undefined;
-    const teamsHeld = new Promise<void>((resolve) => {
-      teamsArrive = resolve;
-    });
-    await renderApp({
-      route: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
-      mock: { organizationAccount: organizationAccount('admin') },
-      respond: async ({ pathname }) => {
-        if (pathname === `/api/organizations/${team.id}/teams`) {
-          await teamsHeld;
-          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
-        }
-        if (pathname !== `/api/organizations/${team.id}/policies`) return undefined;
-        return json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] });
-      },
-    });
-    const organization = await waitFor(() => input('Approvals to merge'));
-    typeInto(organization, '4');
-    teamsArrive();
-    await waitFor(() => input('Approvals to merge for Red team'));
-    expect(input('Approvals to merge').value).toBe('4');
   });
 
   it('renames the deployment organization without a switcher or lifecycle controls', async () => {

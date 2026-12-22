@@ -63,7 +63,7 @@ export const mergeOptions: Readonly<Record<MergeAccess, MergeOptions>> = {
       changesRequested: false,
       sources: [
         { scope: 'organization', name: null, approvals: 1 },
-        { scope: 'team', name: 'Platform', approvals: 2 },
+        { scope: 'project', name: null, approvals: 2 },
       ],
     },
   }),
@@ -79,7 +79,7 @@ export const mergeOptions: Readonly<Record<MergeAccess, MergeOptions>> = {
       changesRequested: false,
       sources: [
         { scope: 'organization', name: null, approvals: 1 },
-        { scope: 'team', name: 'Platform', approvals: 2 },
+        { scope: 'project', name: null, approvals: 2 },
       ],
     },
   }),

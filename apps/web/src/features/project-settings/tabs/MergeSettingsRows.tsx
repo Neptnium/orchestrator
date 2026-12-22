@@ -97,7 +97,7 @@ export function MergeSettingsRows({ project }: { project: Project }) {
       </SettingRow>
       <SettingRow
         label="Approvals to merge"
-        description="Distinct approvals of the latest commit that every merge from the app needs. The organization and the teams granted on this project can ask for more; this project can ask for more than them, never fewer."
+        description="Distinct approvals of the latest commit that every merge from the app needs. The organization can ask for more; this project can ask for more than the organization, never fewer."
       >
         <Menu<string>
           label="Approvals to merge"
