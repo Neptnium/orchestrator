@@ -358,21 +358,26 @@ describe('allowAnonymousArtifactLinks', () => {
   });
 });
 
-describe('approvalsToMerge and teamApprovalsToMerge', () => {
-  const team = '0b8f6c1e-4c0a-4d8e-9a57-5a1c2f3e4d5b';
+describe('approvalsToMerge', () => {
   it.each(pairs([0, 1, 3]))('instance %s, organization %s', (instance, organization) => {
-    const own = {
-      ...withField('approvalsToMerge', organization),
-      teamApprovalsToMerge: { [team]: 2 },
-    };
-    const layers = [withField('approvalsToMerge', instance), own] as const;
+    const layers = [
+      withField('approvalsToMerge', instance),
+      withField('approvalsToMerge', organization),
+    ] as const;
     for (const project of [null, 0, 2, 5]) {
-      const teams = [{ id: team, name: 'Core' }];
-      expect(effectiveApprovalsToMerge(after(layers[0], layers[1]), teams, project).required).toBe(
-        effectiveApprovalsToMerge(before(layers[0], layers[1]), teams, project).required,
+      expect(effectiveApprovalsToMerge(after(layers[0], layers[1]), project).required).toBe(
+        effectiveApprovalsToMerge(before(layers[0], layers[1]), project).required,
       );
     }
-    expect(fold(layers[0], layers[1]).teamApprovalsToMerge).toEqual({ [team]: 2 });
+  });
+
+  it('left the approvals per team of its time in place, for the migration that removes them', () => {
+    const team = '0b8f6c1e-4c0a-4d8e-9a57-5a1c2f3e4d5b';
+    const organization = { approvalsToMerge: 1, teamApprovalsToMerge: { [team]: 2 } };
+    expect(foldInstancePolicy({ approvalsToMerge: 3 }, organization)).toMatchObject({
+      approvalsToMerge: 3,
+      teamApprovalsToMerge: { [team]: 2 },
+    });
   });
 });
 

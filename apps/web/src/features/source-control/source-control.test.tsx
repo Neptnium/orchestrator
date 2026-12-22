@@ -499,7 +499,7 @@ describe('the merge rules', () => {
     expect(groups.at(-1)).toBe('Merge rules');
   });
 
-  it('saves the three merge fields only, never the rest of the policy', async () => {
+  it('saves the two merge fields only, never the rest of the policy', async () => {
     const app = await withPolicy({
       allowedAgents: ['claude-code'],
       requirePullRequestReview: true,
@@ -513,6 +513,10 @@ describe('the merge rules', () => {
       { method: 'PUT', path: rulesPath, body: { approvalsToMerge: 2 } },
     ]);
     expect(field<HTMLInputElement>('Approvals to merge')?.value).toBe('2');
+    // One number for the organization: no number per team, and no read of the teams.
+    expect(document.querySelector('input[name^="teamApprovals:"]')).toBeNull();
+    expect(hasText('A project can ask for more, never fewer.')).toBe(true);
+    expect(app.requests.some((request) => request.path.endsWith('/teams'))).toBe(false);
   });
 
   it('does not write back the policy it read when another page saved since', async () => {

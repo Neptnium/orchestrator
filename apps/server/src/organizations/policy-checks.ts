@@ -1,6 +1,4 @@
 import {
-  type ApprovalsSource,
-  effectiveApprovalsToMerge,
   agentAllowlistViolation,
   formatSandboxMemory,
   SANDBOX_RESOURCE_TIER_LABELS,
@@ -24,7 +22,6 @@ import {
 } from '@app/protocol';
 import { apiError } from '../common/api-error.js';
 import type { AppConfig } from '../config/config.js';
-import type { DbOrTx } from '../db/database.js';
 import type { SandboxResources } from '../sandbox/sandbox-provider.js';
 import type { SandboxSettings } from '../sandboxes/sandbox-settings.js';
 
@@ -433,35 +430,4 @@ export function requirePolicy(violations: PolicyViolation[]): void {
  */
 export function allowsAnonymousArtifactLinks(layers: PolicyLayers): boolean {
   return layers.every(({ policy }) => policy.allowAnonymousArtifactLinks !== false);
-}
-
-/**
- * The approvals a merge of a project's pull request needs: the instance and
- * organization policies, the teams granted on the project
- * (`project_team_grants`), and the project's own number; the largest wins.
- *
- * @param db - Connection or transaction.
- * @param layers - Instance and organization policies.
- * @param projectId - The project, or null for a session without one.
- * @param project - The project's own number, or null.
- * @returns The number and the layers that set one.
- */
-export async function mergeApprovalsFor(
-  db: DbOrTx,
-  layers: PolicyLayers,
-  projectId: string | null,
-  project: number | null,
-): Promise<{ required: number; sources: ApprovalsSource[] }> {
-  const teams =
-    projectId === null
-      ? []
-      : await db
-          .selectFrom('project_team_grants')
-          .innerJoin('teams', 'teams.id', 'project_team_grants.team_id')
-          .select(['teams.id', 'teams.name'])
-          .where('project_team_grants.project_id', '=', projectId)
-          .orderBy('teams.name')
-          .orderBy('teams.id')
-          .execute();
-  return effectiveApprovalsToMerge(layers, teams, project);
 }

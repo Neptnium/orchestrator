@@ -2354,11 +2354,9 @@ values (the entries both allowlists hold, a requirement either had, the lower
 cap, the higher number of approvals). What remains of it for one release:
 
 - `GET` and `PUT /api/settings/policy-defaults` are aliases of the
-  organization's routes for an instance admin. They leave out
-  `teamApprovalsToMerge`, which that route never carried: `GET` does not send
-  it, `PUT` refuses it (400 `team_policy_at_instance`) and keeps the stored
-  value. `allowAnonymousArtifactLinks` stays an organization owner's to
-  change, through this route too. A `PUT` is recorded as
+  organization's routes for an instance admin.
+  `allowAnonymousArtifactLinks` stays an organization owner's to change,
+  through this route too. A `PUT` is recorded as
   `instance.policy_defaults_update`.
 - `PolicySettings.instanceDefaults` is still sent, always `{}`.
 - The table `instance_policy_defaults` is kept, and neither read nor written.
@@ -2378,20 +2376,27 @@ cap, the higher number of approvals). What remains of it for one release:
 | `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                                                                                                                                                                                                                               |
 | `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.                                                                                                                                                                                                            |
 | `approvalsToMerge`         | Distinct approvals of a pull request's current head that every merge from the product needs, 0 to 10. See "Approvals to merge".                                                                                                                                                                                                                                    |
-| `teamApprovalsToMerge`     | `{ teamId: 0-10 }`, the team layer of `approvalsToMerge`, applied to the projects each team is granted on.                                                                                                                                                                                                                                                         |
 
 #### Approvals to merge
 
-`approvalsToMerge` has three layers: the organization, its teams
-(`teamApprovalsToMerge`, for the projects each team is granted on through
-`project_team_grants`) and the project (`settings.merges.approvalsToMerge`,
-in the project settings). The merge needs the largest of them
-(`effectiveApprovalsToMerge`), so every layer tightens and none loosens; a
-project granted to several teams takes the largest team number. Sending
-`teamApprovalsToMerge` to the former instance route answers 400
-`team_policy_at_instance`; naming a team that is not one of the organization's answers 400
-`unknown_team`, except a team deleted since the policy was saved, whose key is
-dropped. The merge gate's count is described in "Merging a pull request".
+`approvalsToMerge` has two layers: the organization and the project
+(`settings.merges.approvalsToMerge`, in the project settings). The merge
+needs the larger of the two (`effectiveApprovalsToMerge`), so a project
+tightens and never loosens. The merge gate's count is described in "Merging
+a pull request".
+
+There used to be a third layer, a number per team (`teamApprovalsToMerge`)
+that applied to the projects the team was granted on. The migration
+`remove-team-approvals` gave each project, as its own number, the highest
+number of the teams granted on it when that was more than it asked for, then
+dropped the field. A policy request that still carries the field is refused
+(400). A check constraint on `organizations.policy`
+(`organizations_policy_team_approvals_check`) refuses a stored policy that
+holds a team number, so the save of one by a server of the previous version,
+during a rolling upgrade, fails instead of being ignored; a field left in a
+policy read from Postgres is dropped all the same (`RETIRED_POLICY_FIELDS`). A merge answer names `organization` or `project`
+as the source of a number; `team` stays in the schema for the answers of an
+older server.
 
 Explicit budget quotas and the policy's caps both apply. An allocation above a
 sandbox quota returns HTTP 429 with `quota_exhausted`, the scope, resource,

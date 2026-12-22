@@ -21,6 +21,7 @@ import {
   RUNNER_AUTH_HTTP_STATUS,
   type RunnerMergeInput,
   type RunnerMergeOutcome,
+  effectiveApprovalsToMerge,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { AuditService } from '../audit/audit.service.js';
@@ -44,7 +45,6 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { workerReviewRefusal } from '../organizations/review-policy.js';
 import {
-  projectMembership,
   requireSessionWriteAccess,
   sessionMembership,
   sessionVisibility,
@@ -67,7 +67,6 @@ import {
   unclaimed,
 } from './merge-requests.js';
 import { checksOutcome, toReviews } from './pull-request-mapping.js';
-import { mergeApprovalsFor } from '../organizations/policy-checks.js';
 import { PullRequestsService } from './pull-requests.service.js';
 
 type RequestRow = MergeRequestRow;
@@ -270,8 +269,6 @@ function pullRequestChanged(): MergeFailure {
  * @param counted - The approvals the head has.
  * @param required - The approvals it needs.
  * @param policy - The policy's number and its layers.
- * @param revealTeams - Whether the caller may read the project, and so the
- *   names of the teams granted on it.
  * @returns `approvals_missing` when the policy asks for them, else
  *   `review_required` (the agent's "approved review" option).
  */
@@ -279,7 +276,6 @@ function approvalsShortfall(
   counted: { approvals: number; unproven: number; authorUnknown: boolean },
   required: number,
   policy: { required: number; sources: readonly ApprovalsSource[] },
-  revealTeams: boolean,
 ): MergeFailure {
   const unproven =
     (counted.unproven > 0
@@ -290,14 +286,7 @@ function approvalsShortfall(
       : '');
   if (policy.required >= required) {
     const strictest = policy.sources.find(({ approvals }) => approvals === required);
-    const by =
-      strictest === undefined
-        ? ''
-        : strictest.scope === 'team'
-          ? revealTeams && strictest.name !== null
-            ? ` (set by the team ${strictest.name})`
-            : ' (set by a team policy)'
-          : ` (set by the ${strictest.scope})`;
+    const by = strictest === undefined ? '' : ` (set by the ${strictest.scope})`;
     return new MergeFailure(
       'approvals_missing',
       `This merge needs ${String(required)} approval${required === 1 ? '' : 's'} of the latest commit${by}; it has ${String(counted.approvals)}.${unproven}`,
@@ -432,9 +421,6 @@ export class MergeService {
     const canMerge = await this.access(user.id, sessionId);
     const target = await this.target(this.db, sessionId);
     const policy = await this.approvalsPolicy(target);
-    // Someone who cannot read the project (a share link visitor, a session-only
-    // team grant) learns how many approvals, not which of its teams ask for them.
-    const named = await this.readsProject(user.id, target.projectId);
     let methods: MergeMethod[] | null = null;
     let counted: {
       approvals: number;
@@ -483,11 +469,7 @@ export class MergeService {
         unproven: approvals?.unproven ?? 0,
         authorUnknown: approvals?.authorUnknown ?? false,
         changesRequested: approvals?.changesRequested ?? false,
-        sources: named
-          ? policy.sources
-          : policy.sources.map((source) =>
-              source.scope === 'team' ? { ...source, name: null } : source,
-            ),
+        sources: policy.sources,
       },
     };
   }
@@ -518,7 +500,6 @@ export class MergeService {
       target,
       via: 'button',
       method: input.method,
-      revealTeams: await this.readsProject(user.id, target.projectId),
     } as const;
     if (!canMerge) {
       const failure = new MergeFailure(
@@ -681,7 +662,6 @@ export class MergeService {
           via: 'request',
           method,
           requestId,
-          revealTeams: await this.readsProject(user.id, target.projectId),
         },
         { method, expectedHeadSha: row.head_sha, requireApprovedReview: false },
       );
@@ -781,8 +761,7 @@ export class MergeService {
     }
     const method = input.method ?? target.settings.defaultMethod;
     const expectedHeadSha = input.expectedHeadSha ?? null;
-    // The agent's output reaches every reader of the session: no team names.
-    const audit = { actor, origin, target, via: 'agent', method, revealTeams: false } as const;
+    const audit = { actor, origin, target, via: 'agent', method } as const;
     switch (target.settings.agentMerges) {
       case 'off': {
         const failure = new MergeFailure(
@@ -847,7 +826,6 @@ export class MergeService {
       target: MergeTarget;
       via: 'agent';
       method: MergeMethod;
-      revealTeams: boolean;
     },
     gate: MergeGate,
   ): Promise<RunnerMergeOutcome> {
@@ -971,8 +949,6 @@ export class MergeService {
       via: 'button' | 'request' | 'agent';
       method: MergeMethod;
       requestId?: string;
-      /** Whether refusals may name the project's teams (the caller reads the project). */
-      revealTeams: boolean;
     },
     gate: MergeGate,
   ): Promise<{ sha: string | null; headSha: string }> {
@@ -1014,7 +990,7 @@ export class MergeService {
             );
           }
           if (counted.approvals < required) {
-            throw approvalsShortfall(counted, required, policy, audit.revealTeams);
+            throw approvalsShortfall(counted, required, policy);
           }
         }
         if (audit.via === 'agent') {
@@ -1467,25 +1443,6 @@ export class MergeService {
   }
 
   /**
-   * Tells whether the caller can read the session's project, and so the
-   * teams granted on it.
-   *
-   * @param userId - The caller.
-   * @param projectId - The project, or null for a session without one.
-   * @returns True when readable, or when there is no project.
-   */
-  private async readsProject(userId: string, projectId: string | null): Promise<boolean> {
-    if (projectId === null) return true;
-    const row = await this.db
-      .selectFrom('projects')
-      .select('projects.id')
-      .where('projects.id', '=', projectId)
-      .where(projectMembership(userId))
-      .executeTakeFirst();
-    return row !== undefined;
-  }
-
-  /**
    * Checks that the caller reads the session as a member: through the
    * project, or as its owner or collaborator, never through a share link.
    *
@@ -1559,9 +1516,8 @@ export class MergeService {
   }
 
   /**
-   * The "approvals to merge" of a session's project: the instance and
-   * organization policies, the teams granted on the project, and the
-   * project's own number (`mergeApprovalsFor`).
+   * The "approvals to merge" of a session's project: the organization's
+   * policy and the project's own number (`effectiveApprovalsToMerge`).
    *
    * @param target - What the merge acts on.
    * @returns The number and the layers that set one.
@@ -1585,7 +1541,7 @@ export class MergeService {
         ? 0
         : ProjectSettingsSchema.parse(stored.settings).merges.approvalsToMerge;
     // A project's 0 (the default) never tightens anything: not a source.
-    return mergeApprovalsFor(this.db, layers, target.projectId, now > 0 ? now : null);
+    return effectiveApprovalsToMerge(layers, now > 0 ? now : null);
   }
 
   /**
