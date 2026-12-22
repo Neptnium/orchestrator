@@ -65,19 +65,18 @@ start. Plan enough capacity to finish the rollout on the new version.
 
 ## Settings copied from the environment
 
-Sandbox sizes, limits, retention periods and similar behaviour are moving
-from the server's environment to settings stored in Postgres, one area at a
-time (see [Installation settings](settings-store.md)). Nothing changes for an
-operator at this step: the server still runs with the values of its
-environment.
+Sandbox sizes, limits, retention periods and similar behaviour moved from
+the server's environment to settings stored in Postgres, one area at a time
+(see [Installation settings](settings-store.md)). Keep your `.env` as it is:
+the variables are listed under [Environment cleanup](#environment-cleanup).
 
-At each start the server copies the variables that differ from their default
-to the table `installation_settings`, and keeps the copy in step with the
-environment. Keep your `.env` as it is. When a later version starts reading
-an area from the table, it imports these values once, logs a warning that
-names the variables it took and the settings page that now holds them, and
-records an audit event. From then on those variables are ignored and can be
-removed.
+While an area is still read from the environment, each start copies its
+variables that differ from their default to the table
+`installation_settings`, and keeps the copy in step with the environment.
+When the server starts reading an area from the table, it imports these
+values once, logs a warning that names the variables it took and the
+settings page that now holds them, and records an audit event. From then on
+those variables are ignored and can be removed.
 
 If the copy fails, the server logs
 `settings could not be imported from the environment` and starts anyway; the
@@ -102,6 +101,110 @@ hold another value`, naming `ORCH_EGRESS_ALLOWLIST` and
 `restricted.yml`. A server first started in open mode imports the built-in
 list, so turning on restricted egress later with an allowlist in the
 environment needs that list set in the app too.
+
+## Environment cleanup
+
+The server's environment now holds only what belongs to hosting: addresses,
+ports, the database, storage, Docker or Kubernetes, TLS, images and keys
+([Environment reference](install.md#environment-reference)).
+`deploy/compose/.env.example` lists those variables alone, and
+`deploy/compose/.env.secrets.example` is a new starting point for the secrets
+file. The other variables became a value built into the product, or a
+setting changed in the app.
+
+**Keep your env files as they are.** Nothing has to be done before or during
+the upgrade, and no variable of the table below stops the server:
+
+- **Compose** still passes these variables, now without a default: one
+  reaches the server only when your `.env` sets it. A variable you had put
+  in the secrets file is read as before.
+- **A variable that became a setting** is imported once
+  ([above](#settings-copied-from-the-environment)): the start-up log names
+  it and the page that now holds it. After that it is ignored; if it still
+  says something else than the setting, each start logs
+  `environment variables ignored`, with the variable and its page.
+- **A variable whose value is now built in** still applies if you had
+  changed it, in this release and the next one. Each start then logs
+  `environment variables deprecated`, with the names. The release after
+  that ignores the variable.
+- **A value that is not valid** no longer stops the server. The built-in
+  value or the setting's default applies, and each start logs
+  `environment variables not valid`, with the names.
+
+Once a start logs none of these messages for a variable, remove it from
+`.env`. The new `.env.example` shows what remains.
+
+| Variable                                   | Now      | Value, or where it is set                                                                    |
+| ------------------------------------------ | -------- | -------------------------------------------------------------------------------------------- |
+| `ORCH_MAX_USER_STREAMS`                    | Built in | 100 live streams per person                                                                  |
+| `ORCH_MAX_TOKEN_STREAMS`                   | Built in | 32 live streams per API token                                                                |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`              | Built in | 32 MiB per reassembled runner event                                                          |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`           | Built in | 64 MiB of reassembly for all runners                                                         |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`          | Built in | 256 MiB of buffered events per session                                                       |
+| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`     | Built in | 16 MiB of waiting frames per runner                                                          |
+| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`    | Built in | 1024 waiting frames per runner                                                               |
+| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`          | Built in | 128 MiB of waiting frames for all runners                                                    |
+| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`         | Built in | 16384 waiting frames for all runners                                                         |
+| `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` | Built in | 20 live browser frames a second per stream                                                   |
+| `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND`  | Built in | 8 MiB of live browser frames a second per stream                                             |
+| `ORCH_RUNNER_CLOCK_SKEW_SECONDS`           | Built in | 300 seconds ahead for a runner clock                                                         |
+| `ORCH_USAGE_ACCOUNTS_PER_DRIVER`           | Built in | 10 usage readings per person and agent                                                       |
+| `ORCH_PUSH_SUBSCRIPTIONS_PER_USER`         | Built in | 10 browsers registered for push per person                                                   |
+| `ORCH_SESSION_HISTORY_PAGE_MAX_BYTES`      | Built in | 4 MiB per page of session history                                                            |
+| `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`    | Built in | 86400 seconds of idle life for a gateway token                                               |
+| `ORCH_GITHUB_POLL_INTERVAL_SECONDS`        | Built in | 60 seconds between refreshes of a pull request without a webhook                             |
+| `ORCH_STOP_TIMEOUT_SECONDS`                | Built in | 10 seconds before a stopping container is killed                                             |
+| `ORCH_MONITOR_INTERVAL_MS`                 | Built in | 2000 ms between two readings of the sandbox states                                           |
+| `ORCH_MAX_SESSIONS_PER_SANDBOX`            | Built in | 4 sessions sharing one sandbox                                                               |
+| `ORCH_SANDBOX_ORPHAN_STOP_MINUTES`         | Built in | 30 minutes before a Docker runner without a server suspends its sandbox; never on Kubernetes |
+| `ORCH_AGENT_STARTUP_TIMEOUT_MS`            | Built in | 30000 ms for an agent to start                                                               |
+| `ORCH_AGENT_CANCEL_GRACE_MS`               | Built in | 15000 ms for a cancelled turn to finish                                                      |
+| `ORCH_AGENT_DETACH_GRACE_MS`               | Built in | 2000 ms for a turn to finish when detaching                                                  |
+| `ORCH_AGENT_STOP_GRACE_MS`                 | Built in | 3000 ms between SIGTERM and SIGKILL of an agent                                              |
+| `ORCH_REPO_HEAD_LOOKUP`                    | Built in | On: a new project's default branch is read from its repository                               |
+| `ORCH_TOOL_OUTPUT_INLINE_BYTES`            | Built in | 16384 bytes of tool output kept inline                                                       |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`               | Built in | 100 MiB per stored file                                                                      |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`           | Built in | 200 attachments not sent yet per person                                                      |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`           | Built in | 1 GiB of attachments not sent yet per person                                                 |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`     | Built in | 10000 attachments kept per person                                                            |
+| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`   | Built in | 6 hours of life for an attachment never sent                                                 |
+| `ORCH_SESSION_TTL_HOURS`                   | Setting  | Settings › Sign-in › Stay signed in for                                                      |
+| `ORCH_EGRESS_ALLOWLIST`                    | Setting  | Settings › Network › Allowed hosts                                                           |
+| `ORCH_SESSION_HISTORY_MAX_BYTES`           | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_BLOB_MAX_SESSION_BYTES`              | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_BLOB_MAX_STORE_BYTES`                | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`     | Setting  | Settings › Data › Storage limits                                                             |
+| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`     | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_AUDIT_RETENTION_DAYS`                | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_MODEL_USAGE_RETENTION_DAYS`          | Setting  | Settings › Data › Retention                                                                  |
+| `ORCH_MODEL_GATEWAY_ONLY`                  | Setting  | Settings › Agents and models › Model access                                                  |
+| `ORCH_MODEL_GATEWAY_ANTHROPIC_URL`         | Setting  | Settings › Agents and models › Providers                                                     |
+| `ORCH_MODEL_GATEWAY_OPENAI_URL`            | Setting  | Settings › Agents and models › Providers                                                     |
+
+Other changes to the example files and the deployment:
+
+- `ORCH_FAKE_AGENT_ENABLED` and `ORCH_FAKE_SPEED` left the example file and
+  compose no longer gives them a default. They are still read when set
+  ([Fake agent](install.md#fake-agent)), so an installation that offers the
+  fake agent keeps it.
+- Variables retired by earlier releases stay ignored, each with its own
+  start-up warning: `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES` (the server
+  learns from each image whether its runner supports orchestrator prompts),
+  the [agent host variables](#agent-host-mode-removed), and the deprecated
+  selectors `ORCH_EVENT_BUS` and `ORCH_BLOB_STORE`
+  ([Blob store and event bus](#blob-store-and-event-bus)).
+- The Vault and AWS Secrets Manager variables are described in
+  [the install guide](install.md#keys-model-providers-and-secret-providers)
+  instead of the example file. They are read as before.
+- `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` may not exceed 1800 with Docker: a
+  runner that cannot reach the server suspends its sandbox after 30
+  minutes. An installation that had also raised
+  `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` keeps both values while that variable
+  applies.
+- **Helm.** `server.fakeAgentEnabled` and `sandbox.orphanStopMinutes` left
+  `values.yaml`. A values file that sets them still installs: the fake agent
+  is offered when the first is `true`, and the second is passed to the
+  server as the deprecated variable above.
 
 ## Projects adding their own hosts
 

@@ -61,9 +61,8 @@ permissions the server needs, then GitHub's own page installs it.
   GitHub still redirects the browser to the configured origin to complete
   creation and installation.
 - In local mode the server polls open pull requests linked to sessions for PR
-  and CI state every 60 seconds by default. Set
-  `ORCH_GITHUB_POLL_INTERVAL_SECONDS` to change the interval. A public `https`
-  origin still receives webhooks.
+  and CI state every 60 seconds. A public `https` origin still receives
+  webhooks.
 
 **What the App gets.** The permissions of "Least privilege" below and
 nothing more (`GITHUB_APP_PERMISSIONS`):
@@ -177,7 +176,7 @@ no credential, no pull request, and the session works as it does without
 GitHub.
 
 **With compose**, put these variables in the secrets file (`.env.secrets`,
-see `ORCH_SECRETS_FILE` in `deploy/compose/.env.example`), not in `.env`: the
+see [Secrets file](install.md#secrets-file)), not in `.env`: the
 secrets file is loaded into the server container as it is, and the key and
 the webhook secret must not live anywhere else. A key on one line:
 
@@ -596,8 +595,8 @@ commits nothing, so two attempts never both act. After a restart the rows
 say what is due; nothing is kept in memory.
 
 An open pull request linked to a session on a GitHub App connection without
-webhooks is due again after `ORCH_GITHUB_POLL_INTERVAL_SECONDS` (1–86,400
-seconds, default 60). The table shows the other scheduling rules.
+webhooks is due again after 60 seconds. The table shows the other
+scheduling rules.
 
 | Situation                                                                    | Next read |
 | ---------------------------------------------------------------------------- | --------- |

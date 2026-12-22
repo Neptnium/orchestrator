@@ -54,6 +54,27 @@ helm template chart "$chart" --namespace chart-app --kube-version "$kube_version
   > "$temp/legacy.snap"
 diff -u "$tests/external.snap" "$temp/legacy.snap"
 
+# Values that left the chart's defaults still install. One that is set is
+# passed on, for the server to apply or report; unset, nothing is passed.
+helm template chart "$chart" --namespace chart-app --kube-version "$kube_version" \
+  -f "$tests/external.yaml" \
+  --set sandbox.orphanStopMinutes=0,server.fakeAgentEnabled=true > "$temp/deprecated.snap"
+for variable in ORCH_SANDBOX_ORPHAN_STOP_MINUTES ORCH_FAKE_AGENT_ENABLED; do
+  grep -Fq "name: $variable" "$temp/deprecated.snap" || {
+    printf 'Expected a set value to be passed as %s.\n' "$variable" >&2
+    exit 1
+  }
+  for scenario in external bundled; do
+    if grep -Fq "name: $variable" "$tests/$scenario.snap"; then
+      printf 'Expected %s to be absent from the %s scenario.\n' "$variable" "$scenario" >&2
+      exit 1
+    fi
+  done
+done
+helm template chart "$chart" --namespace chart-app --kube-version "$kube_version" \
+  -f "$tests/external.yaml" --set server.fakeAgentEnabled=false > "$temp/fake-off.snap"
+diff -u "$tests/external.snap" "$temp/fake-off.snap"
+
 reject external database.url=inline-value 'additional properties'
 reject external server.fakeAgentEnabled=invalid /server/fakeAgentEnabled
 reject external sandbox.enabled=true 'sandbox.image must name the sandbox image'

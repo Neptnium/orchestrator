@@ -326,7 +326,7 @@ export function legacyEnvironmentWarnings(env: NodeJS.ProcessEnv): LegacyEnviron
     const pages = settingsPages();
     warnings.push({
       message:
-        'environment variables ignored: their values are not valid, and the server no longer needs them',
+        'environment variables not valid: they are ignored, and the server no longer needs them',
       fields: {
         variables: invalid.map((variable) => {
           const page = legacyVariableKind(variable) === 'setting' ? pages.get(variable) : undefined;

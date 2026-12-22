@@ -163,7 +163,9 @@ describe('variables that left the environment', () => {
     expect(config.modelGateway.upstreams.anthropic).toBe('https://api.anthropic.com');
     expect(legacyEnvironmentWarnings(env)).toEqual([
       {
-        message: expect.stringContaining('ignored: their values are not valid') as string,
+        message: expect.stringContaining(
+          'environment variables not valid: they are ignored',
+        ) as string,
         fields: {
           variables: [
             { variable: 'ORCH_MONITOR_INTERVAL_MS' },

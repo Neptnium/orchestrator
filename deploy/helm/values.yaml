@@ -3,8 +3,6 @@ server:
   image: ''
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
-  # Enable the fake agent for new sessions in development or testing.
-  fakeAgentEnabled: false
   # Optional environment settings and credentials, keyed by environment variable name.
   existingSecret: ''
   # Defaults to the ingress origin when ingress is enabled.
@@ -33,9 +31,6 @@ sandbox:
   enabled: false
   # Let runners reconnect across server Pod restarts. Set all to suspend on SIGTERM.
   suspendOnShutdown: none
-  # Opt in to suspension after this many minutes without a server. Sandbox Pods
-  # use restartPolicy: Never and a new Pod is created on wake.
-  orphanStopMinutes: 0
   profile: standard
   # Enable only when the cluster's runtime and storage support pod user namespaces.
   userNamespaces: false

@@ -90,14 +90,19 @@ spec:
               value: {{ $origin | quote }}
             - name: ORCH_COOKIE_SECURE
               value: {{ hasPrefix "https://" $origin | toString | quote }}
+            {{- if .Values.server.fakeAgentEnabled }}
             - name: ORCH_FAKE_AGENT_ENABLED
-              value: {{ .Values.server.fakeAgentEnabled | toString | quote }}
+              value: 'true'
+            {{- end }}
             - name: ORCH_INSTANCE_ID
               value: {{ include "orch.instanceId" . | quote }}
             - name: ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN
               value: {{ .Values.sandbox.suspendOnShutdown | quote }}
+            {{- /* Deprecated values: passed on only when a values file still sets them. */}}
+            {{- if not (kindIs "invalid" .Values.sandbox.orphanStopMinutes) }}
             - name: ORCH_SANDBOX_ORPHAN_STOP_MINUTES
               value: {{ .Values.sandbox.orphanStopMinutes | toString | quote }}
+            {{- end }}
             {{- if .Values.sandbox.enabled }}
             - name: ORCH_SANDBOX_PROVIDER
               value: kubernetes

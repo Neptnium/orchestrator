@@ -292,6 +292,12 @@ const ConfigSchema = z.object({
 });
 
 /**
+ * Every variable the configuration schema reads. `docs/install.md` lists
+ * the ones that belong to hosting, and a test compares the two.
+ */
+export const CONFIG_VARIABLE_NAMES: readonly string[] = Object.keys(ConfigSchema.shape);
+
+/**
  * Settings of the GitHub App the server acts as (`ORCH_GITHUB_*`).
  *
  * @remarks

@@ -24,9 +24,11 @@ The `multi` profile adds the services of [Several servers](#several-servers)
 `minio-data` volume, with the same labels.
 
 Set `ORCH_FAKE_AGENT_ENABLED=true` to offer the fake agent for new sessions.
-Compose and Helm default to `false`. For Helm, set `server.fakeAgentEnabled=true`.
-When running the server directly, the setting defaults to `true` unless
-`NODE_ENV=production`. The end-to-end stack explicitly enables it.
+It is for tests and demonstrations: the example env file does not list it,
+and the released images leave it off. For Helm, set
+`server.fakeAgentEnabled=true`. When running the server directly, the fake
+agent is offered unless `NODE_ENV=production`. The end-to-end stack
+explicitly enables it.
 Existing fake sessions remain readable when the setting is off.
 
 ## Sandbox resources
@@ -51,10 +53,10 @@ multi profile uses this setting by default.
 
 After a server crash, runners keep working and reconnect on their own when the
 server returns. If a runner cannot establish a server connection for 30 minutes,
-it suspends itself. Set `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` to change this timeout
-for newly provisioned runners, or set it to `0` to disable it. A nonzero timeout
-must be at least `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` (180 seconds by default)
-after conversion to seconds. The server rejects shorter settings at startup. A graceful
+it suspends itself. This delay is built in. It must cover the time a new
+runner is given to connect, so `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` (180
+seconds by default) may not exceed 1800: the server rejects a longer wait at
+startup. A graceful
 `docker stop` of an individual sandbox also suspends it. Sandbox containers use
 restart policy `no`. When the server observes a suspended runner with its
 volume intact, it records the sandbox as sleeping.
@@ -790,13 +792,37 @@ reduces the privileges of the daemon itself.
 
 The `multi` profile runs two servers on one host, for testing what
 ARCHITECTURE.md, "Several servers", describes. Not a production setup: one
-host, one MinIO drive, no TLS. To start it, uncomment the "Several servers"
-block of `.env.example` in your `.env` (it sets `COMPOSE_PROFILES=multi`,
-`ORCH_REDIS_URL`, `ORCH_S3_BUCKET` and the MinIO settings), then:
+host, one MinIO drive, no TLS. To start it, add these lines to your `.env`:
+
+```bash
+COMPOSE_PROFILES=multi
+ORCH_REDIS_URL=redis://redis:6379
+ORCH_S3_BUCKET=orch-blobs
+ORCH_S3_ENDPOINT=http://minio:9000
+ORCH_S3_ACCESS_KEY_ID=orch
+ORCH_S3_SECRET_ACCESS_KEY=change-me-minio
+# Host port of the load balancer (server A alone stays on ORCH_HTTP_PORT).
+ORCH_MULTI_HTTP_PORT=8081
+```
+
+then:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up --build
 ```
+
+With your own Redis and S3-compatible store, set the same variables, on
+every server and with the same `ORCH_INSTANCE_ID`. `ORCH_REDIS_URL` is a
+`redis://` or `rediss://` URL, with its password if any (never logged). The
+bucket must exist. `ORCH_S3_REGION` defaults to `us-east-1` (R2 uses
+`auto`), `ORCH_S3_ENDPOINT` stays empty for AWS S3, and an empty key pair
+uses the AWS SDK's default credential chain. `ORCH_S3_FORCE_PATH_STYLE` is
+on by default with an endpoint, and `ORCH_S3_PREFIX` is empty or made of
+segments ending with `/`. On AWS, add a lifecycle rule that aborts
+incomplete multipart uploads. Switching stores does not move existing
+files. `ORCH_INTERNAL_URL` is how the other servers reach this one
+(`http(s)://host:port` without a path): compose sets it for each server,
+and elsewhere it defaults to the listening address and port.
 
 | Service          | Role                                                                                                                                                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

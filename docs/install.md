@@ -30,14 +30,15 @@ mutations and upgrades still check the full `Origin` where supplied, using
 
 ## Stream capacity
 
-`ORCH_MAX_USER_STREAMS` (default 100) caps concurrent session, project board,
-and notification event streams, live browser viewers, and preview WebSockets
-per user across server instances. Ordinary HTTP preview requests use the
-preview relay's own bounded queue. `ORCH_MAX_TOKEN_STREAMS` (default 32)
-additionally caps streams opened by a single personal API token. New streams
-receive HTTP 429 at either limit. Both values are positive integers. The user
-default leaves room for session, board, notification and viewer connections
-across many tabs. A single token can follow dozens of concurrent sessions.
+One person may hold 100 live streams open at once across server instances:
+session, project board and notification event streams, live browser viewers
+and preview WebSockets. Ordinary HTTP preview requests use the preview
+relay's own bounded queue. One personal API token may hold 32 of them. A new
+stream receives HTTP 429 at either limit. The first limit leaves room for
+session, board, notification and viewer connections across many tabs, and a
+single token can follow dozens of concurrent sessions. Both limits are built
+in (see [Upgrading](upgrade.md#environment-cleanup) if your installation had
+changed them).
 
 ## Sandbox capacity
 
@@ -312,3 +313,260 @@ render both database modes against Kubernetes 1.30.0 and compare the
 manifests with the committed snapshots. After an intentional manifest
 change, use `bash deploy/helm/tests/test.sh --update` and review the diff.
 CI logs a skip when its runner has no Helm binary.
+
+## Environment reference
+
+The environment holds what belongs to hosting: addresses, ports, the
+database, storage, Docker or Kubernetes, TLS, images and keys. Behaviour an
+administrator changes is set in the app, under Settings: sandbox sizes and
+limits, retention, the hosts sandboxes may reach, model access, how long a
+login lasts. An installation upgraded from an earlier release keeps its env
+file: see [Upgrading](upgrade.md#environment-cleanup).
+
+Where a variable is written depends on the deployment. The tables below give
+it in the column "Set in":
+
+- **`.env`**: `deploy/compose/.env`, which you start from
+  `deploy/compose/.env.example`. Compose reads these variables itself or
+  passes them to the server.
+- **secrets file**: `.env.secrets`, loaded into the server only, as it is
+  (see [Secrets file](#secrets-file)). Any server variable that the compose
+  file does not pass goes there.
+- **compose** or **image**: set by the compose files or the images. Nothing
+  to write, unless you run the server yourself.
+- **chart**: set by the Helm chart from its values. With Helm, any other
+  server variable goes in the Secret named by `server.existingSecret`.
+
+After a change, recreate the server with `docker compose up -d` from
+`deploy/compose`: a restart keeps the old environment.
+
+### Secrets file
+
+The server reads its keys and credentials from one file, `.env.secrets` at
+the repository root by default (`ORCH_SECRETS_FILE` in `.env` names another
+path, relative to `deploy/compose`). Compose loads it into the server only:
+no other service and no sandbox sees it. Start from
+`deploy/compose/.env.secrets.example`, keep the file out of version control
+and give it mode 600:
+
+```sh
+cp deploy/compose/.env.secrets.example .env.secrets && chmod 600 .env.secrets
+```
+
+`scripts/install.sh` creates the file with a new `ORCH_ENVIRONMENT_KEY` on a
+fresh installation. That key encrypts the secrets stored in the database
+(project and organization variables, source control connections, the runner
+CA signing key) and turns Web Push on. Generate it once with
+`openssl rand -base64 32`, and back it up with the database: a lost key
+cannot be recovered. The [encryption key guide](../README.md#encryption-key)
+covers adding a key to an existing installation and rotating it.
+
+A variable that the compose file passes from `.env` is not read from the
+secrets file: the compose file's own entry takes precedence.
+
+### First administrator
+
+Leave `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` unset to create the first
+administrator in the browser. While no account exists, the server prints a
+one-time setup token in its logs at each start (the line with
+`FIRST-RUN SETUP`), valid for one hour, and the web app asks for it.
+
+For an automated installation, set both variables in `.env`. The account is
+then created on the first start if it does not exist, and no setup token is
+printed. The password only seeds that first start: change it afterwards in
+the app, or with the `reset-admin-password` command (see the
+[README](../README.md)). If only one of the two is set, compose fills in the
+other with its former default (`admin@example.com`, or the placeholder
+`change-me-now`, which the server asks you to change).
+
+### Installation
+
+| Variable           | Default        | Set in        | What it does                                                                                 |
+| ------------------ | -------------- | ------------- | -------------------------------------------------------------------------------------------- |
+| `ORCH_APP_SLUG`    | `orchestrator` | `.env`        | Name of the stack: compose project, containers, networks and volumes                         |
+| `ORCH_VERSION`     | empty          | `.env`        | Release whose images are pulled, without the leading `v`. Empty builds from the checkout     |
+| `COMPOSE_PROFILES` | none           | `.env`        | Optional services: `agents`, `backup`, `multi`                                               |
+| `ORCH_INSTANCE_ID` | the slug       | `.env`, chart | Label on every Docker or Kubernetes resource the installation owns; the same on every server |
+
+### Web address and HTTP
+
+| Variable               | Default    | Set in        | What it does                                                                               |
+| ---------------------- | ---------- | ------------- | ------------------------------------------------------------------------------------------ |
+| `ORCH_HTTP_PORT`       | `8080`     | `.env`        | Host port of the web app and API                                                           |
+| `ORCH_PUBLIC_ORIGIN`   | empty      | `.env`, chart | Public URL when the server is behind a reverse proxy                                       |
+| `ORCH_COOKIE_SECURE`   | `false`    | `.env`, chart | Adds `Secure` to the login cookie: `true` when people reach the app over HTTPS             |
+| `ORCH_TRUSTED_PROXIES` | empty      | `.env`        | Reverse proxies allowed to pass the client address, as IP addresses or CIDR ranges         |
+| `ORCH_ALLOWED_HOSTS`   | empty      | `.env`        | Extra host names the server answers to ([HTTP hosts and origins](#http-hosts-and-origins)) |
+| `ORCH_LOG_LEVEL`       | `info`     | `.env`        | `debug`, `info`, `warn` or `error`, for the server, the runners and the egress proxy       |
+| `ORCH_LISTEN_HOST`     | `0.0.0.0`  | chart         | Address the server binds to                                                                |
+| `ORCH_LISTEN_PORT`     | `3000`     | image, chart  | Port the server binds to                                                                   |
+| `ORCH_WEB_DIST`        | `/app/web` | image, chart  | Folder of the built web app                                                                |
+
+### Dev-server previews
+
+See [Dev-server previews](preview.md).
+
+| Variable                   | Default     | Set in        | What it does                                      |
+| -------------------------- | ----------- | ------------- | ------------------------------------------------- |
+| `ORCH_PREVIEW_PORT`        | `3101`      | `.env`, chart | Listener and host port of previews                |
+| `ORCH_PREVIEW_BIND_HOST`   | `127.0.0.1` | `.env`        | Host address the preview port is published on     |
+| `ORCH_PREVIEW_HOST`        | empty       | `.env`, chart | Wildcard DNS suffix for remote access to previews |
+| `ORCH_PREVIEW_PUBLIC_PORT` | empty (443) | `.env`        | External HTTPS port of the preview proxy          |
+
+### Administrator and database
+
+| Variable                 | Default         | Set in         | What it does                                                                 |
+| ------------------------ | --------------- | -------------- | ---------------------------------------------------------------------------- |
+| `ORCH_ADMIN_EMAIL`       | unset           | `.env`         | Creates the administrator at the first start ([above](#first-administrator)) |
+| `ORCH_ADMIN_PASSWORD`    | unset           | `.env`         | Password of that administrator, used at the first start only                 |
+| `ORCH_POSTGRES_USER`     | `orch`          | `.env`         | User of the bundled Postgres                                                 |
+| `ORCH_POSTGRES_PASSWORD` | `change-me-too` | `.env`         | Its password. Change it before exposing the server                           |
+| `ORCH_POSTGRES_DB`       | `orch`          | `.env`         | Its database                                                                 |
+| `ORCH_DATABASE_URL`      | required        | compose, chart | Postgres connection string. Compose builds it from the three variables above |
+
+### Docker and sandbox images
+
+See [Docker sandboxes and socket proxy](docker.md).
+
+| Variable                              | Default                       | Set in        | What it does                                                                             |
+| ------------------------------------- | ----------------------------- | ------------- | ---------------------------------------------------------------------------------------- |
+| `ORCH_DOCKER_GID`                     | `0`                           | `.env`        | Group owning the Docker socket: `0` on Docker Desktop                                    |
+| `ORCH_DOCKER_SOCKET_SOURCE`           | `/var/run/docker.sock`        | `.env`        | Socket path, for rootless Docker                                                         |
+| `ORCH_DOCKER_SOCKET_USER`             | `65534:<gid>`                 | `.env`        | User of the socket proxy (`0:0` with rootless Docker)                                    |
+| `ORCH_DOCKER_SOCKET_USERNS_MODE`      | empty                         | `.env`        | `host` when the daemon remaps user namespaces                                            |
+| `ORCH_SANDBOX_NETWORK`                | `<slug>-sandboxes`            | `.env`        | Docker network the sandboxes join                                                        |
+| `ORCH_SANDBOX_RESTRICTED_NETWORK`     | `<slug>-sandboxes-restricted` | `.env`        | Internal network of sandboxes in restricted egress mode                                  |
+| `ORCH_SANDBOX_IMAGE`                  | built locally, or the release | `.env`, chart | Base sandbox image                                                                       |
+| `ORCH_SANDBOX_AGENTS_IMAGE`           | built locally, or the release | `.env`, chart | Image with the real agent CLIs                                                           |
+| `ORCH_SANDBOX_IMAGE_PREFIX`           | `orch`                        | `.env`        | Prefix of the locally built image names, for a second installation on one host           |
+| `ORCH_SANDBOX_PROVIDER`               | `docker`                      | chart         | `docker` or `kubernetes`                                                                 |
+| `ORCH_DOCKER_HOST`                    | `tcp://socket-proxy:2375`     | compose       | Docker API the server talks to                                                           |
+| `ORCH_RUNNER_SERVER_URL`              | derived                       | `.env`, chart | URL runners dial from inside a sandbox                                                   |
+| `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` | `180`                         | `.env`        | Wait for a new runner to connect, for slow image pulls. At most 1800 with Docker         |
+| `ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN`    | by topology                   | `.env`, chart | Whether a deliberate stop suspends sandboxes: `all` with one server, `none` with several |
+
+### Network egress
+
+Restricted egress is the overlay `restricted.yml`
+([Network egress](docker.md#network-egress)). The hosts sandboxes may reach
+are set in the app, under Settings › Network.
+
+| Variable                        | Default                            | Set in  | What it does                                               |
+| ------------------------------- | ---------------------------------- | ------- | ---------------------------------------------------------- |
+| `ORCH_EGRESS_PRIVATE_NETWORKS`  | empty                              | `.env`  | Private networks the egress proxy may connect to, as CIDRs |
+| `ORCH_EGRESS_MODE`              | `open`                             | compose | `restricted` with the overlay                              |
+| `ORCH_EGRESS_PROXY_URL`         | `http://egress-proxy:3128`         | compose | Proxy address given to sandboxes                           |
+| `ORCH_EGRESS_TOKEN_FILE`        | `/var/lib/orch/egress/proxy-token` | compose | Credential file shared by the server and the proxy         |
+| `ORCH_EGRESS_SERVER_URL`        | `http://server:3000`               | compose | Server address as the proxy sees it                        |
+| `ORCH_EGRESS_PROXY_PORT`        | `3128`                             | compose | Port of the proxy                                          |
+| `ORCH_EGRESS_PROXY_LISTEN_HOST` | `0.0.0.0`                          | compose | Address the proxy binds to                                 |
+
+### Runner connection
+
+See [Runner channel TLS](runner-tls.md).
+
+| Variable                   | Default    | Set in        | What it does                                             |
+| -------------------------- | ---------- | ------------- | -------------------------------------------------------- |
+| `ORCH_RUNNER_TLS_MODE`     | `required` | `.env`        | `required`, `compatibility` (during an upgrade) or `off` |
+| `ORCH_RUNNER_TLS_PORT`     | `3443`     | `.env`, chart | Internal port of the runner listener                     |
+| `ORCH_RUNNER_CA_CERT_FILE` | unset      | secrets file  | Your own CA certificate, as a file path                  |
+| `ORCH_RUNNER_CA_KEY_FILE`  | unset      | secrets file  | Its key, as a file path                                  |
+| `ORCH_RUNNER_CA_CERT`      | unset      | secrets file  | The same certificate as inline PEM                       |
+| `ORCH_RUNNER_CA_KEY`       | unset      | secrets file  | The same key as inline PEM                               |
+
+### File storage and several servers
+
+See [Several servers](docker.md#several-servers).
+
+| Variable                    | Default               | Set in       | What it does                                                       |
+| --------------------------- | --------------------- | ------------ | ------------------------------------------------------------------ |
+| `ORCH_REDIS_URL`            | unset                 | `.env`       | Redis of the event bus. Setting it selects Redis                   |
+| `ORCH_S3_BUCKET`            | unset                 | `.env`       | Bucket of the file store. Setting it selects S3-compatible storage |
+| `ORCH_S3_REGION`            | `us-east-1`           | `.env`       | Signing region (`auto` for R2)                                     |
+| `ORCH_S3_ENDPOINT`          | empty (AWS)           | `.env`       | Endpoint of MinIO, R2 and others                                   |
+| `ORCH_S3_ACCESS_KEY_ID`     | empty                 | `.env`       | Key id. Empty uses the AWS default credential chain                |
+| `ORCH_S3_SECRET_ACCESS_KEY` | empty                 | `.env`       | Secret key                                                         |
+| `ORCH_S3_FORCE_PATH_STYLE`  | on with an endpoint   | `.env`       | Path-style addressing                                              |
+| `ORCH_S3_PREFIX`            | empty                 | `.env`       | Key prefix in the bucket, ending with `/`                          |
+| `ORCH_BLOB_DIR`             | `/var/lib/orch/blobs` | image, chart | Folder of the local file store                                     |
+| `ORCH_INTERNAL_URL`         | derived               | compose      | How the other servers of the installation reach this one           |
+| `ORCH_MULTI_HTTP_PORT`      | `8081`                | `.env`       | Load balancer port of the `multi` test profile                     |
+
+### Keys, model providers and secret providers
+
+| Variable                                    | Default              | Set in       | What it does                                                               |
+| ------------------------------------------- | -------------------- | ------------ | -------------------------------------------------------------------------- |
+| `ORCH_SECRETS_FILE`                         | `../../.env.secrets` | `.env`       | Path of the [secrets file](#secrets-file)                                  |
+| `ORCH_ENVIRONMENT_KEY`                      | unset                | secrets file | Key that encrypts the secrets stored in the database                       |
+| `ORCH_ENVIRONMENT_PREVIOUS_KEYS`            | unset                | secrets file | Former keys during a rotation, separated by commas                         |
+| `ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY`      | unset                | secrets file | Key of a routed Anthropic provider; also with a provider alias as a suffix |
+| `ORCH_MODEL_GATEWAY_OPENAI_API_KEY`         | unset                | secrets file | Key of a routed OpenAI provider                                            |
+| `ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT` | unset                | secrets file | Service account of Vertex AI                                               |
+| `ORCH_MODEL_GATEWAY_AZURE_API_KEY`          | unset                | secrets file | Key of Azure OpenAI                                                        |
+| `ORCH_MODEL_CATALOG_REFRESH_HOURS`          | `24`                 | secrets file | Hours between two refreshes of the models an agent account offers          |
+
+The model providers are chosen in the app, under Settings › Agents and
+models; their keys stay here. See [Real agents](real-agents.md).
+
+Project and organization variables can also be read from an external secret
+provider instead of the database. Its settings go in the secrets file:
+
+| Variable                  | Default  | What it does                                                             |
+| ------------------------- | -------- | ------------------------------------------------------------------------ |
+| `ORCH_VAULT_ADDR`         | unset    | Base URL of HashiCorp Vault. Setting it enables the Vault KV v2 provider |
+| `ORCH_VAULT_KV_MOUNT`     | `secret` | Name of the KV v2 mount                                                  |
+| `ORCH_VAULT_TOKEN`        | unset    | Vault token, or use the two AppRole variables below                      |
+| `ORCH_VAULT_ROLE_ID`      | unset    | AppRole role id                                                          |
+| `ORCH_VAULT_SECRET_ID`    | unset    | AppRole secret id                                                        |
+| `ORCH_AWS_SECRETS_REGION` | unset    | Region of AWS Secrets Manager. Setting it enables that provider          |
+| `AWS_ACCESS_KEY_ID`       | unset    | Standard AWS credentials, when the server has no role of its own         |
+| `AWS_SECRET_ACCESS_KEY`   | unset    | Same                                                                     |
+| `AWS_SESSION_TOKEN`       | unset    | Same                                                                     |
+
+The paths, the permissions each provider needs and the reference syntax are
+in the [server README](../apps/server/README.md#external-environment-providers).
+
+### Metrics, traces and backups
+
+See [Observability](observability.md) and
+[Backup and recovery](backup-recovery.md).
+
+| Variable                       | Default         | Set in       | What it does                                                    |
+| ------------------------------ | --------------- | ------------ | --------------------------------------------------------------- |
+| `ORCH_METRICS_TOKEN`           | unset (off)     | secrets file | Serves Prometheus metrics to a scraper that presents this token |
+| `ORCH_METRICS_PORT`            | unset           | secrets file | Separate listener for the metrics                               |
+| `ORCH_METRICS_HOST`            | `127.0.0.1`     | secrets file | Address of that listener                                        |
+| `ORCH_TRACING_OTLP_ENDPOINT`   | unset (off)     | secrets file | OpenTelemetry collector that receives the traces                |
+| `ORCH_TRACING_OTLP_HEADERS`    | unset           | secrets file | Headers sent to the collector                                   |
+| `ORCH_TRACING_SAMPLE_RATIO`    | `1`             | secrets file | Share of the traces kept, from 0 to 1                           |
+| `ORCH_TRACING_SERVICE_NAME`    | `<slug>-server` | secrets file | Service name in the traces                                      |
+| `ORCH_BACKUP_DIR`              | `./backups`     | `.env`       | Where the `backup` profile writes                               |
+| `ORCH_BACKUP_INTERVAL_SECONDS` | `86400`         | `.env`       | Time between two backups                                        |
+| `ORCH_BACKUP_RETENTION_DAYS`   | `14`            | `.env`       | Days a backup is kept                                           |
+
+### Kubernetes
+
+The chart sets these from its values ([Kubernetes sandboxes](#kubernetes-sandboxes)).
+
+| Variable                                | Default             | What it does                                       |
+| --------------------------------------- | ------------------- | -------------------------------------------------- |
+| `ORCH_KUBERNETES_NAMESPACE`             | `default`           | Namespace of the sandbox Pods                      |
+| `ORCH_KUBERNETES_KUBECONFIG`            | in-cluster          | Kubeconfig path, for a server outside the cluster  |
+| `ORCH_KUBERNETES_SERVER_NAMESPACE`      | the namespace above | Namespace of the server, for the network policies  |
+| `ORCH_KUBERNETES_SERVER_PORT`           | the runner port     | Server port the sandboxes may reach                |
+| `ORCH_KUBERNETES_VOLUME_MIB`            | `10240`             | Size of a sandbox volume                           |
+| `ORCH_KUBERNETES_VOLUME_QUOTA_ENFORCED` | `false`             | Whether the storage class enforces the volume size |
+| `ORCH_KUBERNETES_STORAGE_CLASS`         | cluster default     | Storage class of the sandbox volumes               |
+| `ORCH_KUBERNETES_USER_NAMESPACES`       | `false`             | Whether the Pods run in user namespaces            |
+| `ORCH_KUBERNETES_POD_PIDS_LIMIT`        | unset               | The kubelet's `podPidsLimit` on the sandbox nodes  |
+| `ORCH_KUBERNETES_EGRESS_CIDRS`          | empty               | Networks the sandbox Pods may reach                |
+
+### Fake agent
+
+The fake agent replays a script instead of calling a model. It is for tests
+and demonstrations, and is absent from the example files.
+`ORCH_FAKE_AGENT_ENABLED=true` in `.env` (or `server.fakeAgentEnabled=true`
+with Helm) offers it for new sessions; `ORCH_FAKE_SPEED` (default `1`)
+multiplies its delays. The released images leave it off. A server run
+outside production (`NODE_ENV` other than `production`) offers it unless the
+variable says `false`.

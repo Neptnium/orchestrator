@@ -1,0 +1,239 @@
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseEnv } from 'node:util';
+import { defaultInstallationSettings } from '@app/protocol';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { JsonLogger } from '../src/common/logger.js';
+import { loadConfig, retiredAgentHostVariables } from '../src/config/config.js';
+import {
+  LEGACY_VARIABLE_NAMES,
+  legacyEnvironmentWarnings,
+} from '../src/config/legacy-environment.js';
+import { type Db, DATABASE } from '../src/db/database.js';
+import { startServer } from '../src/server.js';
+import { readInstallationSettings } from '../src/settings/installation-settings-store.js';
+import { ADMIN_EMAIL, ADMIN_PASSWORD, StubSandboxProvider, createTestDatabase } from './harness.js';
+
+/*
+ * The upgrade path of the environment cleanup: an installation keeps the
+ * env file it has, and must start with it unchanged. The fixture is what the
+ * previous release's compose file gave the server (see its header); the
+ * compose file of this release passes the same variables when the .env
+ * still sets them.
+ */
+
+const FIXTURE = parseEnv(
+  readFileSync(new URL('./fixtures/legacy-compose-server.env', import.meta.url), 'utf8'),
+) as Record<string, string>;
+
+const GIB = 1024 ** 3;
+
+/** A logger that keeps its lines, for the messages an operator reads. */
+class RecordingLogger extends JsonLogger {
+  readonly lines: { level: string; message: string; fields: unknown }[] = [];
+  override child(): this {
+    return this;
+  }
+  override info(message: unknown, fields?: unknown): void {
+    this.lines.push({ level: 'info', message: String(message), fields });
+  }
+  override warn(message: unknown, fields?: unknown): void {
+    this.lines.push({ level: 'warn', message: String(message), fields });
+  }
+}
+
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+
+beforeEach(async () => {
+  database = await createTestDatabase();
+});
+
+afterEach(async () => {
+  await database.drop();
+});
+
+/**
+ * The environment of the previous release on this test's database: only
+ * what hosts a test server differs (a free port, no TLS listener, its own
+ * folders and instance).
+ */
+function previousRelease(changes: Record<string, string> = {}): Record<string, string> {
+  return {
+    ...FIXTURE,
+    ORCH_DATABASE_URL: database.url,
+    ORCH_LISTEN_HOST: '127.0.0.1',
+    ORCH_LISTEN_PORT: '0',
+    ORCH_PREVIEW_PORT: '',
+    ORCH_RUNNER_TLS_MODE: 'off',
+    ORCH_INSTANCE_ID: 'legacy-test',
+    ORCH_LOG_LEVEL: 'error',
+    ORCH_ADMIN_EMAIL: ADMIN_EMAIL,
+    ORCH_ADMIN_PASSWORD: ADMIN_PASSWORD,
+    ORCH_BLOB_DIR: mkdtempSync(join(tmpdir(), 'orch-blobs-')),
+    ORCH_WEB_DIST: join(tmpdir(), 'orch-no-web-dist'),
+    ...changes,
+  };
+}
+
+/** The same environment once the operator removed every variable that left it. */
+function cleaned(env: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !(LEGACY_VARIABLE_NAMES as string[]).includes(name)),
+  );
+}
+
+/** Starts a server from an environment, reads what an operator would check, then stops it. */
+async function start(env: Record<string, string>) {
+  const config = loadConfig(env);
+  const logger = new RecordingLogger('error');
+  const server = await startServer(config, new StubSandboxProvider(), logger);
+  try {
+    const db = server.app.get<Db>(DATABASE);
+    return {
+      config,
+      live: (await fetch(`${server.url}/api/health/live`)).status,
+      ready: (await fetch(`${server.url}/api/health/ready`)).status,
+      settings: (await readInstallationSettings(db)).values,
+      stored: Object.fromEntries(
+        (
+          await db
+            .selectFrom('installation_settings')
+            .select(['key', 'value', 'source'])
+            .orderBy('key')
+            .execute()
+        ).map(({ key, ...row }) => [key, row]),
+      ),
+      told: (start: string) => logger.lines.filter(({ message }) => message.startsWith(start)),
+    };
+  } finally {
+    await server.close();
+  }
+}
+
+describe('an installation upgraded with its env file unchanged', () => {
+  it('starts from the full environment of the previous release, with nothing to report', async () => {
+    const env = previousRelease();
+    // The fixture really is a full legacy environment.
+    expect(LEGACY_VARIABLE_NAMES.filter((name) => name in env).length).toBeGreaterThan(30);
+
+    const started = await start(env);
+    expect(started.live).toBe(200);
+    expect(started.ready).toBe(200);
+    // Every variable was passed with its default: nothing is imported, and
+    // the settings are the defaults those variables had.
+    expect(started.stored).toEqual({});
+    expect(started.settings).toEqual(defaultInstallationSettings());
+    expect(started.told('settings imported')).toEqual([]);
+    expect(started.told('environment variables ignored')).toEqual([]);
+    expect(legacyEnvironmentWarnings(env)).toEqual([]);
+    // The same server as one started without any of these variables.
+    const fresh = loadConfig(cleaned(env));
+    expect(started.config.streamLimits).toEqual(fresh.streamLimits);
+    expect(started.config.runnerInbound).toEqual(fresh.runnerInbound);
+    expect(started.config.attachments).toEqual(fresh.attachments);
+    expect(started.config.sandbox.monitorIntervalMs).toBe(fresh.sandbox.monitorIntervalMs);
+  });
+
+  it('keeps what the operator had changed, then starts without the variables', async () => {
+    const env = previousRelease({
+      // Became settings.
+      ORCH_SESSION_TTL_HOURS: '12',
+      ORCH_AUDIT_RETENTION_DAYS: '90',
+      ORCH_BLOB_MAX_STORE_BYTES: String(4 * GIB),
+      ORCH_MODEL_GATEWAY_ONLY: 'true',
+      // Became constants.
+      ORCH_MAX_USER_STREAMS: '250',
+      ORCH_RUNNER_CLOCK_SKEW_SECONDS: '600',
+      // Values the previous release would have refused at start-up.
+      ORCH_MONITOR_INTERVAL_MS: '5',
+      ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: 'never',
+      // Removed or deprecated earlier, still in many env files.
+      ORCH_AGENT_EXECUTION_MODE: 'agent_host',
+      ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: 'orch-sandbox:local',
+      ORCH_EVENT_BUS: 'memory',
+      ORCH_BLOB_STORE: 'local',
+    });
+
+    const first = await start(env);
+    expect(first.live).toBe(200);
+    expect(first.ready).toBe(200);
+    // Settings: taken once, with their variable and page named, never the value.
+    expect(first.stored).toEqual({
+      'agents.gatewayOnly': { value: true, source: 'imported' },
+      'data.auditRetentionDays': { value: 90, source: 'imported' },
+      'data.fileStoreBytes': { value: 4 * GIB, source: 'imported' },
+      'signIn.sessionHours': { value: 12, source: 'imported' },
+    });
+    const imported = first.told('settings imported from the environment');
+    expect(imported).toHaveLength(1);
+    expect(imported[0]?.level).toBe('warn');
+    expect(JSON.stringify(imported[0]?.fields)).toContain('ORCH_SESSION_TTL_HOURS');
+    expect(JSON.stringify(imported[0]?.fields)).toContain('Settings › Sign-in');
+    expect(JSON.stringify(imported[0]?.fields)).not.toContain('"12"');
+    // Constants: the changed values still apply, and are reported as deprecated.
+    expect(first.config.streamLimits.perUser).toBe(250);
+    expect(first.config.runnerClockSkewSeconds).toBe(600);
+    // A value that is not valid is ignored instead of stopping the server.
+    expect(first.config.sandbox.monitorIntervalMs).toBe(2000);
+    expect(first.settings['data.attachmentRetentionHours']).toBe(0);
+    expect(legacyEnvironmentWarnings(env)).toEqual([
+      {
+        message: expect.stringContaining('environment variables deprecated') as string,
+        fields: {
+          variables: [
+            { variable: 'ORCH_MAX_USER_STREAMS' },
+            { variable: 'ORCH_RUNNER_CLOCK_SKEW_SECONDS' },
+          ],
+        },
+      },
+      {
+        message: expect.stringContaining('environment variables not valid') as string,
+        fields: {
+          variables: [
+            { variable: 'ORCH_MONITOR_INTERVAL_MS' },
+            {
+              variable: 'ORCH_ATTACHMENT_REFERENCED_TTL_HOURS',
+              page: 'Settings › Data › Retention',
+            },
+          ],
+        },
+      },
+    ]);
+    expect(retiredAgentHostVariables(env)).toEqual(['ORCH_AGENT_EXECUTION_MODE']);
+
+    // The next start with the same file changes nothing and repeats nothing.
+    const second = await start(env);
+    expect(second.live).toBe(200);
+    expect(second.stored).toEqual(first.stored);
+    expect(second.told('settings imported')).toEqual([]);
+    expect(second.told('environment variables ignored')).toEqual([]);
+
+    // A setting's variable changed after the import no longer decides: the
+    // server says so, naming the page that holds the setting.
+    const later = await start({ ...env, ORCH_SESSION_TTL_HOURS: '48' });
+    expect(later.settings['signIn.sessionHours']).toBe(12);
+    const ignored = later.told('environment variables ignored');
+    expect(ignored).toHaveLength(1);
+    expect(JSON.stringify(ignored[0]?.fields)).toContain('ORCH_SESSION_TTL_HOURS');
+    expect(JSON.stringify(ignored[0]?.fields)).toContain('Settings › Sign-in');
+
+    // The operator removes every variable that left the environment: the
+    // settings stay as imported, the constants are the built-in ones.
+    const clean = cleaned(env);
+    const last = await start(clean);
+    expect(last.live).toBe(200);
+    expect(last.ready).toBe(200);
+    expect(last.stored).toEqual(first.stored);
+    expect(last.settings).toMatchObject({
+      'signIn.sessionHours': 12,
+      'data.auditRetentionDays': 90,
+      'data.fileStoreBytes': 4 * GIB,
+      'agents.gatewayOnly': true,
+    });
+    expect(last.config.streamLimits.perUser).toBe(100);
+    expect(last.config.runnerClockSkewSeconds).toBe(300);
+    expect(legacyEnvironmentWarnings(clean)).toEqual([]);
+    expect(last.told('environment variables ignored')).toEqual([]);
+  });
+});

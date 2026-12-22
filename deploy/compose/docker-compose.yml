@@ -10,9 +10,12 @@
 # restricted.yml, on the restricted network).
 #
 # Several servers (for testing): the `multi` profile adds Redis, MinIO, a
-# second server and a load balancer. Uncomment the "Several servers" block of
-# .env.example in your .env, then `up --build`; docs/docker.md, "Several
-# servers".
+# second server and a load balancer. Set COMPOSE_PROFILES=multi and the
+# "Several servers" block of .env.example in your .env, then `up --build`;
+# docs/docker.md, "Several servers".
+#
+# The environment holds what belongs to hosting (docs/install.md). Sandbox
+# sizes, limits and retention are set in the app, under Settings.
 
 name: ${ORCH_APP_SLUG:-orchestrator}
 
@@ -315,12 +318,10 @@ services:
       # The fake agent, for tests and demonstrations: off unless set.
       ORCH_FAKE_AGENT_ENABLED:
       ORCH_FAKE_SPEED:
-    # Agent credentials (CLAUDE_CODE_OAUTH_TOKEN), served by the server to the
-    # runner of a claude-code session when it starts the agent, never put in a
-    # sandbox's environment. Optional: without the file the claude-code
-    # driver is reported as not configured. See docs/real-agents.md. The
-    # optional settings that are not passed above (GitHub App, environment
-    # key, metrics ORCH_METRICS_*, traces ORCH_TRACING_*) go in this file too.
+    # Keys and credentials, loaded into the server only and never put in a
+    # sandbox's environment: start from .env.secrets.example. Optional: the
+    # server starts without the file. Every hosting variable that is not
+    # passed above goes in this file too (docs/install.md).
     env_file:
       - path: ${ORCH_SECRETS_FILE:-../../.env.secrets}
         required: false

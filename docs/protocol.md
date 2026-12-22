@@ -69,9 +69,8 @@ A session's history is an append-only list of events, stored in
 
 - `seq` starts at 1 and has no gaps.
 - `ts` is when the event happened (the runner's clock for runner events). It
-  is stored as `created_at`. An event stamped more than
-  `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (300 by default) ahead of the server's
-  clock fails its session as the history budget does (see `error` below): the
+  is stored as `created_at`. An event stamped more than 300 seconds ahead of
+  the server's clock fails its session as the history budget does (see `error` below): the
   events before it are stored, then `session.failed` (`protocol_error`).
 - **Writer** says who may write the type. The server writes only while no
   runner owns the session (before attach, after a terminal event); see
@@ -1362,7 +1361,8 @@ older server never sends.
 ### Runner suspension
 
 The sandbox runner exits with status `75` after graceful suspension on
-SIGTERM, SIGINT, or expiry of `ORCH_SANDBOX_ORPHAN_STOP_MINUTES`. The timer
+SIGTERM, SIGINT, or expiry of the orphan stop delay the server gives it (30
+minutes with Docker, never on Kubernetes). The timer
 runs until the first `welcome` and starts again on disconnection. A new
 `welcome` cancels it. The runner closes its agent and preserves unacknowledged
 events on the workspace volume for replay on wake. The server interprets
@@ -1705,8 +1705,7 @@ cursor (default 0). The `limit` parameter is a maximum event count from
 1 to 1,000 (default 500).
 
 Pages contain a contiguous prefix of the remaining history in sequence order,
-bounded by the count and `ORCH_SESSION_HISTORY_PAGE_MAX_BYTES` (4 MiB by
-default). The byte calculation uses each stored JSON payload and a fixed
+bounded by the count and 4 MiB. The byte calculation uses each stored JSON payload and a fixed
 allowance for the event envelope and overhead. The page ends before the first
 event that would exceed either bound. If the first event alone exceeds the byte
 limit, the page contains one nonfatal `agent.error` marker with code
@@ -3296,16 +3295,14 @@ replaced by `application/octet-stream`, and a redacted name is cut back to
 255 characters (see "Payload examples", `agent.error`), so the event stays
 valid. Event redaction keeps `sha256` as it is.
 
-Each user holds at most `ORCH_ATTACHMENT_MAX_USER_COUNT` attachments that no
-prompt has named yet, and `ORCH_ATTACHMENT_MAX_USER_BYTES` bytes of them (200
-and 1 GiB by default), and at most `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`
-attachments and Data › Storage limits › Attachments per person
-(`data.attachmentBytesPerUser`) bytes of them in all, named ones included
-(10000 and 2 GiB by default). An upload
+Each user holds at most 200 attachments that no prompt has named yet, and
+1 GiB of them, and at most 10000 attachments and Data › Storage limits ›
+Attachments per person (`data.attachmentBytesPerUser`, 2 GiB by default)
+bytes of them in all, named ones included. An upload
 above any of them answers 409 with the body of an
 artifact upload error, code `limit_reached` (final), and stores nothing. The
 server deletes an attachment no prompt named
-`ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` after its upload (6 by default). One
+6 hours after its upload. One
 a prompt named stays while any retained session references it.
 The installation's attachment retention (`data.attachmentRetentionHours`,
 0, off, by default) makes the file eligible for deletion that long after its
@@ -3620,7 +3617,7 @@ reported), `planLabel` its plan.
 `GET /api/usage` returns the signed-in user's last whole snapshot for each
 driver and exact account label. Each driver also has one slot for snapshots
 with a null label. The server keeps the newest snapshots of at most
-`ORCH_USAGE_ACCOUNTS_PER_DRIVER` (10 by default) labels per driver. The source session and event timestamp are returned as
+10 labels per driver. The source session and event timestamp are returned as
 `sessionId` and `reportedAt`. Expired windows stay in the response. A user
 with no usage reports receives `[]`. A client can refetch when
 `usage.updated` arrives in a `session-event` frame on the session stream.
@@ -3666,7 +3663,7 @@ and 443 (`EGRESS_DEFAULT_PORTS`). Hosts are compared after
 every IPv4 spelling to a dotted quad, a trailing dot dropped). A bare `*`,
 `*.tld`, a wildcard on an address and a port outside 1 to 65,535 are
 refused. A sandbox's allowlist is the installation's
-(`ORCH_EGRESS_ALLOWLIST`), the configured git hosts, the host of each of
+(Settings › Network › Allowed hosts), the configured git hosts, the host of each of
 its sessions' repositories, and each session's project's
 `settings.egress.allowedHosts` (`ProjectEgressSchema`).
 
@@ -5447,8 +5444,7 @@ older ones, so a session has one live token: the runner asks again at every
 agent start. A token holds while all of these hold, read from Postgres at
 each request:
 
-- it is not revoked, and was used within `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`
-  (24 hours by default; each request pushes the expiry back, and a request
+- it is not revoked, and was used within the last 24 hours (each request pushes the expiry back, and a request
   in flight counts as use until it ends, so a long stream is never cut for
   idleness);
 - its session is attached to its sandbox, neither ended nor stopping, and
@@ -5819,7 +5815,7 @@ stay inside the sandbox during sign-in, sessions and model refreshes.
    runner asked for the code again after it went out: the answer was lost,
    and the code is handed out once only).
 
-6. The server's background pass (every `ORCH_MONITOR_INTERVAL_MS`) expires
+6. The server's background pass (every 2 seconds) expires
    sign-ins past their deadline, fails those whose container stopped or
    which remained `starting` for `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS`
    (`runner_timeout`),
@@ -6561,7 +6557,7 @@ frames include the same counts when the inbox spans more than one page.
   browser's public key; `auth` its 16-byte authentication secret. 201 with
   `{ id, createdAt }`: no response ever returns an endpoint or a key. The
   same endpoint again replaces its keys. The server keeps the newest
-  `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` (10 by default) subscriptions of a user:
+  10 subscriptions of a user:
   registering one more drops the oldest, and a notification first drops those
   of a user still above it (after an upgrade or a lowered setting). The server posts to the endpoint,
   so it must also refuse one that resolves to a private address.
@@ -7222,8 +7218,7 @@ started stream.
   stream (`MAX_BROWSER_FRAME_RATE`). A frame that may not be sent is
   dropped, or kept as the single latest one and replaced by the next.
 - The server does not rely on the runner's rate: it relays at most
-  `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` frames (20 by default) and
-  `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND` bytes (8 MiB) a second per
+  20 frames and 8 MiB a second per
   watched session, in bursts of up to one second's worth, and drops the
   excess (without keeping it). A picture that overtook the answer to
   `screencast_start` counts when it is shown, with `ready`. The defaults are above what a runner
@@ -8365,8 +8360,8 @@ refused state stays usable, and the setup URL is public). A GitHub or GitLab cal
 rows in its transaction (`orch.audit_prune`). The erasure transaction
 may clear identifying fields through the constrained
 `orch.audit_anonymize` exception (see "Data lifecycle").
-`ORCH_AUDIT_RETENTION_DAYS` (0, every event kept, by default) sets how long
-an event stays: the hourly `audit.retain` job deletes older ones in
+Data › Retention › Audit log (`data.auditRetentionDays`; 0, every event
+kept, by default) sets how long an event stays: the hourly `audit.retain` job deletes older ones in
 batches. Actor, target and organization ids are not foreign keys: an event
 outlives what it names.
 
@@ -8805,9 +8800,8 @@ capability, image and CLI sign-in mount before joining. The required
 credential mount must match the sandbox's existing mount. A sandbox that
 is stopping or has ended cannot accept a join. An idle-stopping sandbox can complete its
 sleep and wake for the new session. A sleeping sandbox wakes on its
-existing volume. The session quota still applies. The installation limit
-`ORCH_MAX_SESSIONS_PER_SANDBOX` defaults to 4, accepts 1 through 32 and
-returns 429 with `sandbox_session_limit_reached` when full.
+existing volume. The session quota still applies. A sandbox holds at most 4
+sessions: the server returns 429 with `sandbox_session_limit_reached` when full.
 
 The existing project settings PATCH accepts `shareOrchestratorSandbox`.
 Its default is false. When enabled, workers started by the project

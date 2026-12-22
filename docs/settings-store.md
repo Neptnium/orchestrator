@@ -94,6 +94,14 @@ the operator chose from one that was not set.
 
 Messages and the audit event name variables and settings, never values.
 
+The values the import compares come from
+`apps/server/src/config/legacy-environment.ts`. It reads the variables that
+left the environment apart from the hosting configuration: a value that is
+not valid is ignored with a warning (`environment variables not valid`,
+naming the variable and its page) and never stops the server. The same file
+holds the limits that became constants (see
+[Upgrading](upgrade.md#environment-cleanup)).
+
 The import never stops the server. Its transaction waits at most 5 seconds
 for a lock and runs no statement longer than 10 seconds, so a session that
 keeps a lock on the tables cannot hold the start. If the import fails, the

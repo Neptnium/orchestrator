@@ -127,6 +127,7 @@ export default defineConfig({
         items: [
           { text: 'Docker Compose', link: '/docs/install.html#docker-compose' },
           { text: 'Kubernetes with Helm', link: '/docs/install.html#kubernetes-with-helm' },
+          { text: 'Environment reference', link: '/docs/install.html#environment-reference' },
           { text: 'Releases', link: `${repository}/releases` },
           { text: 'Changelog', link: '/CHANGELOG.html' },
         ],
