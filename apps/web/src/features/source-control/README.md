@@ -39,7 +39,7 @@ to it. For a GitHub App, use
 
 Under the connections, the card "Merge rules" (`MergeRules.tsx`) edits the
 two fields of the organization's policy that decide when a pull request may
-merge: "Require review before merging worker pull requests"
+merge: "Require the git host to enforce review on the base branch"
 (`requirePullRequestReview`) and "Approvals to merge" (`approvalsToMerge`). A
 project can ask for more approvals in its own settings. It is shown to whoever may
 manage the organization's policies, including an organization admin without

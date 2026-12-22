@@ -443,21 +443,64 @@ find that 3 in the project's settings, where its administrators can change
 it. Projects without a team number are untouched. The migration writes no
 audit event.
 
-During a rolling upgrade, a server of the previous version can no longer save
-a number for a team: that save fails, where it would otherwise succeed and be
-ignored. Set the project's number, on a server of this version. Its other
-policy saves work as before.
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). A server of the
+previous version can still try to save a number for a team, and the migration
+takes an exclusive lock on `organizations`. A single Compose or Helm server
+has nothing to do.
 
-A settings save made on a server of the previous version at the very moment
-the new server starts can fail once, or the new server can fail its first
-start and succeed at the next: the database stops one of the two rather than
-let them wait on each other, and nothing is lost either way. To avoid both,
-stop the servers of the previous version before starting the new one.
+If a server of the previous version runs all the same, no requirement is
+lost: its save of a team number fails instead of being stored and ignored,
+and a settings save made at the very moment of the migration can fail once,
+or make the new server fail its first start and succeed at the next.
 
 What changes afterwards: granting a team on a project no longer raises the
 approvals that project needs, and a team's number is no longer shown on the
 Policies page or in the inheritance card. Set the number on the project, or
 on the organization for all of them.
+
+## "Require an approved review" removed
+
+A project had two things that asked for a review before a merge: the number
+"Approvals to merge", for every merge from the app, and the switch "Require
+an approved review", for the agent's automatic merges only. The switch is
+gone: the agent's automatic merges need the approvals to merge like every
+other merge, and 0 means no review.
+
+So that the projects that relied on the switch keep their review, the
+migration `remove-approved-review-checkbox` sets "Approvals to merge" to at
+least 1 in every project whose "Agent merges" is **Auto** and whose switch
+was on (its default). Check these projects after the upgrade:
+
+- their merge button now needs that approval too (one number for everyone);
+  the merge control says "1 of 1 approvals · set by the project";
+- to let the agent merge on its own again, set the project's "Approvals to
+  merge" to None, if the organization asks for none either.
+
+Several servers: stop every server of the previous version before the first
+upgraded one starts (no rolling update for this step). A server of the
+previous version reads a missing switch as on, and the migration takes an
+exclusive lock on `projects`. A single Compose or Helm server has nothing to
+do.
+
+If a server of the previous version runs all the same, it fails on the safe
+side. It cannot switch a project to Auto with the switch on, or turn the
+switch on again, while the project asks for no approval to merge: that save
+is refused, where it would otherwise store a requirement this version does
+not apply. On a project in Auto that asks for no approval, it can wait for a
+review this version does not ask for, and its saves of that project can be
+refused. While the migration waits for its lock, reads of projects on that
+server wait behind it.
+
+Projects whose agent merges are **Ask** or **Off**, and projects in Auto with
+the switch off, keep their number. A project switched to Auto later starts
+with the number it has: with None, the agent merges without a review, and
+the project's settings say so.
+
+The policy checkbox "Require review before merging worker pull requests" is
+now labelled "Require the git host to enforce review on the base branch". It
+does what it did: the git host itself must require a review on the base
+branch, which also covers merges made outside the app.
 
 ## Upgrading to one organization per deployment
 

@@ -267,14 +267,11 @@ function pullRequestChanged(): MergeFailure {
  * The refusal when a merge has fewer approvals than it needs.
  *
  * @param counted - The approvals the head has.
- * @param required - The approvals it needs.
- * @param policy - The policy's number and its layers.
- * @returns `approvals_missing` when the policy asks for them, else
- *   `review_required` (the agent's "approved review" option).
+ * @param policy - The approvals it needs and the layers that ask for them.
+ * @returns `approvals_missing`, naming the layer that asks for the most.
  */
 function approvalsShortfall(
   counted: { approvals: number; unproven: number; authorUnknown: boolean },
-  required: number,
   policy: { required: number; sources: readonly ApprovalsSource[] },
 ): MergeFailure {
   const unproven =
@@ -284,25 +281,11 @@ function approvalsShortfall(
     (counted.authorUnknown
       ? ' The author of the latest commit is unknown, so approvals on the git host cannot be shown to come from someone else and do not count; built-in reviews do.'
       : '');
-  if (policy.required >= required) {
-    const strictest = policy.sources.find(({ approvals }) => approvals === required);
-    const by = strictest === undefined ? '' : ` (set by the ${strictest.scope})`;
-    return new MergeFailure(
-      'approvals_missing',
-      `This merge needs ${String(required)} approval${required === 1 ? '' : 's'} of the latest commit${by}; it has ${String(counted.approvals)}.${unproven}`,
-    );
-  }
-  if (counted.authorUnknown) {
-    return new MergeFailure(
-      'review_required',
-      'The author of the latest commit is unknown, so approvals on the git host cannot be shown to come from someone else. The project requires an approved review of the latest head: ask for a built-in review of it.',
-    );
-  }
+  const strictest = policy.sources.find(({ approvals }) => approvals === policy.required);
+  const by = strictest === undefined ? '' : ` (set by the ${strictest.scope})`;
   return new MergeFailure(
-    'review_required',
-    counted.unproven > 0
-      ? 'The git host does not say which commit its approvals were given for (GitLab), so they cannot show that the latest head was approved. The project requires an approved review of the latest head: ask for a built-in review of it.'
-      : 'The project requires an approved review of the latest head before the agent merges.',
+    'approvals_missing',
+    `This merge needs ${String(policy.required)} approval${policy.required === 1 ? '' : 's'} of the latest commit${by}; it has ${String(counted.approvals)}.${unproven}`,
   );
 }
 
@@ -374,8 +357,6 @@ interface MergeGate {
   method: MergeMethod;
   /** The head the caller saw; null takes the current one (the agent without one). */
   expectedHeadSha: string | null;
-  /** Wait for a review that approved the head (the agent under `auto` with the option). */
-  requireApprovedReview: boolean;
 }
 
 /**
@@ -517,7 +498,6 @@ export class MergeService {
     const merged = await this.mergeAudited(audit, {
       method: input.method,
       expectedHeadSha: input.expectedHeadSha,
-      requireApprovedReview: false,
     });
     await this.settleAfterMerge(sessionId, target.number, merged.headSha, user.id);
     return { merged: true, sha: merged.sha };
@@ -663,7 +643,7 @@ export class MergeService {
           method,
           requestId,
         },
-        { method, expectedHeadSha: row.head_sha, requireApprovedReview: false },
+        { method, expectedHeadSha: row.head_sha },
       );
     } catch (error) {
       if (error instanceof MergeFailure && error.code === 'head_moved')
@@ -795,7 +775,6 @@ export class MergeService {
         return this.autoMerge(sessionId, input.id, audit, {
           method,
           expectedHeadSha,
-          requireApprovedReview: target.settings.requireApprovedReview,
         });
     }
   }
@@ -814,7 +793,7 @@ export class MergeService {
    * @param sessionId - The agent's session.
    * @param key - The command's idempotency key.
    * @param audit - Who merges (the runner), from where, and the target.
-   * @param gate - Method, expected head and review requirement.
+   * @param gate - Method and expected head.
    * @returns The outcome.
    */
   private async autoMerge(
@@ -937,7 +916,7 @@ export class MergeService {
    * the refusal.
    *
    * @param audit - Who merges, from where, through which path, and the target.
-   * @param gate - Method, expected head and whether an approved review is needed.
+   * @param gate - Method and expected head.
    * @returns The merge commit, when the host names it, and the head merged.
    * @throws MergeFailure with the refusal.
    */
@@ -972,10 +951,10 @@ export class MergeService {
               );
         const refusal = mergeRefusal(details, checks, gate.expectedHeadSha);
         if (refusal !== null) throw refusal;
-        // The policy's approvals to merge, and the agent's "approved review" option.
+        // The approvals to merge: the same number for the button, a merge
+        // request and the agent's own merge. 0 asks for no review.
         const policy = await this.approvalsPolicy(audit.target);
-        const required = Math.max(policy.required, gate.requireApprovedReview ? 1 : 0);
-        if (required > 0) {
+        if (policy.required > 0) {
           const counted = await this.countApprovals(
             provider,
             repository,
@@ -989,8 +968,8 @@ export class MergeService {
               'A review requested changes. Address them before merging.',
             );
           }
-          if (counted.approvals < required) {
-            throw approvalsShortfall(counted, required, policy);
+          if (counted.approvals < policy.required) {
+            throw approvalsShortfall(counted, policy);
           }
         }
         if (audit.via === 'agent') {

@@ -325,8 +325,9 @@ export const MERGE_METHOD_LABELS: Readonly<Record<MergeMethod, string>> = {
  * @remarks
  * - `off`: the agent cannot merge; its instructions do not mention the command.
  * - `ask`: the agent's merge becomes a pending merge request a person approves.
- * - `auto`: the server merges when the pull request can merge (and, with
- *   `requireApprovedReview`, a review approved its head).
+ * - `auto`: the server merges when the pull request can merge and its head
+ *   has the approvals to merge every merge needs (0: none, the agent merges
+ *   on its own).
  */
 export const AGENT_MERGE_MODES = ['off', 'ask', 'auto'] as const;
 
@@ -342,8 +343,6 @@ export type AgentMergeMode = z.infer<typeof AgentMergeModeSchema>;
  * @remarks
  * Every field has a default, so a project that never saved them parses:
  * - `agentMerges`: see {@link AGENT_MERGE_MODES}; `off` by default;
- * - `requireApprovedReview`: in `auto`, the server also waits for a review
- *   that approved the current head; on by default;
  * - `defaultMethod`: the method of the merge button and of the agent's merge
  *   when it names none; `squash` by default.
  * - `approvalsToMerge`: the project layer of the "approvals to merge" policy
@@ -352,7 +351,6 @@ export type AgentMergeMode = z.infer<typeof AgentMergeModeSchema>;
  */
 export const ProjectMergeSettingsSchema = z.object({
   agentMerges: AgentMergeModeSchema.default('off'),
-  requireApprovedReview: z.boolean().default(true),
   defaultMethod: MergeMethodSchema.default('squash'),
   approvalsToMerge: ApprovalsToMergeSchema.default(0),
 });
@@ -363,7 +361,6 @@ export type ProjectMergeSettings = z.infer<typeof ProjectMergeSettingsSchema>;
 /** Merge settings of a project that never saved any. */
 export const DEFAULT_PROJECT_MERGE_SETTINGS: Readonly<ProjectMergeSettings> = {
   agentMerges: 'off',
-  requireApprovedReview: true,
   defaultMethod: 'squash',
   approvalsToMerge: 0,
 };
@@ -372,7 +369,6 @@ export const DEFAULT_PROJECT_MERGE_SETTINGS: Readonly<ProjectMergeSettings> = {
 export const ProjectMergeSettingsPatchSchema = z
   .strictObject({
     agentMerges: AgentMergeModeSchema.optional(),
-    requireApprovedReview: z.boolean().optional(),
     defaultMethod: MergeMethodSchema.optional(),
     approvalsToMerge: ApprovalsToMergeSchema.optional(),
   })
@@ -393,8 +389,9 @@ export type ProjectMergeSettingsPatch = z.infer<typeof ProjectMergeSettingsPatch
  * - `not_mergeable`: closed, merged, draft, conflicting, behind its base,
  *   blocked by a rule of the repository, or the host still computes it.
  * - `checks_not_passed`: a check failed or still runs.
- * - `review_required`: the project requires an approved review before the
- *   agent merges, and none approved the head.
+ * - `review_required`: a review requested changes on the head, or the
+ *   organization requires the git host to enforce review on the base branch
+ *   and the host does not show that it does.
  * - `head_moved`: the head commit is not the one the caller saw.
  * - `pull_request_changed`: the session now follows another pull request
  *   than the one the caller saw (or the request was made for).

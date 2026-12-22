@@ -303,8 +303,6 @@ export function applyProjectSettingsPatch(
     ...sandboxResourcePatch(current.sandboxResources, patch.sandboxResources),
     merges: {
       agentMerges: patch.merges?.agentMerges ?? current.merges.agentMerges,
-      requireApprovedReview:
-        patch.merges?.requireApprovedReview ?? current.merges.requireApprovedReview,
       defaultMethod: patch.merges?.defaultMethod ?? current.merges.defaultMethod,
       approvalsToMerge: patch.merges?.approvalsToMerge ?? current.merges.approvalsToMerge,
     },

@@ -106,7 +106,7 @@ export const POLICY_FIELD_HOMES: Record<
   requirePullRequestReview: {
     ...sourceControl,
     name: 'Review before merging',
-    control: 'Require review before merging worker pull requests',
+    control: 'Require the git host to enforce review on the base branch',
   },
   approvalsToMerge: {
     ...sourceControl,

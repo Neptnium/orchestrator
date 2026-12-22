@@ -358,31 +358,22 @@ describe('General tab', () => {
     expect(patches(requests)).toEqual([{ settings: { workerAutomation: { autoReview: true } } }]);
   });
 
-  it('saves "Agent merges", and the approved review it waits for under auto', async () => {
+  it('saves "Agent merges", and says under auto that no approval means no review', async () => {
     const server = settingsServer();
     const { requests } = await openTab('repositories', server);
     const dialog = settingsDialog()!;
+    const warning = 'workers merge without a review';
     expect(hasText('Workers cannot merge their pull requests.', dialog)).toBe(true);
-    expect(() => settingSwitch('Require an approved review')).toThrow();
+    expect(dialog.textContent).not.toContain(warning);
     const auto = [...dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
       (tab) => tab.textContent === 'Auto',
     )!;
     click(auto);
     await waitFor(() => server.project().settings.merges.agentMerges === 'auto');
-    const review = await waitFor(() => {
-      try {
-        return settingSwitch('Require an approved review');
-      } catch {
-        return null;
-      }
-    });
-    expect(review.getAttribute('aria-checked')).toBe('true');
-    click(review);
-    await waitFor(() => !server.project().settings.merges.requireApprovedReview);
-    expect(patches(requests)).toEqual([
-      { settings: { merges: { agentMerges: 'auto' } } },
-      { settings: { merges: { requireApprovedReview: false } } },
-    ]);
+    // One number decides for everyone: there is no separate review switch.
+    await waitFor(() => (dialog.textContent.includes(warning) ? true : null));
+    expect(() => settingSwitch('Require an approved review')).toThrow();
+    expect(patches(requests)).toEqual([{ settings: { merges: { agentMerges: 'auto' } } }]);
   });
 
   it("saves the project's approvals to merge", async () => {

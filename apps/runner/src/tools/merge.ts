@@ -23,7 +23,7 @@ export const MERGE_USAGE = `Usage: ${MERGE_TOOL_NAME} [--method squash|merge|reb
 Merges the pull request of this session, as the project's "Agent merges"
 setting allows:
   - auto: the server merges when the pull request can merge (no conflict,
-    checks passed, and an approved review when the project requires one);
+    checks passed, and the approvals to merge the project asks for, if any);
   - ask: the server records a merge request that a person approves or
     declines; you do not need to wait for it;
   - off: the merge is refused.

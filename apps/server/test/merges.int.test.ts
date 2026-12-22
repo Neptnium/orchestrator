@@ -459,15 +459,16 @@ describe('merging pull requests', () => {
       reason: 'A person merges this one.',
     });
 
-    // auto, with an approved review required (the default): refused until one approves.
-    await setAgentMerges({ agentMerges: 'auto' });
+    // auto, in a project that asks for one approval to merge: refused until one approves.
+    await setAgentMerges({ agentMerges: 'auto', approvalsToMerge: 1 });
     const unreviewed = await runnerMerge(session, { expectedHeadSha: pull.head.sha });
-    expect(unreviewed).toMatchObject({ outcome: 'refused', code: 'review_required' });
+    expect(unreviewed).toMatchObject({ outcome: 'refused', code: 'approvals_missing' });
     expect(pull.merged).toBe(false);
     fake.addReview(pull, { user: 'octocat', state: 'APPROVED' });
     const merged = await runnerMerge(session, { expectedHeadSha: pull.head.sha });
     expect(merged).toMatchObject({ outcome: 'merged', code: null });
     expect(pull.merged).toBe(true);
+    await setAgentMerges({ agentMerges: 'auto', approvalsToMerge: 0 });
 
     const actors = await db
       .selectFrom('audit_events')
@@ -483,33 +484,47 @@ describe('merging pull requests', () => {
     ]);
   });
 
-  it('merges for the agent without a review when the project does not require one', async () => {
-    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+  it('merges for the agent without a review when no approval to merge is asked for', async () => {
+    await setAgentMerges({ agentMerges: 'auto', approvalsToMerge: 0 });
     const { session, pull } = await withPullRequest('agent merges unreviewed');
     const merged = await runnerMerge(session, { method: 'merge' });
     expect(merged.outcome).toBe('merged');
     expect(pull.merged).toBe(true);
-    await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+    await setAgentMerges({ agentMerges: 'off' });
+    // The separate "approved review" option is gone: the number decides.
+    const removed = await owner.request('PATCH', `/api/projects/${project.id}`, {
+      settings: { merges: { requireApprovedReview: true } },
+    });
+    expect(removed.status).toBe(400);
   });
 
-  it('requires, for the agent, an approval of the head it merges', async () => {
-    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: true });
+  it('asks the agent and the merge button for the same approvals of the head', async () => {
+    await setAgentMerges({ agentMerges: 'auto', approvalsToMerge: 1 });
     try {
       const { session, pull } = await withPullRequest('stale approval');
       // Approved at an older commit; the head moved since.
       fake.addReview(pull, { user: 'octocat', state: 'APPROVED', commitId: 'a'.repeat(40) });
       const stale = await runnerMerge(session);
-      expect(stale).toMatchObject({ outcome: 'refused', code: 'review_required' });
+      expect(stale).toMatchObject({ outcome: 'refused', code: 'approvals_missing' });
+      expect(stale.message).toContain('needs 1 approval of the latest commit (set by the project)');
+      // One number for everyone: the button is refused for the same reason.
+      const button = await owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
+        method: 'squash',
+        expectedHeadSha: pull.head.sha,
+        pullRequestNumber: pull.number,
+      });
+      expect(button.status).toBe(409);
+      expect(await button.json()).toMatchObject({ code: 'approvals_missing' });
       expect(pull.merged).toBe(false);
       fake.addReview(pull, { user: 'octocat', state: 'APPROVED', commitId: pull.head.sha });
       expect((await runnerMerge(session)).outcome).toBe('merged');
     } finally {
-      await setAgentMerges({ agentMerges: 'off' });
+      await setAgentMerges({ agentMerges: 'off', approvalsToMerge: 0 });
     }
   });
 
   it("applies the organization's review policy to the agent's merges", async () => {
-    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    await setAgentMerges({ agentMerges: 'auto' });
     const { session, pull } = await withPullRequest('policy holds the agent');
     const policy = `/api/organizations/${organizationId}/policies`;
     await owner.json('PUT', policy, { requirePullRequestReview: true });
@@ -520,7 +535,7 @@ describe('merging pull requests', () => {
       expect(pull.merged).toBe(false);
     } finally {
       await owner.json('PUT', policy, { requirePullRequestReview: false });
-      await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+      await setAgentMerges({ agentMerges: 'off' });
     }
   });
 
@@ -663,7 +678,7 @@ describe('merging pull requests', () => {
   }
 
   it('reads the built-in verdicts from their runs, not the pull request copy', async () => {
-    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: true });
+    await setAgentMerges({ agentMerges: 'auto', approvalsToMerge: 1 });
     try {
       const { session, pull } = await withPullRequest('built-in rerun');
       const approval = await builtInReview(session.id, pull, 'approved', 2);
@@ -691,7 +706,7 @@ describe('merging pull requests', () => {
       expect(refused).toMatchObject({ outcome: 'refused', code: 'review_required' });
       expect(pull.merged).toBe(false);
     } finally {
-      await setAgentMerges({ agentMerges: 'off' });
+      await setAgentMerges({ agentMerges: 'off', approvalsToMerge: 0 });
     }
   });
 
@@ -828,7 +843,7 @@ describe('merging pull requests', () => {
   });
 
   it('answers a replayed auto merge with its own outcome', async () => {
-    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    await setAgentMerges({ agentMerges: 'auto' });
     try {
       const { session } = await withPullRequest('auto replay');
       const key = randomUUID();
@@ -837,7 +852,7 @@ describe('merging pull requests', () => {
       const replay = await runnerMerge(session, { id: key });
       expect(replay).toEqual(first);
     } finally {
-      await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+      await setAgentMerges({ agentMerges: 'off' });
     }
   });
 
@@ -971,7 +986,7 @@ describe('merging pull requests', () => {
   });
 
   it("refuses the agent's auto merge below the policy's approvals", async () => {
-    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    await setAgentMerges({ agentMerges: 'auto' });
     await setPolicy({ approvalsToMerge: 1 });
     try {
       const { session, pull } = await withPullRequest('agent below the count');
@@ -982,7 +997,7 @@ describe('merging pull requests', () => {
       expect((await runnerMerge(session)).outcome).toBe('merged');
     } finally {
       await setPolicy({});
-      await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+      await setAgentMerges({ agentMerges: 'off' });
     }
   });
 
@@ -1067,7 +1082,7 @@ describe('merging pull requests', () => {
   });
 
   it('counts no host approval when the author of the head is unknown, and says so', async () => {
-    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    await setAgentMerges({ agentMerges: 'auto' });
     await setPolicy({ approvalsToMerge: 1 });
     const { session, pull } = await withPullRequest('unknown head author');
     // GitHub links no account to the head commit's author.
@@ -1086,7 +1101,7 @@ describe('merging pull requests', () => {
     } finally {
       delete widgets.commitAuthors;
       await setPolicy({});
-      await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+      await setAgentMerges({ agentMerges: 'off' });
     }
   });
 
