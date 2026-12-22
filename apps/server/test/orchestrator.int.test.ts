@@ -2,6 +2,7 @@
 // of its agent, every refusal, idempotency by request id, a server restart,
 // the timeline events and the waiting-worker link. Through the HTTP API and
 // a scripted runner, against a real Postgres.
+import { sql } from 'kysely';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
@@ -45,6 +46,7 @@ import {
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import { recordRunnerImageCapabilities } from '../src/orchestrator/runner-image-capabilities.js';
 import { hashPassword } from '../src/auth/password.js';
 import { secrets } from '../src/common/secrets.js';
 import type { AppConfig } from '../src/config/config.js';
@@ -117,7 +119,6 @@ beforeAll(async () => {
   config = testConfig(database.url, {
     ORCH_MAX_SANDBOXES: '200',
     ORCH_SANDBOX_IMAGE: 'test-orchestrator-runner',
-    ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: 'test-orchestrator-runner',
     ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
   });
   provider = new StubSandboxProvider();
@@ -280,6 +281,17 @@ function okOf<O extends OrchestratorToolOp>(
   return result.response as Extract<OrchestratorToolResponse, { op: O }>;
 }
 
+/**
+ * A current runner of the configured image announces its capabilities. Some
+ * tests connect an older runner on the shared test image; when it is the
+ * first runner of that image the file has seen (a test run alone), the image
+ * would count as lacking `orchestrator.prompts`. This makes the image's
+ * support known, so only the older runner's own connection lacks it.
+ */
+async function currentRunnerAnnounces(): Promise<void> {
+  await recordRunnerImageCapabilities(db, config.sandbox.image, CAPABILITIES);
+}
+
 function codeOf(result: OrchestratorToolResult): string {
   return result.status === 'ok' ? 'ok' : result.error.code;
 }
@@ -308,7 +320,6 @@ it.each([
     ORCH_FAKE_AGENT_ENABLED: 'false',
     ORCH_MODEL_GATEWAY_ONLY: gatewayOnly,
     ORCH_SANDBOX_AGENTS_IMAGE: image,
-    ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: image,
   });
   const stub = new StubSandboxProvider();
   const running = await startTestServer(configuration, stub);
@@ -1130,18 +1141,123 @@ describe('orchestrator tools', () => {
     }
   });
 
-  it('refuses to create a worker when its selected runner image lacks configured support', async () => {
+  it('refuses a worker whose image last announced no orchestrator prompt support', async () => {
     const { project, lead } = await startOrchestrator();
     const active = await server.app.get(SandboxesService).countActive();
     const image = config.sandbox.image;
-    config.sandbox.image = 'unknown-orchestrator-runner';
+    const old = `old-orchestrator-runner-${randomUUID().slice(0, 8)}`;
+    await db
+      .insertInto('runner_image_capabilities')
+      .values({ image: old, capabilities: ['orchestrator.tools'] })
+      .execute();
+    config.sandbox.image = old;
     try {
-      expect(codeOf(await lead.ask(creation()))).toBe('unsupported');
+      const result = await lead.ask(creation());
+      expect(codeOf(result)).toBe('unsupported');
+      expect(result.status === 'error' ? result.error.message : '').toContain(old);
       expect(await sessionIds(project.id, 'worker')).toEqual([]);
       expect(await server.app.get(SandboxesService).countActive()).toBe(active);
     } finally {
       config.sandbox.image = image;
     }
+  });
+
+  it('starts a worker on an image no runner has announced yet (start once and learn)', async () => {
+    const { project, lead } = await startOrchestrator();
+    const image = config.sandbox.image;
+    config.sandbox.image = `new-orchestrator-runner-${randomUUID().slice(0, 8)}`;
+    try {
+      const worker = okOf(await lead.ask(creation()), 'create_worker').worker;
+      expect(await sessionIds(project.id, 'worker')).toEqual([worker.sessionId]);
+    } finally {
+      config.sandbox.image = image;
+    }
+  });
+
+  it('keeps an image supported when an older container of its rebuilt tag reconnects', async () => {
+    const { lead } = await startOrchestrator();
+    const image = config.sandbox.image;
+    const tag = `rebuilt-runner-${randomUUID().slice(0, 8)}`;
+    const sandboxes = server.app.get(SandboxesService);
+    const sandboxId = lead.runner.sandboxId;
+    const { generation } = await db
+      .selectFrom('sandboxes')
+      .select('generation')
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    await sql`update sandboxes set image = ${tag} where id = ${sandboxId}`.execute(db);
+    // The old build announces no support; the rebuilt one does; then a
+    // container of the old build reconnects.
+    for (const announced of [['orchestrator.tools'], CAPABILITIES, ['orchestrator.tools']]) {
+      expect(
+        await sandboxes.runnerConnected({ sandboxId, generation }, announced, randomUUID()),
+      ).toBe(true);
+    }
+    const row = await db
+      .selectFrom('runner_image_capabilities')
+      .select('capabilities')
+      .where('image', '=', tag)
+      .executeTakeFirstOrThrow();
+    expect(row.capabilities).toContain('orchestrator.prompts');
+    // A worker on that tag is not refused before it starts.
+    const other = await startOrchestrator();
+    config.sandbox.image = tag;
+    try {
+      expect(codeOf(await other.lead.ask(creation()))).toBe('ok');
+    } finally {
+      config.sandbox.image = image;
+    }
+  });
+
+  it('remembers what the runner of a configured image announced, never of a project image', async () => {
+    const { lead } = await startOrchestrator();
+    const announced = () =>
+      db
+        .selectFrom('runner_image_capabilities')
+        .select(['image', 'capabilities'])
+        .where('image', 'in', ['learned-runner', 'project-runner'])
+        .execute();
+    expect(
+      await db
+        .selectFrom('runner_image_capabilities')
+        .select('capabilities')
+        .where('image', '=', config.sandbox.image)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ capabilities: expect.arrayContaining(CAPABILITIES) as unknown });
+    const sandboxId = lead.runner.sandboxId;
+    const { generation } = await db
+      .selectFrom('sandboxes')
+      .select('generation')
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    const sandboxes = server.app.get(SandboxesService);
+    await sql`update sandboxes set image = 'project-runner',
+      image_source = '{"kind":"image","reference":"registry.example.com/team/runner:1"}'::jsonb
+      where id = ${sandboxId}`.execute(db);
+    expect(
+      await sandboxes.runnerConnected(
+        { sandboxId, generation },
+        ['session.configure'],
+        randomUUID(),
+      ),
+    ).toBe(true);
+    expect(await announced()).toEqual([]);
+    await sql`update sandboxes set image = 'learned-runner', image_source = null
+      where id = ${sandboxId}`.execute(db);
+    expect(
+      await sandboxes.runnerConnected(
+        { sandboxId, generation },
+        ['session.configure'],
+        randomUUID(),
+      ),
+    ).toBe(true);
+    expect(
+      await sandboxes.runnerConnected({ sandboxId, generation }, CAPABILITIES, randomUUID()),
+    ).toBe(true);
+    // Announcements are merged.
+    expect(await announced()).toEqual([
+      { image: 'learned-runner', capabilities: [...CAPABILITIES].sort() },
+    ]);
   });
 
   it.each(['missing capability', 'rejected prompt'])(
@@ -1342,6 +1458,7 @@ describe('orchestrator tools', () => {
     // A runner that connected without `orchestrator.prompts` cannot record it.
     const legacy = await createSession({ projectId: project.id });
     await start(legacy, ['prompt.source']);
+    await currentRunnerAnnounces();
     expect(
       codeOf(await lead.ask({ op: 'message_worker', workerSessionId: legacy.id, text: 'Hello' })),
     ).toBe('unsupported');
@@ -1368,6 +1485,7 @@ describe('orchestrator tools', () => {
         (m) => m.type === 'command' && m.command.kind === 'session.prompt',
       ),
     ).toBe(false);
+    await currentRunnerAnnounces();
 
     // A worker that is stopping or ended takes no message.
     const closing = await spawn(lead);
@@ -2796,6 +2914,7 @@ describe('a worker waits', () => {
 
     // Its runner did not announce `orchestrator.prompts`.
     const { lead: legacy } = await startOrchestrator({}, ['prompt.source', 'orchestrator.tools']);
+    await currentRunnerAnnounces();
     await wait(await startWorker(await spawn(legacy)));
     expect(await notices(legacy.sessionId)).toEqual([]);
 
