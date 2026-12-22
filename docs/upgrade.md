@@ -398,6 +398,15 @@ from stored policies, the policies API refuses it like any unknown field, and
 a stored policy that still has it (written by a replica of the previous
 version during the update) is read without it.
 
+## Sandboxes page: one place for isolation, images and caps
+
+Settings › Sandboxes shows the isolation, the project image registries, the
+Dockerfile builds and the process and disk caps in effect, the workspace
+policy's included, and a save there replaces the policy's restriction only
+when it says so. A server of the previous version answers this page without
+those values: upgrade within the release's maintenance window (stop the old
+servers first), and reload a tab left open.
+
 ## Docker Compose
 
 1. Back up the installation. Use the target release's Compose files in the

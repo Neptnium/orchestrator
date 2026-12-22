@@ -117,19 +117,36 @@ export const SandboxSettingsViewSchema = z.object({
 export type SandboxSettingsView = z.infer<typeof SandboxSettingsViewSchema>;
 
 /**
+ * The settings whose control on Settings › Sandboxes can also replace the
+ * workspace policy's refinement of them: isolation (the policy can require
+ * hardened sandboxes), project images (narrow the registries, forbid
+ * Dockerfile builds) and the process cap (a lower cap).
+ */
+export const SANDBOX_FOLDABLE_KEYS = [
+  'sandboxes.isolation',
+  'sandboxes.imageRegistries',
+  'sandboxes.dockerfileBuilds',
+  'sandboxes.pidsLimit',
+] as const satisfies readonly SandboxSettingKey[];
+
+/** One of {@link SANDBOX_FOLDABLE_KEYS}. */
+export type SandboxFoldableKey = (typeof SANDBOX_FOLDABLE_KEYS)[number];
+
+/**
  * Body of `PUT` {@link SANDBOX_SETTINGS_ROUTE}: the settings to change. A
  * missing key keeps its value. The server also refuses a largest sandbox
  * below the starting size.
  *
  * @remarks
- * Isolation, project images and the process cap have one control each on
- * the page: saving `sandboxes.isolation`, `sandboxes.imageRegistries`,
- * `sandboxes.dockerfileBuilds` or `sandboxes.pidsLimit` also clears the
- * policy's refinement of it, so the value saved is the value in effect.
- * `diskBytes` is the disk cap of one sandbox, kept in the policy (null
- * removes it).
+ * A save changes the server's values and leaves the workspace policy alone,
+ * unless it says otherwise: `fold` lists the settings saved whose policy
+ * refinement it also removes, so that the value saved is the value in
+ * effect (the page sends it for the control it saves). `diskBytes` is the
+ * disk cap of one sandbox, kept in the policy (null removes it); a provider
+ * that cannot enforce it refuses a value.
  */
 export const SandboxSettingsUpdateSchema = SandboxSettingValuesSchema.partial().extend({
+  fold: z.array(z.enum(SANDBOX_FOLDABLE_KEYS)).max(SANDBOX_FOLDABLE_KEYS.length).optional(),
   diskBytes: z.int().positive().nullable().optional(),
 });
 

@@ -92,6 +92,7 @@ import {
   residencyAllows,
 } from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
+import { sandboxImageRefusal } from '../sandbox/sandbox-registry.service.js';
 import { RunnerTls } from '../runner-tls/runner-tls.service.js';
 import { recordRunnerImageCapabilities } from '../orchestrator/runner-image-capabilities.js';
 import {
@@ -690,6 +691,13 @@ export class SandboxesService {
     ];
     if (violations.length > 0) {
       throw new SandboxImageError([...new Set(violations.map(({ message }) => message))].join(' '));
+    }
+    // The server's own image rules, read again here: the locked step that
+    // starts the sandbox must refuse an image whose registry (or a
+    // Dockerfile build) an administrator disallowed while it was pulled.
+    if (sandbox.image_source !== null) {
+      const refusal = sandboxImageRefusal(installation, sandbox.image_source);
+      if (refusal !== null) throw new SandboxImageError(refusal);
     }
     const limits = settings?.sandboxResources;
     for (const resource of ['diskBytes', 'pidsLimit'] as const) {

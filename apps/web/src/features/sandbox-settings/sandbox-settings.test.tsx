@@ -164,7 +164,7 @@ it('sends only the settings edited in a card, so a change made meanwhile in anot
   expect(
     app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
       ?.body,
-  ).toEqual({ 'sandboxes.dockerfileBuilds': true });
+  ).toEqual({ 'sandboxes.dockerfileBuilds': true, fold: ['sandboxes.dockerfileBuilds'] });
 });
 
 it('shows the automatic maximum a blank field inherits from the default being set', async () => {
@@ -286,8 +286,14 @@ it('shows each control with the value in effect, the policy included, and saves 
     hasText('Set by the workspace policy (Policies page): saving here makes this the one setting.'),
   ).toBe(true);
 
-  // One place: the value saved is the server's; the server clears the policy's.
+  // One place: the value saved is the server's, and the save says it replaces
+  // the policy's (fold); a wider list is said before saving.
   typeInto(registries, 'ghcr.io\nregistry.example.com');
+  expect(
+    hasText(
+      'This replaces the workspace restriction: projects may pull images from registry.example.com.',
+    ),
+  ).toBe(true);
   click(button('Save project images'));
   await waitFor(() => named('[role=status]', 'Project images saved.') !== null);
   typeInto(field<HTMLInputElement>('Disk of one sandbox (GiB)')!, '');
@@ -297,7 +303,57 @@ it('shows each control with the value in effect, the policy included, and saves 
     ({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE,
   );
   expect(saves.map(({ body }) => body)).toEqual([
-    { 'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'] },
+    {
+      'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'],
+      fold: ['sandboxes.imageRegistries'],
+    },
     { diskBytes: null },
   ]);
+});
+
+it('keeps a policy process cap the setting cannot hold, and never raises it', async () => {
+  // A Docker workspace whose policy caps processes at 8 (the setting starts at 16).
+  const eight = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    policy: { ...sandboxSettings.policy, pidsLimit: 8 },
+  });
+  const app = await renderApp({ route: page, mock: { ...instanceAdmin, sandboxSettings: eight } });
+  const processes = await waitFor(() => field<HTMLInputElement>('Processes in one sandbox'));
+  // The field edits the server's own cap; the policy's 8 stays in effect.
+  expect(processes.value).toBe('512');
+  expect(
+    hasText(
+      'The workspace policy caps processes at 8, below the 16 this field accepts: that cap stays in effect.',
+    ),
+  ).toBe(true);
+  typeInto(processes, '1024');
+  expect(hasText('This replaces the workspace restriction')).toBe(false);
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ 'sandboxes.pidsLimit': 1024 });
+});
+
+it('only lets a disk cap be removed where the provider cannot enforce it', async () => {
+  const docker = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    policy: { ...sandboxSettings.policy, diskBytes: 10 * GIB },
+  });
+  const app = await renderApp({ route: page, mock: { ...instanceAdmin, sandboxSettings: docker } });
+  const disk = await waitFor(() => field<HTMLInputElement>('Disk of one sandbox (GiB)'));
+  expect(disk.readOnly).toBe(true);
+  expect(
+    hasText(
+      'This provider cannot enforce a disk cap, and sessions are refused while one is set: empty it.',
+    ),
+  ).toBe(true);
+  click(button('Remove the disk cap'));
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ diskBytes: null });
 });

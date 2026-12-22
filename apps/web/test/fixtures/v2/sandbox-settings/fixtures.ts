@@ -59,9 +59,9 @@ export default {
         const update = SandboxSettingsUpdateSchema.safeParse(request.body);
         if (!update.success) return error(400, 'Bad Request', update.error.message);
         // As the server does: settings saved, the disk cap kept in the policy,
-        // and the policy's refinement of each control saved cleared.
-        const { diskBytes, ...settings } = update.data;
-        const saved = (key: string) => key in settings;
+        // and the policy's refinement of each setting the save folds cleared.
+        const { diskBytes, fold = [], ...settings } = update.data;
+        const saved = (key: (typeof fold)[number]) => fold.includes(key) && key in settings;
         return json(200, {
           ...current,
           values: { ...current.values, ...settings },

@@ -8617,13 +8617,20 @@ size tiers of the organization's policy. Schemas:
   `instance`), body `SandboxSettingsUpdate` (the settings to change, others
   kept): saves the changed values with the origin `user`, records one
   `settings.update` audit event naming them, and answers the
-  `SandboxSettingsView`. Isolation, project images and the process cap have
-  one place: saving `sandboxes.isolation`, `sandboxes.imageRegistries`,
-  `sandboxes.dockerfileBuilds` or `sandboxes.pidsLimit` also removes the
-  policy's refinement of it, and `diskBytes` (null removes it) sets the
-  policy's disk cap, through the policy's own save (audited as
-  `organization.policy_update`), after the settings: a failure there leaves
-  the policy's value on top, tighter. A largest sandbox below the starting
+  `SandboxSettingsView`. A save changes the server's values and leaves the
+  workspace policy alone, unless it lists in `fold` the settings
+  (`sandboxes.isolation`, `sandboxes.imageRegistries`,
+  `sandboxes.dockerfileBuilds`, `sandboxes.pidsLimit`) whose policy
+  refinement it also removes, so the value saved is the value in effect
+  (the page sends it for the control it saves, and says before saving when
+  that is looser than the policy). `diskBytes` (null removes it) sets the
+  policy's disk cap; a provider that cannot enforce one answers 400
+  `sandbox_disk_cap_unsupported` to a value. The settings and the policy
+  part are written in one transaction, through the policy's own save (its
+  locks and checks; the size tiers are only checked when they change), with
+  `settings.update` naming the settings and the policy fields and
+  `organization.policy_update` the policy fields: a refused save changes
+  neither. A largest sandbox below the starting
   size answers 400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
   answers 400 `sandbox_isolation_unsupported`: Docker's prerequisite check
   (seccomp) fails, or on Kubernetes `ORCH_KUBERNETES_POD_PIDS_LIMIT` is unset

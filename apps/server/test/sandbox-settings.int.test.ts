@@ -9,7 +9,7 @@ import {
   type OrganizationPolicy,
   type ProjectSandboxImage,
 } from '@app/protocol';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
 import { JsonLogger } from '../src/common/logger.js';
 import { createDatabase } from '../src/db/database.js';
@@ -277,7 +277,7 @@ it('uses the environment, never the default, while the import has not marked the
   expect(view.origins['sandboxes.resourceMax']).toBe('user');
 });
 
-it('keeps what a sandbox gets when each control saves its value in effect (seeded matrix)', async () => {
+it('old-shape saves keep the policy; fold saves make one place, tighter or explicitly looser (seeded matrix)', async () => {
   const policies = test.server.app.get(OrganizationPoliciesService);
   const policyPath = `/api/organizations/${organizationId}/policies`;
   const registries = ['ghcr.io', 'registry.example.test', 'other.test'];
@@ -297,6 +297,12 @@ it('keeps what a sandbox gets when each control saves its value in effect (seede
       resources: sandboxResourcesFor(layers, undefined, test.config, settings),
     };
   };
+  const FOLD = [
+    'sandboxes.isolation',
+    'sandboxes.imageRegistries',
+    'sandboxes.dockerfileBuilds',
+    'sandboxes.pidsLimit',
+  ] as const;
   const servers = [
     {
       'sandboxes.isolation': 'standard',
@@ -317,19 +323,25 @@ it('keeps what a sandbox gets when each control saves its value in effect (seede
       requireHardenedSandbox: true,
       allowedImageRegistries: ['ghcr.io', 'other.test'],
       allowDockerfileBuilds: false,
+      // A disk cap on a provider that cannot enforce it: only its removal saves.
       sandboxResources: { pidsLimit: 256, diskBytes: 10 * GIB },
     },
   ];
+  const wider = {
+    'sandboxes.isolation': 'standard',
+    'sandboxes.imageRegistries': registries,
+    'sandboxes.dockerfileBuilds': true,
+    'sandboxes.pidsLimit': 4096,
+  } as const;
   for (const server of servers) {
     for (const policy of refinements) {
       const label = JSON.stringify({ server, policy });
       await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, server);
       await test.api.json('PUT', policyPath, policy);
       const before = await enforced();
-
-      // The page shows what is enforced.
       const view = await read();
       const effective = effectiveSandboxControls(view.values, view.policy);
+      // The page shows what is enforced.
       expect(effective.isolation.value, label).toBe(before.profile);
       expect(
         registries.map((registry) => effective.imageRegistries.value.includes(registry)),
@@ -338,42 +350,152 @@ it('keeps what a sandbox gets when each control saves its value in effect (seede
       expect(effective.dockerfileBuilds.value, label).toBe(before.dockerfile);
       expect(effective.pidsLimit.value, label).toBe(before.resources.pidsLimit);
 
-      // Saving each control with that value makes it the one place, and
-      // changes nothing a sandbox gets.
-      const saved = SandboxSettingsViewSchema.parse(
+      // Old shape (no fold), with the server's own values: the policy stays,
+      // and so does everything a sandbox gets.
+      await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, server);
+      expect((await read()).policy, label).toEqual(view.policy);
+      expect(await enforced(), label).toEqual(before);
+
+      // Fold with the values in effect: one place, nothing a sandbox gets changes.
+      const folded = SandboxSettingsViewSchema.parse(
         await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
           'sandboxes.isolation': effective.isolation.value,
           'sandboxes.imageRegistries': effective.imageRegistries.value,
           'sandboxes.dockerfileBuilds': effective.dockerfileBuilds.value,
           'sandboxes.pidsLimit': effective.pidsLimit.value,
-          diskBytes: view.policy.diskBytes,
+          fold: FOLD,
         }),
       );
       expect(await enforced(), label).toEqual(before);
-      expect(saved.policy, label).toEqual({
+      expect(folded.policy, label).toEqual({
         requireHardenedSandbox: false,
         allowedImageRegistries: null,
         allowDockerfileBuilds: null,
         pidsLimit: null,
         diskBytes: view.policy.diskBytes,
       });
+
+      // Fold with wider values: explicitly looser, exactly what was saved.
+      await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { ...wider, fold: FOLD, diskBytes: null });
+      expect(await enforced(), label).toEqual({
+        profile: 'standard',
+        registries: [true, true, true],
+        dockerfile: true,
+        resources: { ...before.resources, pidsLimit: 4096, diskBytes: undefined },
+      });
     }
   }
-  // The policy changes were audited as such.
+  // A fold is audited with both changes: the settings and the policy fields.
   const audits = await test.db
     .selectFrom('audit_events')
-    .select('metadata')
-    .where('action', '=', 'organization.policy_update')
+    .select(['action', 'metadata'])
+    .where('action', 'in', ['settings.update', 'organization.policy_update'])
     .where('actor_kind', '=', 'user')
-    .orderBy('occurred_at', 'desc')
     .execute();
   expect(
-    audits.map(({ metadata }) => [...(metadata as { policyFields: string[] }).policyFields].sort()),
-  ).toContainEqual([
-    'allowDockerfileBuilds',
-    'allowedImageRegistries',
-    'requireHardenedSandbox',
-    'sandboxResources',
+    audits.some(
+      ({ action, metadata }) =>
+        action === 'settings.update' &&
+        JSON.stringify(
+          [...((metadata as { policyFields?: string[] }).policyFields ?? [])].sort(),
+        ) ===
+          JSON.stringify([
+            'allowDockerfileBuilds',
+            'allowedImageRegistries',
+            'requireHardenedSandbox',
+            'sandboxResources',
+          ]),
+    ),
+  ).toBe(true);
+  await test.api.json('PUT', policyPath, {});
+});
+
+it('keeps the workspace allowlist on a save without fold: only the policy-allowed host is usable', async () => {
+  const policyPath = `/api/organizations/${organizationId}/policies`;
+  await test.api.json('PUT', policyPath, { allowedImageRegistries: ['ghcr.io'] });
+  // A client of the previous shape saves a wider server list.
+  const saved = SandboxSettingsViewSchema.parse(
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+      'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.test'],
+    }),
+  );
+  expect(saved.policy.allowedImageRegistries).toEqual(['ghcr.io']);
+  expect(effectiveSandboxControls(saved.values, saved.policy).imageRegistries.value).toEqual([
+    'ghcr.io',
   ]);
   await test.api.json('PUT', policyPath, {});
+});
+
+it('commits a save whole or not at all: a refused policy part leaves the settings and writes no audit', async () => {
+  const policies = test.server.app.get(OrganizationPoliciesService);
+  await test.api.json('PUT', `/api/organizations/${organizationId}/policies`, {
+    requireHardenedSandbox: true,
+  });
+  const before = await read();
+  const count = async () =>
+    (
+      await test.db
+        .selectFrom('audit_events')
+        .select('id')
+        .where('action', 'in', ['settings.update', 'organization.policy_update'])
+        .execute()
+    ).length;
+  const audits = await count();
+  const refuse = vi
+    .spyOn(policies, 'replace')
+    .mockRejectedValueOnce(Object.assign(new Error('refused'), { status: 400 }));
+  try {
+    const response = await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, {
+      'sandboxes.idleStopMinutes': 7,
+      'sandboxes.isolation': 'standard',
+      fold: ['sandboxes.isolation'],
+    });
+    expect(response.ok).toBe(false);
+  } finally {
+    refuse.mockRestore();
+  }
+  const after = await read();
+  expect(after.values['sandboxes.idleStopMinutes']).toBe(
+    before.values['sandboxes.idleStopMinutes'],
+  );
+  expect(after.policy.requireHardenedSandbox).toBe(true);
+  expect(await count()).toBe(audits);
+  await test.api.json('PUT', `/api/organizations/${organizationId}/policies`, {});
+});
+
+it('folds a process cap while a saved tier is above a ceiling lowered since', async () => {
+  const policyPath = `/api/organizations/${organizationId}/policies`;
+  await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+    'sandboxes.resourceMax': { cpus: 8, memoryBytes: 16 * GIB },
+  });
+  await test.api.json('PUT', policyPath, {
+    sandboxResources: { autoApproveMax: { cpus: 6 }, pidsLimit: 256 },
+  });
+  // The ceiling goes below the saved tier (allowed: the tier is clamped).
+  await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+    'sandboxes.resourceMax': { cpus: 4, memoryBytes: 16 * GIB },
+  });
+  const saved = SandboxSettingsViewSchema.parse(
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+      'sandboxes.pidsLimit': 256,
+      fold: ['sandboxes.pidsLimit'],
+    }),
+  );
+  expect(saved.policy.pidsLimit).toBeNull();
+  expect(saved.values['sandboxes.pidsLimit']).toBe(256);
+  await test.api.json('PUT', policyPath, {});
+});
+
+it('refuses a disk cap the provider cannot enforce, and still removes one', async () => {
+  const refused = await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, { diskBytes: 10 * GIB });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({ code: 'sandbox_disk_cap_unsupported' });
+  await test.api.json('PUT', `/api/organizations/${organizationId}/policies`, {
+    sandboxResources: { diskBytes: 10 * GIB },
+  });
+  const removed = SandboxSettingsViewSchema.parse(
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { diskBytes: null }),
+  );
+  expect(removed.policy.diskBytes).toBeNull();
+  await test.api.json('PUT', `/api/organizations/${organizationId}/policies`, {});
 });

@@ -5,6 +5,7 @@ import {
   type InstallationSettings,
   type Me,
   type OrganizationPolicy,
+  type SandboxFoldableKey,
   type SandboxPolicyRefinements,
   StoredOrganizationPolicySchema,
   SANDBOX_RESOURCE_TIERS,
@@ -269,10 +270,10 @@ export async function readPolicyRefinements(db: DbOrTx): Promise<SandboxPolicyRe
 }
 
 /**
- * Gives the policy once a save of Settings › Sandboxes made its controls the
- * one place of their values: the refinement of each control saved is
- * removed (the value saved is the value in effect), and the disk cap is set
- * or removed.
+ * Gives the policy a save of Settings › Sandboxes leaves: the refinement of
+ * each setting the save lists in `fold` (and saves) is removed, so the value
+ * saved is the value in effect, and the disk cap is set or removed. A save
+ * without `fold` leaves every refinement as stored.
  * @param stored - The policy as stored.
  * @param update - The settings saved.
  * @returns The policy to store.
@@ -281,12 +282,14 @@ export function withOneHome(
   stored: OrganizationPolicy,
   update: SandboxSettingsUpdate,
 ): OrganizationPolicy {
+  const folded = (key: SandboxFoldableKey) =>
+    (update.fold ?? []).includes(key) && update[key] !== undefined;
   const next: OrganizationPolicy = { ...stored };
-  if ('sandboxes.isolation' in update) delete next.requireHardenedSandbox;
-  if ('sandboxes.imageRegistries' in update) delete next.allowedImageRegistries;
-  if ('sandboxes.dockerfileBuilds' in update) delete next.allowDockerfileBuilds;
+  if (folded('sandboxes.isolation')) delete next.requireHardenedSandbox;
+  if (folded('sandboxes.imageRegistries')) delete next.allowedImageRegistries;
+  if (folded('sandboxes.dockerfileBuilds')) delete next.allowDockerfileBuilds;
   const resources = { ...next.sandboxResources };
-  if ('sandboxes.pidsLimit' in update) delete resources.pidsLimit;
+  if (folded('sandboxes.pidsLimit')) delete resources.pidsLimit;
   if (update.diskBytes !== undefined) {
     if (update.diskBytes === null) delete resources.diskBytes;
     else resources.diskBytes = update.diskBytes;
@@ -294,6 +297,24 @@ export function withOneHome(
   if (Object.keys(resources).length === 0) delete next.sandboxResources;
   else next.sandboxResources = resources;
   return next;
+}
+
+/**
+ * Refuses a disk cap the sandbox provider cannot enforce (Docker, or
+ * Kubernetes without volume quotas): with one, every session would be
+ * refused. Removing a cap (null) stays allowed.
+ * @param update - The settings saved.
+ * @param config - The configuration: the provider.
+ * @throws HttpException 400 `sandbox_disk_cap_unsupported`.
+ */
+export function requireDiskCapSupported(update: SandboxSettingsUpdate, config: AppConfig): void {
+  if (update.diskBytes === undefined || update.diskBytes === null) return;
+  if (supportsCap(config, 'diskBytes')) return;
+  throw apiError(
+    400,
+    'This sandbox provider cannot enforce a disk cap: leave it empty (Kubernetes with volume quotas can).',
+    { code: 'sandbox_disk_cap_unsupported' },
+  );
 }
 
 /**

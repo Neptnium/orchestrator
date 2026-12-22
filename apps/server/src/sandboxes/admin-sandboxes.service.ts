@@ -24,7 +24,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { readInstallationEgressRulesOnce } from '../egress/installation-egress-rules.js';
 import type { ProjectRow } from '../db/schema.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
@@ -36,6 +36,7 @@ import {
   readSandboxSettings,
   requireIsolationPrerequisites,
   sandboxSettingsView,
+  requireDiskCapSupported,
   withOneHome,
   writeSandboxSettings,
 } from './sandbox-settings.js';
@@ -213,63 +214,72 @@ export class AdminSandboxesService {
     origin: AuditOrigin,
   ): Promise<SandboxSettingsView> {
     await requireIsolationPrerequisites(update, this.provider);
+    requireDiskCapSupported(update, this.config);
+    // One transaction: a refused save (settings or policy) changes neither
+    // and records no audit event.
     await this.db.transaction().execute(async (tx) => {
       const changed = await writeSandboxSettings(tx, this.config, user, update);
-      if (changed.length > 0) {
+      const policyFields = await this.foldPolicy(tx, user, update);
+      if (policyFields.length > 0) {
+        await insertAuditEvent(tx, {
+          action: 'organization.policy_update',
+          actor: userActor(user),
+          target: { kind: 'organization', id: policyFields.organizationId },
+          organizationId: policyFields.organizationId,
+          outcome: 'success',
+          origin,
+          metadata: { policyFields: [...policyFields], from: 'sandbox settings' },
+        });
+      }
+      if (changed.length > 0 || policyFields.length > 0) {
         await insertAuditEvent(tx, {
           action: 'settings.update',
           actor: userActor(user),
           target: { kind: 'instance', id: null },
           outcome: 'success',
           origin,
-          metadata: { settings: changed },
+          // Both changes: a value saved, and the policy refinement it replaced.
+          metadata: {
+            settings: changed,
+            ...(policyFields.length > 0 ? { policyFields: [...policyFields] } : {}),
+          },
         });
       }
     });
-    // Then the policy: what a control saved is the value in effect. After the
-    // settings, so that a failure here leaves the policy's refinement on top
-    // of the saved value: tighter, never looser.
-    await this.foldPolicy(user, update, origin);
     return sandboxSettingsView(this.db, this.config, this.provider.name, true);
   }
 
   /**
-   * Removes the policy's refinements of the controls a save of Settings ›
-   * Sandboxes made their one place, and sets the disk cap, through the
-   * policy's own save (its locks and checks), audited as a policy update.
-   * Nothing is written when the policy already holds the result.
+   * Applies the policy part of a save of Settings › Sandboxes in its
+   * transaction, through the policy's own save (its locks and checks): the
+   * refinements the save folds are removed and the disk cap is set or
+   * removed. Nothing is written when the policy already holds the result.
+   * @param tx - The save's transaction.
    * @param user - The instance administrator saving.
    * @param update - The settings saved.
-   * @param origin - Where the request came from, for the audit log.
+   * @returns The policy fields changed, with the organization.
    */
   private async foldPolicy(
+    tx: Tx,
     user: Me,
     update: SandboxSettingsUpdate,
-    origin: AuditOrigin,
-  ): Promise<void> {
-    const row = await this.db
+  ): Promise<string[] & { organizationId: string | null }> {
+    const none = Object.assign([] as string[], { organizationId: null });
+    if ((update.fold ?? []).length === 0 && update.diskBytes === undefined) return none;
+    const row = await tx
       .selectFrom('organizations')
       .select(['id', 'policy'])
       .orderBy('is_default', 'desc')
       .executeTakeFirst();
-    if (row === undefined) return;
+    if (row === undefined) return none;
     const stored = StoredOrganizationPolicySchema.parse(row.policy);
     const next = withOneHome(stored, update);
     const fields = (Object.keys({ ...stored, ...next }) as (keyof OrganizationPolicy)[]).filter(
       (field) => JSON.stringify(stored[field]) !== JSON.stringify(next[field]),
     );
-    if (fields.length === 0) return;
-    await this.audit.audited(
-      {
-        action: 'organization.policy_update',
-        actor: userActor(user),
-        target: { kind: 'organization', id: row.id },
-        organizationId: row.id,
-        origin,
-        metadata: { policyFields: fields },
-      },
-      () => this.policies.replace(user, null, (current) => withOneHome(current, update)),
-    );
+    if (fields.length === 0) return none;
+    await this.policies.replace(user, null, (current) => withOneHome(current, update), tx);
+    return Object.assign([...fields] as string[], { organizationId: row.id });
   }
 
   /**
