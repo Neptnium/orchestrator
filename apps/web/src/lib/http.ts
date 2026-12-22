@@ -38,12 +38,12 @@ export class ApiRequestError extends Error {
   }
 }
 
-/** What a page shows instead of a response it cannot read, once a newer build is out. */
-export const RELOAD_AFTER_UPDATE_MESSAGE = 'This page needs a reload after the update.';
+/** What a page shows instead of a response it cannot read, once the server runs another build. */
+export const RELOAD_AFTER_UPDATE_MESSAGE = 'This page needs a reload.';
 
 /**
  * Tells whether an error is a response this tab could not read because the
- * server runs a newer build (see `lib/web-build.ts`).
+ * server runs another build (see `lib/web-build.ts`).
  *
  * @param error - Any thrown value.
  * @returns True for the error {@link apiJson} throws in that case.

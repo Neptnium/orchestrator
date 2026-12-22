@@ -12,7 +12,7 @@ vi.mock('../../lib/web-build', async (original) => ({
   reloadForNewVersion: vi.fn(),
 }));
 
-const banner = () => document.querySelector('section[aria-label="New version"]');
+const banner = () => document.querySelector('section[aria-label="App updated"]');
 
 beforeEach(() => {
   resetWebBuildForTests('build-a');
@@ -34,7 +34,7 @@ it('shows the banner in the shell once the server runs another build, and reload
     noteServerBuild('build-b');
   });
   await waitFor(banner);
-  expect(hasText('A new version is available.')).toBe(true);
+  expect(hasText('The app was updated. Reload this tab.')).toBe(true);
   expect(reloadForNewVersion).not.toHaveBeenCalled();
 
   // Another server still on this build does not take it away.
@@ -54,7 +54,7 @@ it('says a page needs a reload when its answer no longer parses after the update
     respond: ({ pathname }) =>
       pathname === AGENTS_SETTINGS_PATH ? json(200, { renamed: 'new shape' }) : undefined,
   });
-  await waitFor(() => hasText('This page needs a reload after the update.'));
+  await waitFor(() => hasText('This page needs a reload.'));
   expect(hasText('Unexpected response')).toBe(false);
   expect(banner()).not.toBeNull();
 });
@@ -79,5 +79,5 @@ it('shows the notice with its Reload on pages outside the signed-in shell, once 
 
   await renderApp({ route: AGENTS_SETTINGS_PAGE_PATH });
   await waitFor(() => hasText('Agents and models'));
-  expect(document.querySelectorAll('section[aria-label="New version"]')).toHaveLength(1);
+  expect(document.querySelectorAll('section[aria-label="App updated"]')).toHaveLength(1);
 });

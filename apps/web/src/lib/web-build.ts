@@ -5,7 +5,7 @@ import { useLayoutEffect, useSyncExternalStore } from 'react';
  * Whether the server now serves another build of the web app than the one
  * running in this tab. Every API answer carries the server's build id
  * (`x-orch-build`); the first that differs from this bundle's own id turns
- * the flag on, and it stays on until the page reloads onto the new bundle.
+ * the flag on, and it stays on until the page reloads.
  * A later answer with this tab's id (another server during a rolling update)
  * does not turn it off, so the banner does not flicker.
  */
@@ -56,7 +56,7 @@ export function noteServerBuild(serverBuild: string | null): void {
 }
 
 /**
- * Tells whether a newer build of the web app is available.
+ * Tells whether the server runs another build of the web app than this tab.
  *
  * @returns True once an API answer came from another build than this tab's.
  */
@@ -67,7 +67,7 @@ export function isNewVersionAvailable(): boolean {
 /**
  * Subscribes a component to {@link isNewVersionAvailable}.
  *
- * @returns Whether a newer build is available.
+ * @returns Whether another build answered.
  */
 export function useNewVersionAvailable(): boolean {
   return useSyncExternalStore(subscribe, isNewVersionAvailable, isNewVersionAvailable);

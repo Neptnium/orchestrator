@@ -1456,11 +1456,12 @@ header and starts as usual. The build also writes the id into its
 `index.html`, as `<meta name="orch-build">` (`WEB_BUILD_META`): the page is
 revalidated on every load, while chunks keep the bytes their year-long cached
 names were made from. The web app compares the header with the id of the page
-it loaded: once an answer differs, it shows "A new version is
-available." with a Reload button, and a response it cannot parse is reported
-as "This page needs a reload after the update." It never reloads by itself,
-and an answer with its own id afterwards (another server during a rolling
-update) does not hide the banner.
+it loaded: once an answer differs, it shows "The app was updated. Reload this
+tab." with a Reload button, on every page, signed in or not, and a response
+it cannot parse is reported as "This page needs a reload." The ids have no
+order, so the notice never says which build is newer. It never reloads by
+itself, and an answer with its own id afterwards (another server during a
+rolling update) does not hide it.
 
 | Method and path                                  | Body                                | Response                                                                          |
 | ------------------------------------------------ | ----------------------------------- | --------------------------------------------------------------------------------- |

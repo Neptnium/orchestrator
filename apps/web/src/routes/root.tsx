@@ -67,7 +67,7 @@ function NotFoundPage() {
 function ErrorPage({ error }: { error: unknown }) {
   if (needsReloadAfterUpdate(error)) {
     return (
-      <MessagePage title="A new version is available." role="alert">
+      <MessagePage title="The app was updated." role="alert">
         <p className="m-0 text-ink-3">{errorMessage(error)}</p>
         <Button variant="secondary" icon="refresh" touchTarget onClick={reloadForNewVersion}>
           Reload

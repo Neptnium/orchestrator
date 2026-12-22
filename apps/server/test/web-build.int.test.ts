@@ -47,4 +47,9 @@ it('does not send it with the web app itself', async () => {
   const page = await fetch(new URL('/settings/agents', test.server.url));
   expect(page.status).toBe(200);
   expect(page.headers.get(WEB_BUILD_HEADER)).toBeNull();
+  // The page carries the tab's build id: it is revalidated on every load,
+  // never cached as immutable like the hashed assets.
+  expect(page.headers.get('cache-control')).toBe('no-cache');
+  const direct = await fetch(new URL('/index.html', test.server.url));
+  expect(direct.headers.get('cache-control')).toBe('no-cache');
 });
