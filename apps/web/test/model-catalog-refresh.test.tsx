@@ -33,10 +33,17 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe('model catalog refresh', () => {
   it('updates the account timestamp after polling the refresh and shows errors inline', async () => {
+    // The label's clock is rounded down to the minute (`useNow(60_000)`), and
+    // the polled `fetchedAt` is the current time: on the wall clock, a run in
+    // the last half-second of a minute read "in 1 minute". `Date` is frozen
+    // ten seconds into a minute; the timers stay real for the polling.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-01T10:00:10.000Z'));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const fetchedAt = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
     const refresh = AgentCatalogRefreshSchema.parse({
