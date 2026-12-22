@@ -131,6 +131,46 @@ async function decide(address: string, host: string, port = 443): Promise<Egress
   return (await response.json()) as EgressDecision;
 }
 
+/**
+ * Writes JSON whose every string character is a `\\uXXXX` escape: the
+ * largest encoding a client may send for a value.
+ *
+ * @param value - A JSON value.
+ * @returns The JSON text.
+ */
+function escapedJson(value: unknown): string {
+  if (typeof value === 'string') {
+    let text = '"';
+    for (let index = 0; index < value.length; index += 1) {
+      text += `\\u${value.charCodeAt(index).toString(16).padStart(4, '0')}`;
+    }
+    return `${text}"`;
+  }
+  if (Array.isArray(value)) return `[${value.map(escapedJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .map(([key, entry]) => `${escapedJson(key)}:${escapedJson(entry)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Sends a JSON body as written, with the admin's cookie.
+ *
+ * @param method - HTTP method.
+ * @param path - Route.
+ * @param body - The JSON text.
+ * @returns The response.
+ */
+function sendJson(method: string, path: string, body: string): Promise<Response> {
+  return fetch(`${test.server.url}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', cookie: test.api.cookieHeader },
+    body,
+  });
+}
+
 describe('a sandbox in restricted mode', () => {
   it('is created without a route out and with the proxy in its environment', async () => {
     const { session } = await restrictedSession();
@@ -463,6 +503,58 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
       );
       expect(saved.allowedHosts.rules).toHaveLength(MAX_ALLOWED_HOST_RULES);
     } finally {
+      await test.api.json('PUT', NETWORK_SETTINGS_PATH, {
+        allowedHosts: { builtIn: false, rules: ['allowed.example', '*.cdn.example:8443'] },
+      });
+    }
+  });
+
+  it('take the largest bodies their limits allow, however the JSON is encoded', async () => {
+    const account = await test.api.json<Me>('GET', '/api/auth/me');
+    const organizationId = account.currentOrganization?.id ?? '';
+    const policyPath = `/api/organizations/${organizationId}/policies`;
+    // 1,000 rules of 225 characters, each sent as six bytes.
+    const rules = Array.from(
+      { length: MAX_ALLOWED_HOST_RULES },
+      (_, index) =>
+        `${`h${String(index)}-`.padEnd(60, 'a')}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(28)}.example`,
+    );
+    // 100 extra-host rules of about 250 characters, and MCP declarations
+    // near their 32 KiB of JSON in three-byte characters.
+    const hosts = Array.from(
+      { length: 100 },
+      (_, index) =>
+        `${`p${String(index)}-`.padEnd(60, 'a')}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(50)}.example`,
+    );
+    const mcp = [
+      {
+        name: 'tools',
+        type: 'stdio',
+        command: 'tools',
+        args: Array.from({ length: 15 }, () => '€'.repeat(2000)),
+        env: [],
+      },
+    ];
+    const policy = {
+      requireRestrictedEgress: true,
+      allowedExtraHosts: hosts,
+      allowedMcpServers: mcp,
+    };
+    try {
+      const installation = escapedJson({ allowedHosts: { builtIn: true, rules } });
+      expect(installation.length).toBeGreaterThan(1024 * 1024);
+      expect((await sendJson('PUT', NETWORK_SETTINGS_PATH, installation)).status).toBe(200);
+      const literal = JSON.stringify(policy);
+      expect(Buffer.byteLength(literal)).toBeGreaterThan(100 * 1024);
+      expect(
+        (await sendJson('PUT', organizationNetworkPolicyPath(organizationId), literal)).status,
+      ).toBe(200);
+      expect(
+        (await sendJson('PUT', organizationNetworkPolicyPath(organizationId), escapedJson(policy)))
+          .status,
+      ).toBe(200);
+    } finally {
+      await test.api.json('PUT', policyPath, {});
       await test.api.json('PUT', NETWORK_SETTINGS_PATH, {
         allowedHosts: { builtIn: false, rules: ['allowed.example', '*.cdn.example:8443'] },
       });

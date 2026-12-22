@@ -1,4 +1,12 @@
-import { NETWORK_SETTINGS_PATH, SAML_PROVIDERS_PATH } from '@app/protocol';
+import {
+  MAX_ALLOWED_HOST_RULE_LENGTH,
+  MAX_ALLOWED_HOST_RULES,
+  MAX_EGRESS_RULE_LENGTH,
+  MAX_PROJECT_EGRESS_HOSTS,
+  MAX_PROJECT_MCP_CONFIG_LENGTH,
+  NETWORK_SETTINGS_PATH,
+  SAML_PROVIDERS_PATH,
+} from '@app/protocol';
 import { SCIM_MEDIA_TYPE, SCIM_SCHEMA } from '../scim/scim-protocol.js';
 import { STATUS_CODES } from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -21,6 +29,36 @@ const AGENT_INSTRUCTIONS_PATH = /^\/api\/organizations\/[^/]+\/agent-instruction
 
 /** Context document writes accept a 50 KiB body after decoding JSON. */
 const CONTEXT_WRITE_PATH = /^\/api\/organizations\/[^/]+\/context(?:\/[^/]+)?\/?$/i;
+
+/** Bytes a JSON client may spend on one UTF-16 code unit of a string: `\uXXXX`. */
+const ESCAPED_BYTES = 6;
+
+/** Room for the field names, brackets and separators around the lists. */
+const ENVELOPE_BYTES = 4096;
+
+/**
+ * Largest body of `PUT /api/settings/network`, in bytes: its most rules
+ * (`MAX_ALLOWED_HOST_RULES`), each of the longest text
+ * (`MAX_ALLOWED_HOST_RULE_LENGTH`) with every character escaped, its quotes
+ * and comma.
+ */
+export const NETWORK_SETTINGS_JSON_LIMIT =
+  MAX_ALLOWED_HOST_RULES * (MAX_ALLOWED_HOST_RULE_LENGTH * ESCAPED_BYTES + 3) + ENVELOPE_BYTES;
+
+/**
+ * Largest body of `PUT /api/organizations/:id/policies/network`, in bytes:
+ * the policy's extra-host rules (as many as a project's,
+ * `MAX_PROJECT_EGRESS_HOSTS`, of `MAX_EGRESS_RULE_LENGTH`) and its MCP
+ * declarations (`MAX_PROJECT_MCP_CONFIG_LENGTH` characters of JSON), every
+ * character escaped.
+ */
+export const NETWORK_POLICY_JSON_LIMIT =
+  MAX_PROJECT_EGRESS_HOSTS * (MAX_EGRESS_RULE_LENGTH * ESCAPED_BYTES + 3) +
+  MAX_PROJECT_MCP_CONFIG_LENGTH * ESCAPED_BYTES +
+  ENVELOPE_BYTES;
+
+/** Path of the policy's network rules (Settings › Network, "Project rules"). */
+const NETWORK_POLICY_PATH = /^\/api\/organizations\/[^/]+\/policies\/network\/?$/i;
 
 /** Message answered for each status of a refused body; never the body's text. */
 const BODY_ERROR_MESSAGES: Readonly<Record<number, string>> = {
@@ -55,8 +93,8 @@ export function jsonBodyParser(): (
   // 50 KiB with every byte escaped (6 bytes), plus the title, tags and scope.
   const parseContext = express.json({ limit: '320kb' });
   const parseScim = express.json({ limit: '512kb', type: [SCIM_MEDIA_TYPE, 'application/json'] });
-  // 1,000 allowed-host rules of up to 261 characters, JSON-escaped.
-  const parseNetwork = express.json({ limit: '1mb' });
+  const parseNetwork = express.json({ limit: NETWORK_SETTINGS_JSON_LIMIT });
+  const parseNetworkPolicy = express.json({ limit: NETWORK_POLICY_JSON_LIMIT });
   return (request, response, next) => {
     const large =
       ENVIRONMENT_PATH.test(request.path) ||
@@ -71,6 +109,7 @@ export function jsonBodyParser(): (
       CONTEXT_WRITE_PATH.test(request.path);
     const network =
       request.method === 'PUT' && request.path.toLowerCase() === NETWORK_SETTINGS_PATH;
+    const networkPolicy = request.method === 'PUT' && NETWORK_POLICY_PATH.test(request.path);
     const parser = scim
       ? parseScim
       : metadata
@@ -83,7 +122,9 @@ export function jsonBodyParser(): (
               ? parseContext
               : network
                 ? parseNetwork
-                : parse;
+                : networkPolicy
+                  ? parseNetworkPolicy
+                  : parse;
     parser(request, response, (error?: unknown) => {
       if (error === undefined || error === null) {
         next();
