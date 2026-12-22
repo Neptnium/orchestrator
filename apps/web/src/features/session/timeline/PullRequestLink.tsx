@@ -2,13 +2,14 @@ import {
   IssueDocumentRefSchema,
   repositoryDocumentMatches,
   sourceControlRepositoryOf,
+  type IssueReference,
   type PullRequestLink as LinkIdentity,
-  type SessionIssueDocument,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
-import { createContext, useContext, type ContextType, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ContextType, type ReactNode } from 'react';
 import { issueRefOf } from '../documents/document-ref';
 import { IssueGlyph } from '../documents/DocumentTabs';
+import { issueReferenceQuery } from '../documents/issue-lookup';
 import { useDocumentNavigation } from '../documents/open-documents';
 import { sessionIssueQuery } from '../documents/queries';
 import { pullRequestQuery } from '../panels/info/queries';
@@ -55,12 +56,24 @@ function ConnectedChip({
  * @param props - Original URL and parsed link identity.
  * @returns An enriched chip or its number-and-repository fallback.
  */
-export function PullRequestLink({ href, link }: { href: string; link: LinkIdentity }) {
+export function PullRequestLink({
+  href,
+  link,
+  eager = true,
+}: {
+  href: string;
+  link: LinkIdentity;
+  /**
+   * False for a reference past the text's bound: the chip then shows the
+   * number and the repository, without asking the provider for its preview.
+   */
+  eager?: boolean;
+}) {
   const scope = useContext(ChatRepositoryLinks);
   return scope === null ? (
     <PullRequestChip href={href} link={link} />
   ) : (
-    <SessionPullRequest scope={scope} href={href} link={link} />
+    <SessionPullRequest scope={scope} href={href} link={link} eager={eager} />
   );
 }
 
@@ -75,10 +88,12 @@ function SessionPullRequest({
   scope,
   href,
   link,
+  eager,
 }: {
   scope: RepositoryLinks;
   href: string;
   link: LinkIdentity;
+  eager: boolean;
 }) {
   const { sessionId, projectId, repoUrl } = scope;
   const { data } = useQuery({ ...pullRequestQuery(sessionId), refetchOnMount: false });
@@ -93,7 +108,7 @@ function SessionPullRequest({
           open({ kind: 'pull', number: link.number });
         }
       : undefined;
-  return projectId === null ? (
+  return projectId === null || !eager ? (
     <PullRequestChip href={href} link={link} onOpen={onOpen} />
   ) : (
     <ConnectedChip projectId={projectId} href={href} link={link} onOpen={onOpen} />
@@ -165,17 +180,24 @@ function sameIssuePage(a: string, b: string): boolean {
 export function IssueLink({
   href,
   link,
+  eager = true,
   children,
 }: {
   href: string;
   link: IssueLinkIdentity;
+  /**
+   * False for a reference past the text's bound: the issue is read from the
+   * provider only when the reader points at the chip or gives it focus, for
+   * its preview, and the chip in the text keeps showing what it knows.
+   */
+  eager?: boolean;
   children: ReactNode;
 }) {
   const scope = useContext(ChatRepositoryLinks);
   return scope === null ? (
     children
   ) : (
-    <SessionIssueLink scope={scope} href={href} link={link}>
+    <SessionIssueLink scope={scope} href={href} link={link} eager={eager}>
       {children}
     </SessionIssueLink>
   );
@@ -185,14 +207,20 @@ function SessionIssueLink({
   scope,
   href,
   link,
+  eager,
   children,
 }: {
   scope: RepositoryLinks;
   href: string;
   link: IssueLinkIdentity;
+  eager: boolean;
   children: ReactNode;
 }) {
   const { sessionId, projectId, repoUrl } = scope;
+  // A chip asks for identity and state only, with every other chip of its
+  // text in one request; past the text's bound it waits for the reader's interest.
+  const [interested, setInterested] = useState(false);
+  const wanted = eager || interested;
   const own = useQuery(sessionIssueQuery(sessionId));
   const { open } = useDocumentNavigation(sessionId);
   const ownIssue = own.data != null && sameIssuePage(own.data.url, href) ? own.data : undefined;
@@ -202,30 +230,40 @@ function SessionIssueLink({
     (link.provider === 'github' || link.provider === 'gitlab') &&
     repositoryDocumentMatches(link, repoUrl);
   const repositoryIssue = link.provider === 'github' || link.provider === 'gitlab';
-  // The issue view's own query: one cached read serves the chip, the tab and the view.
   const other = useQuery(
-    sessionIssueQuery(
+    issueReferenceQuery(
       sessionId,
-      projectId !== null && ownIssue === undefined && (inRepository || !repositoryIssue),
       link.ref,
+      wanted && projectId !== null && ownIssue === undefined && (inRepository || !repositoryIssue),
     ),
   );
-  const issue =
+  const issue: IssueReference | undefined =
     ownIssue ??
     (projectId !== null && other.data != null && sameIssuePage(other.data.url, href)
       ? other.data
       : undefined);
   const ref = issue === undefined ? link.ref : issueRefOf(issue.key);
   if (!inRepository && issue === undefined) return children;
-  return (
+  const chip = (
     <IssueChip
       href={href}
       link={link}
       issue={issue}
+      // What the text shows does not change under the pointer.
+      inline={eager ? issue : undefined}
       onOpen={() => {
         open({ kind: 'issue', ref });
       }}
     />
+  );
+  if (eager) return chip;
+  const want = (): void => {
+    setInterested(true);
+  };
+  return (
+    <span onPointerOver={want} onFocus={want}>
+      {chip}
+    </span>
   );
 }
 
@@ -235,11 +273,15 @@ function IssueChip({
   href,
   link,
   issue,
+  inline,
   onOpen,
 }: {
   href: string;
   link: IssueLinkIdentity;
-  issue: SessionIssueDocument | undefined;
+  /** The issue once resolved, for the preview. */
+  issue: IssueReference | undefined;
+  /** The issue the chip itself shows (its state icon and title); none shows the repository. */
+  inline: IssueReference | undefined;
   onOpen: () => void;
 }) {
   const host = ISSUE_HOST[link.provider];
@@ -249,11 +291,13 @@ function IssueChip({
   const state = issue === undefined ? null : issueStateOf(issue);
   const look = state === null ? null : ISSUE_STATE_LOOK[state];
   // Like a pull request chip: the title once read, the repository until then.
-  const name = issue?.title ?? repository;
+  const shown = inline === undefined ? null : issueStateOf(inline);
+  const shownLook = shown === null ? null : ISSUE_STATE_LOOK[shown];
+  const name = inline?.title ?? repository;
   return (
     <RepositoryDocumentChip
       href={href}
-      label={`${look === null ? 'Issue' : `${look.label} issue`} ${key} ${name}`}
+      label={`${shownLook === null ? 'Issue' : `${shownLook.label} issue`} ${key} ${name}`}
       previewLabel={`Issue ${key}`}
       externalLabel="Open issue"
       hostLabel={host}
@@ -276,10 +320,14 @@ function IssueChip({
         </div>
       }
     >
-      {look === null ? (
+      {shownLook === null ? (
         <IssueGlyph size={13} className="shrink-0 text-ink-3" />
       ) : (
-        <Icon name={look.icon} size={13} className={cx('shrink-0', TONE_TEXT_CLASS[look.tone])} />
+        <Icon
+          name={shownLook.icon}
+          size={13}
+          className={cx('shrink-0', TONE_TEXT_CLASS[shownLook.tone])}
+        />
       )}
       <span className="num shrink-0">{key}</span>
       <span className="clip">{name}</span>

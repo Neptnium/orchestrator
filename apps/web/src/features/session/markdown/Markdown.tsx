@@ -1,5 +1,12 @@
 import type { RenderedMarkdown } from '@app/protocol';
-import { useContext, useId, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useId,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { cx } from '../../../ui/cx';
 import { useAppTheme } from '../../../ui/use-app-theme';
 import { ChatFileLinks } from '../timeline/file-links';
@@ -9,6 +16,14 @@ import type { MarkdownProfile } from './policy';
 import { documentReferences, type DocumentRepository } from './references';
 import { renderBlocks, type MarkdownLayout, type RenderContext } from './render';
 import { sanitizeMarkdownHtml } from './sanitize';
+
+/**
+ * The references already resolved on sight in a document made of several
+ * texts (an issue's body and its comments): they share one bound
+ * (`MAX_EAGER_REFERENCES`), so the document as a whole asks for a bounded
+ * number of issues and pull requests. Without it each text has its own.
+ */
+export const ReferenceBudget = createContext<Set<string> | null>(null);
 
 /** Props of {@link Markdown}. */
 export interface MarkdownProps {
@@ -72,6 +87,7 @@ export function Markdown({
   className,
 }: MarkdownProps) {
   const files = useContext(ChatFileLinks);
+  const sharedLookups = useContext(ReferenceBudget);
   const theme = useAppTheme();
   const uid = useId();
   // The emoji table arrives after the first text that needs it.
@@ -109,7 +125,7 @@ export function Markdown({
       onImageError,
       inLink: false,
       literal: false,
-      budget: { formulas: 0, rich: 0 },
+      budget: { formulas: 0, rich: 0, lookups: sharedLookups ?? new Set() },
     };
     return renderBlocks(fragment.childNodes, context, leadAlone ? undefined : lead);
   }, [
@@ -124,6 +140,7 @@ export function Markdown({
     onImageError,
     lead,
     leadAlone,
+    sharedLookups,
   ]);
   return (
     <div

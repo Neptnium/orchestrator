@@ -79,18 +79,38 @@ export function githubIssues(
     };
   };
 
-  const getByNumber: IssueTrackerProvider['get'] = async (number, signal) => {
+  // One issue by its number, in the default representation: one request, validated from the cache.
+  const readByNumber = async (number: string, signal: AbortSignal): Promise<unknown> => {
     try {
-      const result = await request(
+      return await request(
         { issues: 'read' },
         { method: 'GET', path: `/issues/${number}`, signal },
       );
-      return normalize(GitHubIssue.parse(result));
     } catch (error) {
       if (error instanceof GitHostError && error.kind === 'not_found' && !error.notInstalled)
         return null;
       throw error;
     }
+  };
+
+  const getByNumber: IssueTrackerProvider['get'] = async (number, signal) => {
+    const result = await readByNumber(number, signal);
+    return result === null ? null : normalize(GitHubIssue.parse(result));
+  };
+
+  const reference: NonNullable<IssueTrackerProvider['reference']> = async (ref, signal) => {
+    if (!/^[1-9]\d{0,14}$/.test(ref)) return null;
+    const raw = await readByNumber(ref, signal);
+    if (raw === null) return null;
+    const issue = normalize(GitHubIssue.parse(raw));
+    if (issue === null) return null;
+    const { state_reason: reason } = GitHubIssueDetail.parse(raw);
+    return {
+      ...issueSummary(issue),
+      ...(issue.status === 'closed'
+        ? { closedAs: reason === 'not_planned' ? 'not_planned' : 'completed' }
+        : {}),
+    };
   };
 
   /**
@@ -166,6 +186,7 @@ export function githubIssues(
 
   return {
     detail,
+    reference,
     async get(id, signal) {
       const match = IssueReference.exec(id);
       if (match?.[1] === undefined) return null;

@@ -1,4 +1,4 @@
-import { parsePullRequestLink } from '@app/protocol';
+import { MAX_ISSUE_REFERENCE_LOOKUPS, parsePullRequestLink } from '@app/protocol';
 import { Fragment, lazy, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { cx } from '../../../ui/cx';
 import { Icon, type IconName } from '../../../ui/Icon';
@@ -38,6 +38,13 @@ export type MarkdownLayout = 'chat' | 'document' | 'compact';
 export const MAX_FORMULAS = 500;
 /** Most diagrams, maps and 3D models one text draws. */
 export const MAX_RICH_BLOCKS = 24;
+/**
+ * Most distinct references of one text (or of one document, see
+ * `ReferenceBudget`) whose chip is resolved when the text is shown; the
+ * others keep their number and repository and are resolved when pointed at.
+ * The size of one lookup request: a document resolves its chips in one.
+ */
+export const MAX_EAGER_REFERENCES = MAX_ISSUE_REFERENCE_LOOKUPS;
 /** Longest Mermaid diagram drawn, in characters (the diagram frame checks it too). */
 export const MAX_DIAGRAM_SOURCE = 20_000;
 /** Longest GeoJSON and STL source drawn, in characters. */
@@ -65,8 +72,11 @@ export interface RenderContext {
   inLink: boolean;
   /** Inside code or keyboard text: nothing is a reference. */
   literal: boolean;
-  /** Formulas and rich blocks drawn so far (shared by the whole rendering). */
-  budget: { formulas: number; rich: number };
+  /**
+   * Formulas and rich blocks drawn so far, and the issues and pull requests
+   * whose chip reads the provider on sight (shared by the whole rendering).
+   */
+  budget: { formulas: number; rich: number; lookups: Set<string> };
 }
 
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
@@ -249,9 +259,18 @@ function renderLink(
       ? body()
       : fileChip(file, body(), context.files.open);
   }
+  // A chip's title and state cost reads of the provider: on sight for the
+  // first distinct ones of a text, on the reader's interest for the others.
+  const eager = (page: string): boolean => {
+    const { lookups } = context.budget;
+    if (lookups.has(page)) return true;
+    if (lookups.size >= MAX_EAGER_REFERENCES) return false;
+    lookups.add(page);
+    return true;
+  };
   if (!plain) {
     const pull = parsePullRequestLink(href);
-    if (pull !== null) return <PullRequestLink href={href} link={pull} />;
+    if (pull !== null) return <PullRequestLink href={href} link={pull} eager={eager(pull.url)} />;
   }
   const anchor = (
     <MarkdownLink href={href} title={title}>
@@ -262,7 +281,7 @@ function renderLink(
   return issue === null ? (
     anchor
   ) : (
-    <IssueLink href={href} link={issue}>
+    <IssueLink href={href} link={issue} eager={eager(href)}>
       {anchor}
     </IssueLink>
   );

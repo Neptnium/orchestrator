@@ -45,6 +45,12 @@ export interface TrackerIssueDetail extends TrackerIssue {
   closedAs?: 'completed' | 'not_planned';
 }
 
+/** Identity and state of one issue, for a reference chip: no body, no comments. */
+export interface TrackerIssueReference extends TrackerIssueSummary {
+  /** How a closed issue was closed, on a git host that tells (GitHub). */
+  closedAs?: 'completed' | 'not_planned';
+}
+
 /** An open issue listed by label, with what a Task Sync rule filters on. */
 export interface LabeledTrackerIssue extends TrackerIssue {
   /** Label names. */
@@ -65,6 +71,13 @@ export interface IssueTrackerProvider {
    * view shows what {@link IssueTrackerProvider.get} returns.
    */
   detail?(id: string, signal: AbortSignal): Promise<TrackerIssueDetail | null>;
+  /**
+   * Reads the identity and state of the issue with this number or key, in
+   * one request to the provider and without its rendered body or comments,
+   * for a reference chip; null when it is absent. Optional: without it a
+   * reference is looked up with {@link IssueTrackerProvider.search}.
+   */
+  reference?(ref: string, signal: AbortSignal): Promise<TrackerIssueReference | null>;
   /**
    * Lists open issues carrying a label, most recently updated first, at most
    * 50. Optional: Task Sync needs it. The label is validated by

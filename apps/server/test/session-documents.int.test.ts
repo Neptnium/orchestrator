@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type {
   CreatedShareLink,
+  IssueReferenceLookup,
   IssueSearchResult,
   IssueTrackerSettings,
   Me,
@@ -10,7 +11,7 @@ import type {
   SessionDetail,
   SessionIssueDocument,
 } from '@app/protocol';
-import { SHARE_LINK_REDEEM_PATH } from '@app/protocol';
+import { MAX_ISSUE_REFERENCE_LOOKUPS, SHARE_LINK_REDEEM_PATH } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -318,6 +319,78 @@ it("carries what GitHub's own rendering resolved, asked with the full media type
     delete issue.bodyHtml;
     delete comment.bodyHtml;
     for (const pull of widgets.pulls) delete pull.bodyHtml;
+  }
+});
+
+it('resolves the references of a text in one request: identity only, capped, each issue read once', async () => {
+  const session = await issueSessionWithPullRequest();
+  const path = `/api/sessions/${session.id}/issues/lookup`;
+  // Twenty-nine issues, each with a rendering and comments a chip must never read.
+  const numbers = Array.from(
+    { length: MAX_ISSUE_REFERENCE_LOOKUPS - 1 },
+    (_, index) => 101 + index,
+  );
+  const indexed: FakeIssue[] = numbers.map((number, index) => ({
+    ...issue,
+    id: 20_000 + index,
+    number,
+    title: `Referenced issue ${String(number)}`,
+    state: index === 1 ? 'closed' : 'open',
+    ...(index === 1 ? { stateReason: 'not_planned' } : {}),
+    bodyHtml: '<p>Rendered.</p>',
+    comments: [{ id: 30_000 + index, body: 'A comment.' }],
+  }));
+  widgets.issues.push(...indexed);
+  const upstream = (from: number) =>
+    github.requests.slice(from).filter((request) => request.path.includes('/issues'));
+  try {
+    const before = github.requests.length;
+    const query = [...numbers, 999].map((number) => `ref=${String(number)}`).join('&');
+    const found = await owner.json<IssueReferenceLookup>('GET', `${path}?${query}`);
+    expect(found).toHaveLength(MAX_ISSUE_REFERENCE_LOOKUPS);
+    expect(found[0]).toEqual({
+      id: '101:20000',
+      key: '#101',
+      title: 'Referenced issue 101',
+      url: `${REPO}/issues/101`,
+      status: 'open',
+      provider: 'github',
+    });
+    expect(found[1]).toMatchObject({ key: '#102', status: 'closed', closedAs: 'not_planned' });
+    // A number that names nothing.
+    expect(found.at(-1)).toBeNull();
+
+    // One request to the provider per reference, and never its rendering or its comments.
+    const reads = upstream(before);
+    expect(reads).toHaveLength(MAX_ISSUE_REFERENCE_LOOKUPS);
+    for (const request of reads) {
+      expect(request.method).toBe('GET');
+      expect(request.path).toMatch(/\/issues\/\d+$/);
+      expect(request.headers.accept).toBe('application/vnd.github+json');
+    }
+    expect(new Set(reads.map((request) => request.path)).size).toBe(reads.length);
+
+    // Asked again (another reader, a re-render): answered from the cache.
+    const again = github.requests.length;
+    expect(await owner.json<IssueReferenceLookup>('GET', `${path}?${query}`)).toEqual(found);
+    expect(upstream(again)).toHaveLength(0);
+
+    // A hundred references at once are refused, not read.
+    const hundred = Array.from({ length: 100 }, (_, index) => `ref=${String(index + 1)}`).join('&');
+    const refusedFrom = github.requests.length;
+    expect((await owner.request('GET', `${path}?${hundred}`)).status).toBe(400);
+    expect((await owner.request('GET', path)).status).toBe(400);
+    expect((await owner.request('GET', `${path}?ref=not%20a%20ref`)).status).toBe(400);
+    expect(upstream(refusedFrom)).toHaveLength(0);
+
+    // A pull request's number is not an issue: its chip stays neutral.
+    const pull = widgets.pulls.at(-1)?.number ?? 0;
+    expect(await owner.json('GET', `${path}?ref=${String(pull)}&ref=42`)).toEqual([
+      null,
+      expect.objectContaining({ key: '#42', title: 'Fix the widget search' }),
+    ]);
+  } finally {
+    for (const added of indexed) widgets.issues.splice(widgets.issues.indexOf(added), 1);
   }
 });
 

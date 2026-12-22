@@ -46,6 +46,11 @@ when a `case` reads it.
   (`parseGeoJson`, `parseAsciiStl`): bounded, linear, returning numbers and
   plain strings. A library never gets the raw text, except KaTeX (run with
   `trust: false` and bounds) and Mermaid (in the frame).
+- **A chip never reads an issue whole.** The state and title of referenced
+  issues come from one batched lookup per document
+  (`documents/issue-lookup.ts`, identity only on the server), for
+  `MAX_EAGER_REFERENCES` distinct references on sight, shared by the texts
+  of one document (`ReferenceBudget`); the others resolve when pointed at.
 - **Heavy libraries are lazy chunks**: KaTeX, Leaflet, three.js, the emoji
   table; Mermaid is a script only the frame loads. Check the main chunk
   after adding a dependency.

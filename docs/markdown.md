@@ -50,7 +50,12 @@ where GitHub links them: the application asks GitHub for its own rendering
 of the text and uses what it resolved (number 12 opens the pull request
 when it is one; a number that names nothing stays text). An issue or pull
 request of the session's repository opens in the application; anything else
-opens on the provider. Inline code never links: `` `@name` `` stays code.
+opens on the provider. A chip's state and title are asked for all the
+references of a document in one request, which reads each issue's identity
+only (never its body or comments), for the first 30 distinct references;
+the others show their number and repository and are resolved when pointed
+at, for their preview. Opening an issue that lists a hundred others reads
+at most thirty identities. Inline code never links: `` `@name` `` stays code.
 
 Without GitHub's rendering (GitLab, an older server): `#12` and
 `owner/repo#12` link to the issue page by rule, `!12` to the merge request

@@ -206,3 +206,42 @@ export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
 
 /** Issue view of a session. */
 export type SessionIssueDocument = z.infer<typeof SessionIssueDocumentSchema>;
+
+/**
+ * Most issues one reference lookup resolves
+ * (`GET /api/sessions/:id/issues/lookup`): also the most references of one
+ * text whose chip is resolved when the text is shown.
+ */
+export const MAX_ISSUE_REFERENCE_LOOKUPS = 30;
+
+/**
+ * What a reference chip shows of an issue: its identity and state, and
+ * nothing a chip does not draw (no body, no comments).
+ */
+export const IssueReferenceSchema = TrackerIssueSummarySchema.extend({
+  /** Tracker kind; `gitlab` for an issue of a public GitLab project read without a connection. */
+  provider: z.enum([...IssueTrackerProviderSchema.options, 'gitlab']),
+  /** How a closed GitHub or GitLab issue was closed; absent when open or unknown. */
+  closedAs: z.enum(['completed', 'not_planned']).optional(),
+});
+
+/** Identity and state of a referenced issue. */
+export type IssueReference = z.infer<typeof IssueReferenceSchema>;
+
+/**
+ * Query field `ref` of the reference lookup, once or repeated: repository
+ * issue numbers and linked tracker keys, at most
+ * {@link MAX_ISSUE_REFERENCE_LOOKUPS}.
+ */
+export const IssueReferenceRefsSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? [value] : value),
+  z.array(IssueDocumentRefSchema.unwrap()).min(1).max(MAX_ISSUE_REFERENCE_LOOKUPS),
+);
+
+/** Results of the reference lookup, in request order; null for an issue that is absent or not readable. */
+export const IssueReferenceLookupSchema = z
+  .array(IssueReferenceSchema.nullable())
+  .max(MAX_ISSUE_REFERENCE_LOOKUPS);
+
+/** Results of the reference lookup. */
+export type IssueReferenceLookup = z.infer<typeof IssueReferenceLookupSchema>;

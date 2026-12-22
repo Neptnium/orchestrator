@@ -273,6 +273,47 @@ it("GitHub details ask for GitHub's rendering, anew, and say what it resolved", 
   }
 });
 
+it('GitHub references are one plain read each: identity and state, no rendering, no comments', async () => {
+  const raw = {
+    id: 3042,
+    number: 42,
+    title: 'Read this',
+    html_url: 'https://github.example/org/repo/issues/42',
+    state: 'closed',
+    state_reason: 'not_planned',
+    body: 'A long body the chip does not draw.',
+    comments: 12,
+  };
+  const request = vi.fn<Parameters<typeof githubIssues>[1]>().mockResolvedValueOnce(raw);
+  const tracker = githubIssues({ owner: 'org', name: 'repo' }, request);
+  expect(await tracker.reference?.('42', signal)).toEqual({
+    id: '42:3042',
+    key: '#42',
+    title: 'Read this',
+    url: 'https://github.example/org/repo/issues/42',
+    status: 'closed',
+    closedAs: 'not_planned',
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  const [, args] = request.mock.calls[0] ?? [];
+  expect(args).toMatchObject({ method: 'GET', path: '/issues/42' });
+  // The default representation, validated from the cache: never `body_html`.
+  expect(args).not.toHaveProperty('accept');
+  expect(args).not.toHaveProperty('conditional');
+
+  // A pull request answers the issue address too: it is not an issue.
+  request.mockResolvedValueOnce({ ...raw, state: 'open', pull_request: {} });
+  expect(await tracker.reference?.('42', signal)).toBeNull();
+  // Open: no closing reason.
+  request.mockResolvedValueOnce({ ...raw, state: 'open', state_reason: null });
+  expect(await tracker.reference?.('42', signal)).not.toHaveProperty('closedAs');
+  // Not a number: nothing is asked.
+  request.mockClear();
+  expect(await tracker.reference?.('ABC-1', signal)).toBeNull();
+  expect(await tracker.reference?.('0', signal)).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
 it('GitHub details without a rendering carry none', async () => {
   const request = vi.fn<Parameters<typeof githubIssues>[1]>().mockResolvedValueOnce({
     id: 3042,

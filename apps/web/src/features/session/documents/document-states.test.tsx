@@ -51,6 +51,8 @@ describe.each([
     // Issue 9 cannot be read: its chip keeps the repository and the neutral icon.
     const hrefs = [...ISSUES.map(({ ref }) => `${web}/${path(ref)}`), `${web}/${path('9')}`];
     const reads: string[] = [];
+    const requests: string[][] = [];
+    const opened: string[] = [];
     await renderApp({
       route: `/sessions/${base.id}`,
       streams: {
@@ -71,29 +73,45 @@ describe.each([
         },
       },
       respond: ({ pathname, searchParams }) => {
-        if (pathname !== `/api/sessions/${base.id}/issue`) return undefined;
-        const ref = searchParams.get('ref');
-        if (ref === null) return json(404, { message: 'This session has no linked issue' });
-        reads.push(ref);
-        const issue = ISSUES.find((candidate) => candidate.ref === ref);
-        if (issue === undefined) return json(404, { message: 'Issue not found' });
-        const { ref: _ref, ...rest } = issue;
-        return json(200, {
-          id: ref,
-          key: `#${ref}`,
-          url: `${web}/${path(ref)}`,
-          provider,
-          body: '',
-          labels: [],
-          assignees: [],
-          author: null,
-          createdAt: null,
-          updatedAt: null,
-          comments: [],
-          commentCount: 0,
-          readAt: '2026-12-22T10:00:00.000Z',
-          ...rest,
-        });
+        if (pathname === `/api/sessions/${base.id}/issue`) {
+          // The whole issue: read when its document is opened, never for a chip.
+          const ref = searchParams.get('ref');
+          if (ref === null) return json(404, { message: 'This session has no linked issue' });
+          opened.push(ref);
+          const issue = ISSUES.find((candidate) => candidate.ref === ref);
+          if (issue === undefined) return json(404, { message: 'Issue not found' });
+          const { ref: _ref, ...rest } = issue;
+          return json(200, {
+            id: ref,
+            key: `#${ref}`,
+            url: `${web}/${path(ref)}`,
+            provider,
+            body: '',
+            labels: [],
+            assignees: [],
+            author: null,
+            createdAt: null,
+            updatedAt: null,
+            comments: [],
+            commentCount: 0,
+            readAt: '2026-12-22T10:00:00.000Z',
+            ...rest,
+          });
+        }
+        // The chips ask for identity and state only, all of them in one request.
+        if (pathname !== `/api/sessions/${base.id}/issues/lookup`) return undefined;
+        const refs = searchParams.getAll('ref');
+        requests.push(refs);
+        reads.push(...refs);
+        return json(
+          200,
+          refs.map((ref) => {
+            const issue = ISSUES.find((candidate) => candidate.ref === ref);
+            if (issue === undefined) return null;
+            const { ref: _ref, ...rest } = issue;
+            return { id: ref, key: `#${ref}`, url: `${web}/${path(ref)}`, provider, ...rest };
+          }),
+        );
       },
     });
     const repository = new URL(web).pathname.replace(/^\//, '');
@@ -107,10 +125,13 @@ describe.each([
       expect(glyph?.getAttribute('class'), label).toContain(colour);
     }
     expect([...reads].sort()).toEqual(['2', '3', '4', '9']);
+    // Five links, four issues: one request, and no issue read whole for a chip.
+    expect(requests).toHaveLength(1);
+    expect(opened).toEqual([]);
     const unknown = named<HTMLAnchorElement>('main a', `Issue #9 ${repository}`);
     expect(unknown?.querySelector('svg')?.getAttribute('class')).toContain('text-ink-3');
 
-    // The tab and the header draw the same state, from the same read.
+    // Opening one reads that issue whole, once: the tab and the header draw its state.
     click(named<HTMLAnchorElement>('main a', 'Completed issue #3 Fixed it')!);
     const tab = await waitFor(() =>
       document.querySelector<HTMLAnchorElement>(
@@ -123,5 +144,6 @@ describe.each([
     );
     expect(header.parentElement?.textContent).toContain('Completed');
     expect(reads.filter((ref) => ref === '3')).toHaveLength(1);
+    expect(opened).toEqual(['3']);
   });
 });

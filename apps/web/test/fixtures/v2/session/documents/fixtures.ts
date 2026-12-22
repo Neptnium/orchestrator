@@ -4,7 +4,7 @@ import {
   SessionIssueDocumentSchema,
 } from '@app/protocol';
 import { makeEvent } from '../../../../fixtures.ts';
-import type { FixtureContribution, MockResponse } from '../../contracts.ts';
+import type { FixtureContribution, MockApiOptions, MockResponse } from '../../contracts.ts';
 import { error, json } from '../../responses.ts';
 import { speedTrapPullRequest } from '../panels/info/data.ts';
 import { sessionDetail, workerBySlug } from '../../shared/sessions.ts';
@@ -91,6 +91,55 @@ function issueResponse(
     default:
       return json(200, sampleIssue);
   }
+}
+
+/**
+ * Answers `GET /api/sessions/:id/issue`, with or without `?ref=`.
+ *
+ * @param ref - Another issue's number or key; null for the session's own.
+ * @param options - Mock options.
+ * @param sessionId - Session asked for.
+ * @returns The response.
+ */
+function issueAnswer(
+  ref: string | null,
+  options: Readonly<MockApiOptions>,
+  sessionId: string,
+): MockResponse {
+  const state = (
+    STATE_ISSUES as Partial<Record<number, (typeof STATE_ISSUES)[keyof typeof STATE_ISSUES]>>
+  )[Number(ref)];
+  if (options.documentStates === true && state !== undefined) {
+    return json(200, {
+      ...repositoryIssue,
+      id: `${ref ?? ''}:90${ref ?? ''}`,
+      key: `#${ref ?? ''}`,
+      url: `${statesRepository()}/issues/${ref ?? ''}`,
+      ...state,
+    });
+  }
+  if (options.documentIssue === 'markdown' && ref === '1') {
+    // The issue the GitHub-flavoured body refers to as `#1`.
+    return json(200, {
+      ...repositoryIssue,
+      id: '1:901101',
+      key: '#1',
+      title: 'Rendu Markdown : première issue',
+      url: 'https://git.example.com/you/cctf-2/issues/1',
+    });
+  }
+  return ref === '2'
+    ? json(
+        200,
+        options.beamVoiceLinks === true
+          ? {
+              ...repositoryIssue,
+              title: 'Review server configuration',
+              url: `${BEAM_VOICE_REPO}/issues/2`,
+            }
+          : repositoryIssue,
+      )
+    : issueResponse(sessionId, options.documentIssue);
 }
 
 /**
@@ -217,43 +266,25 @@ export default {
     {
       method: 'GET',
       path: /^\/api\/sessions\/([^/]+)\/issue$/,
-      respond: (request, options, match) => {
-        const ref = request.searchParams.get('ref');
-        const state = (
-          STATE_ISSUES as Partial<Record<number, (typeof STATE_ISSUES)[keyof typeof STATE_ISSUES]>>
-        )[Number(ref)];
-        if (options.documentStates === true && state !== undefined) {
-          return json(200, {
-            ...repositoryIssue,
-            id: `${ref}:90${ref}`,
-            key: `#${ref}`,
-            url: `${statesRepository()}/issues/${ref}`,
-            ...state,
-          });
-        }
-        if (options.documentIssue === 'markdown' && ref === '1') {
-          // The issue the GitHub-flavoured body refers to as `#1`.
-          return json(200, {
-            ...repositoryIssue,
-            id: '1:901101',
-            key: '#1',
-            title: 'Rendu Markdown : première issue',
-            url: 'https://git.example.com/you/cctf-2/issues/1',
-          });
-        }
-        return request.searchParams.get('ref') === '2'
-          ? json(
-              200,
-              options.beamVoiceLinks === true
-                ? {
-                    ...repositoryIssue,
-                    title: 'Review server configuration',
-                    url: `${BEAM_VOICE_REPO}/issues/2`,
-                  }
-                : repositoryIssue,
-            )
-          : issueResponse(decodeURIComponent(match[1]!), options.documentIssue);
-      },
+      respond: (request, options, match) =>
+        issueAnswer(request.searchParams.get('ref'), options, decodeURIComponent(match[1]!)),
+    },
+    {
+      // Identity and state of the issues a text refers to, in one request.
+      method: 'GET',
+      path: /^\/api\/sessions\/([^/]+)\/issues\/lookup$/,
+      respond: (request, options, match) =>
+        json(
+          200,
+          request.searchParams.getAll('ref').map((ref) => {
+            const answer = issueAnswer(ref, options, decodeURIComponent(match[1]!));
+            if (answer.status !== 200) return null;
+            const issue = SessionIssueDocumentSchema.parse(JSON.parse(answer.body));
+            if (issue.key.replace(/^#/, '') !== ref) return null;
+            const { id, key, title, url, status, provider, closedAs } = issue;
+            return { id, key, title, url, status, provider, ...(closedAs ? { closedAs } : {}) };
+          }),
+        ),
     },
     {
       method: 'GET',
