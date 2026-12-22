@@ -1,6 +1,5 @@
 import {
   ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
-  type OrganizationPolicy,
   type PolicySettings,
   SANDBOX_RESOURCE_TIERS,
   SANDBOX_TIER_RESOURCES,
@@ -10,6 +9,7 @@ import {
   type SandboxSettingKey,
   type SandboxSettingsUpdate,
   type SandboxSettingsView,
+  type SandboxSizeUpdate,
   SandboxIdleMinutesSchema,
   SandboxRegistrySchema,
 } from '@app/protocol';
@@ -33,8 +33,8 @@ import {
   policyQuery,
   sandboxSettingsKeys,
   sandboxSettingsQuery,
-  savePolicy,
   saveSandboxSettings,
+  saveSandboxSize,
 } from './api';
 import {
   checkCeiling,
@@ -237,7 +237,7 @@ function SizeForm({
   const [text, setText] = useState(() => tierText(settings.policy.sandboxResources));
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
   const save = useMutation({
-    mutationFn: (policy: OrganizationPolicy) => savePolicy(organizationId, policy),
+    mutationFn: (size: SandboxSizeUpdate) => saveSandboxSize(organizationId, size),
     onSuccess: (saved) => {
       client.setQueryData(sandboxSettingsKeys.policy(organizationId), saved);
       setFeedback({ error: false, message: 'Size saved.' });
@@ -263,21 +263,14 @@ function SizeForm({
       setFeedback({ error: true, message: 'Enter positive numbers, or leave a field empty.' });
       return;
     }
+    // Only the tiers go to the server, which keeps the rest of the policy.
     const tiers: Partial<Record<SandboxResourceTier, SandboxComputeTier>> = {};
     for (const { tier, resource, value } of values) {
       if (value === null || value === undefined) continue;
       tiers[tier] = { ...tiers[tier], [resource]: value };
     }
-    const {
-      default: _d,
-      autoApproveMax: _a,
-      approvalMax: _m,
-      ...caps
-    } = settings.policy.sandboxResources ?? {};
-    const sandboxResources = { ...caps, ...tiers };
-    const { sandboxResources: _previous, ...rest } = settings.policy;
     setFeedback(null);
-    save.mutate(Object.keys(sandboxResources).length === 0 ? rest : { ...rest, sandboxResources });
+    save.mutate(tiers);
   };
   const focusCeiling = (): void => {
     document.getElementById(CEILING_FIELD_ID)?.focus();

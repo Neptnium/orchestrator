@@ -53,7 +53,7 @@ export class ProjectSandboxImages {
   ): Promise<string> {
     const { id: sandboxId, image: base, image_source: source } = sandbox;
     if (source === null) return base;
-    const settings = await readSandboxSettings(this.db);
+    const settings = await readSandboxSettings(this.db, this.config);
     const refusal = sandboxImageRefusal(settings, source);
     if (refusal !== null) throw new SandboxImageError(refusal);
     const project = await this.db

@@ -902,7 +902,7 @@ export class AgentLoginsService {
         // A container a crashed attempt left behind has another token.
         await this.provider.remove(loginId, { removeVolume: false });
         const policies = await this.policies.layers(tx, row.probe_organization_id, true);
-        const sandboxSettings = await readSandboxSettings(tx);
+        const sandboxSettings = await readSandboxSettings(tx, this.config);
         await createSandbox(
           this.provider,
           {

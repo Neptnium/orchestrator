@@ -676,7 +676,7 @@ export class SandboxesService {
     lock: boolean,
   ) {
     const { layers, settings, session } = await this.policies.forSandbox(db, sandbox.id, lock);
-    const installation = await readSandboxSettings(db);
+    const installation = await readSandboxSettings(db, this.config);
     const violations = [
       ...projectPolicyViolations(layers, settings, this.config, installation),
       ...imagePolicyViolations(layers, sandbox.image_source),
@@ -1553,7 +1553,7 @@ export class SandboxesService {
               userId: sandbox.owner_id,
             },
             await this.policies.layers(tx, sandbox.organization_id, true),
-            (await readSandboxSettings(tx)).maxActive,
+            (await readSandboxSettings(tx, this.config)).maxActive,
             'wake',
           );
         } catch (error) {
@@ -1703,7 +1703,7 @@ export class SandboxesService {
       });
       if (requested) this.commands.notify(sandboxId);
     }
-    const { idleStopMinutes: minutes } = await readSandboxSettings(this.db);
+    const { idleStopMinutes: minutes } = await readSandboxSettings(this.db, this.config);
     for (const { sandboxId } of await idleCandidates(this.db, minutes)) {
       const requested = await this.db.transaction().execute(async (tx) => {
         const sandbox = await this.lockForEnd(tx, sandboxId, true);
@@ -1997,7 +1997,7 @@ export class SandboxesService {
           userId: sandbox.owner_id,
         },
         await this.policies.layers(tx, sandbox.organization_id, true),
-        (await readSandboxSettings(tx)).maxActive,
+        (await readSandboxSettings(tx, this.config)).maxActive,
         'wake',
       );
     } catch (error) {

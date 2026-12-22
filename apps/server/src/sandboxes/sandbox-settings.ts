@@ -3,7 +3,12 @@ import {
   INSTALLATION_SETTINGS,
   type InstallationSettings,
   type Me,
+  type OrganizationPolicy,
+  SANDBOX_RESOURCE_TIERS,
   SANDBOX_SETTING_KEYS,
+  type SandboxComputeTier,
+  SandboxResourceLimitsSchema,
+  type SandboxSizeUpdate,
   type SandboxComputeLimits,
   type SandboxProfile,
   type SandboxSettingKey,
@@ -18,8 +23,8 @@ import type { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
 import type { Db, DbOrTx } from '../db/database.js';
 import {
-  type InstallationSettingsSnapshot,
   lockInstallationSettings,
+  readImportedAreas,
   readInstallationSettings,
   sameSettingValue,
   writeInstallationSetting,
@@ -90,18 +95,64 @@ export function sandboxSettingsFrom(values: InstallationSettings): SandboxSettin
   };
 }
 
+/** The sandbox settings in effect, with where each comes from. */
+interface EffectiveSandboxSettings {
+  /** Every installation setting; the sandbox ones as they apply. */
+  values: InstallationSettings;
+  /** Where each sandbox setting's value comes from. */
+  origins: Record<SandboxSettingKey, SandboxSettingOrigin>;
+}
+
 /**
- * Reads the installation's sandbox settings from the store.
+ * Reads the sandbox settings in effect.
+ *
+ * @remarks
+ * The store decides a setting once the area is marked as imported, or once
+ * the setting was saved in the app or imported for good: the import's own
+ * rule (`environment-import.ts`). Before that (the import has not run on
+ * this database, or failed), the environment variable keeps deciding,
+ * never the registry default: an upgrade whose first import timed out keeps
+ * its limits.
+ * @param db - Database or transaction for the read.
+ * @param config - The configuration, for the environment's values.
+ * @returns The values and their origins.
+ */
+async function readEffective(db: DbOrTx, config: AppConfig): Promise<EffectiveSandboxSettings> {
+  const snapshot = await readInstallationSettings(db);
+  const imported = (await readImportedAreas(db)).has('sandboxes');
+  const environment = environmentSettings(config);
+  const values = { ...snapshot.values };
+  const origins = {} as Record<SandboxSettingKey, SandboxSettingOrigin>;
+  for (const key of SANDBOX_SETTING_KEYS) {
+    // A refused row reads as its default, and is shown as one.
+    const row = snapshot.invalid.includes(key) ? undefined : snapshot.stored.get(key);
+    if (imported || (row !== undefined && row.source !== 'environment')) {
+      origins[key] = row?.source ?? 'default';
+      continue;
+    }
+    (values as Record<SandboxSettingKey, unknown>)[key] = environment[key];
+    origins[key] = sameSettingValue(environment[key], INSTALLATION_SETTINGS[key].defaultValue)
+      ? 'default'
+      : 'environment';
+  }
+  return { values, origins };
+}
+
+/**
+ * Reads the installation's sandbox settings: from the store, or from the
+ * environment while the store does not decide them yet (see
+ * the remarks of `readEffective`).
  *
  * @remarks
  * Nothing is cached: Postgres is the source of truth, and a value saved on
  * Settings › Sandboxes applies to the next read on every server. Pass the
  * transaction when the settings must agree with other rows read in it.
  * @param db - Database or transaction for the read.
+ * @param config - The configuration, for the environment's values before the import.
  * @returns The sandbox settings.
  */
-export async function readSandboxSettings(db: DbOrTx): Promise<SandboxSettings> {
-  return sandboxSettingsFrom((await readInstallationSettings(db)).values);
+export async function readSandboxSettings(db: DbOrTx, config: AppConfig): Promise<SandboxSettings> {
+  return sandboxSettingsFrom((await readEffective(db, config)).values);
 }
 
 /**
@@ -124,7 +175,7 @@ export async function readSandboxSettingsAtStart(
   logger: JsonLogger,
 ): Promise<SandboxSettings> {
   try {
-    return await readSandboxSettings(db);
+    return await readSandboxSettings(db, config);
   } catch (error) {
     logger.warn('sandbox settings could not be read: the environment values apply', {
       error: error instanceof Error ? error.message : String(error),
@@ -140,23 +191,18 @@ function pick(values: InstallationSettings): SandboxSettingValues {
 }
 
 function view(
-  snapshot: InstallationSettingsSnapshot,
+  effective: EffectiveSandboxSettings,
   provider: string,
   canManage: boolean,
 ): SandboxSettingsView {
-  const origins = {} as Record<SandboxSettingKey, SandboxSettingOrigin>;
-  const variables = {} as Record<SandboxSettingKey, string>;
-  for (const key of SANDBOX_SETTING_KEYS) {
-    // A refused row reads as its default, and is shown as one.
-    const row = snapshot.invalid.includes(key) ? undefined : snapshot.stored.get(key);
-    origins[key] = row?.source ?? 'default';
-    variables[key] = INSTALLATION_SETTINGS[key].legacyVariable;
-  }
+  const variables = Object.fromEntries(
+    SANDBOX_SETTING_KEYS.map((key) => [key, INSTALLATION_SETTINGS[key].legacyVariable]),
+  ) as Record<SandboxSettingKey, string>;
   return {
-    values: pick(snapshot.values),
-    origins,
+    values: pick(effective.values),
+    origins: effective.origins,
     variables,
-    ceiling: sandboxSettingsFrom(snapshot.values).resourceMax,
+    ceiling: sandboxSettingsFrom(effective.values).resourceMax,
     provider,
     canManage,
   };
@@ -165,16 +211,18 @@ function view(
 /**
  * Reads the sandbox settings as Settings › Sandboxes shows them.
  * @param db - Database.
+ * @param config - The configuration, for the environment's values before the import.
  * @param provider - The sandbox provider's name.
  * @param canManage - Whether the caller may save them (an instance administrator).
  * @returns Each value with where it comes from, and the resolved ceiling.
  */
 export async function sandboxSettingsView(
   db: DbOrTx,
+  config: AppConfig,
   provider: string,
   canManage: boolean,
 ): Promise<SandboxSettingsView> {
-  return view(await readInstallationSettings(db), provider, canManage);
+  return view(await readEffective(db, config), provider, canManage);
 }
 
 /**
@@ -209,6 +257,7 @@ export function sandboxSettingsRefusals(values: SandboxSettingValues): string[] 
  * The route authorizes the caller (an instance administrator). The values
  * apply to the next read on every server: nothing is cached.
  * @param db - Database.
+ * @param config - The configuration, for the environment's values before the import.
  * @param user - The administrator saving.
  * @param update - The settings to change.
  * @param origin - Where the request came from, for the audit log.
@@ -218,6 +267,7 @@ export function sandboxSettingsRefusals(values: SandboxSettingValues): string[] 
  */
 export async function saveSandboxSettings(
   db: Db,
+  config: AppConfig,
   user: Pick<Me, 'id' | 'email'>,
   update: SandboxSettingsUpdate,
   origin: AuditOrigin,
@@ -225,7 +275,7 @@ export async function saveSandboxSettings(
 ): Promise<SandboxSettingsView> {
   return db.transaction().execute(async (tx) => {
     await lockInstallationSettings(tx);
-    const current = pick((await readInstallationSettings(tx)).values);
+    const current = pick((await readEffective(tx, config)).values);
     const next: SandboxSettingValues = { ...current, ...update };
     const refusals = sandboxSettingsRefusals(next);
     if (refusals.length > 0) {
@@ -247,6 +297,41 @@ export async function saveSandboxSettings(
         metadata: { settings: changed },
       });
     }
-    return view(await readInstallationSettings(tx), provider, true);
+    return view(await readEffective(tx, config), provider, true);
   });
+}
+
+/**
+ * Puts the size tiers saved on Settings › Sandboxes into a policy, keeping
+ * every other field, the disk and process caps included, as stored.
+ *
+ * @remarks
+ * Called by `OrganizationPoliciesService.replace` on the policy it read in
+ * its transaction, so a change another administrator made meanwhile to
+ * another field is kept.
+ * @param policy - The stored policy.
+ * @param size - The three tiers; a tier or resource left out inherits.
+ * @returns The policy to save.
+ * @throws HttpException 400 `invalid_sandbox_size` when the tiers are out of order.
+ */
+export function withSandboxSize(
+  policy: OrganizationPolicy,
+  size: SandboxSizeUpdate,
+): OrganizationPolicy {
+  const { sandboxResources, ...rest } = policy;
+  const limits: Record<string, SandboxComputeTier | number> = {};
+  for (const [field, value] of Object.entries(sandboxResources ?? {})) {
+    if (!(SANDBOX_RESOURCE_TIERS as readonly string[]).includes(field)) limits[field] = value;
+  }
+  for (const tier of SANDBOX_RESOURCE_TIERS) {
+    const value = size[tier];
+    if (value !== undefined && Object.keys(value).length > 0) limits[tier] = value;
+  }
+  const parsed = SandboxResourceLimitsSchema.safeParse(limits);
+  if (!parsed.success) {
+    throw apiError(400, parsed.error.issues[0]?.message ?? 'Invalid sandbox size', {
+      code: 'invalid_sandbox_size',
+    });
+  }
+  return Object.keys(parsed.data).length === 0 ? rest : { ...rest, sandboxResources: parsed.data };
 }

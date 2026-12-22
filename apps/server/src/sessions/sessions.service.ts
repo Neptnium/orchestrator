@@ -871,7 +871,7 @@ export class SessionsService {
       layers,
       settings,
       this.config,
-      await readSandboxSettings(tx),
+      await readSandboxSettings(tx, this.config),
     );
     requirePolicy(
       this.config.fakeAgentEnabled || settings === null
@@ -1078,7 +1078,7 @@ export class SessionsService {
       tx,
       { organizationId: project.organization_id, projectId: project.id, userId: sandbox.owner_id },
       policies,
-      (await readSandboxSettings(tx)).maxActive,
+      (await readSandboxSettings(tx, this.config)).maxActive,
       'join',
     );
     if (!sandbox.has_shared_sessions) {
@@ -1122,7 +1122,7 @@ export class SessionsService {
       // A standalone chat counts in the organization it is started in.
       { organizationId: organizationId ?? scopeOrganizationId, projectId, userId: ownerId },
       policies,
-      (await readSandboxSettings(tx)).maxActive,
+      (await readSandboxSettings(tx, this.config)).maxActive,
       'create',
     );
     await tx

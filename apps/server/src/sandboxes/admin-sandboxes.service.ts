@@ -151,7 +151,7 @@ export class AdminSandboxesService {
     const [rows, reachable, { profile }] = await Promise.all([
       this.select(organizationId, null, query.changesFor ?? []),
       this.reachable(),
-      readSandboxSettings(this.db),
+      readSandboxSettings(this.db, this.config),
     ]);
     const layers = new Map<string, Promise<PolicyLayers>>();
     const all = await Promise.all(rows.map((row) => this.toRow(row, layers, profile, viewerId)));

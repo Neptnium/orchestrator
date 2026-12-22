@@ -17,19 +17,24 @@ import {
   AdminSandboxListQuerySchema,
   IdSchema,
   type Me,
+  type PolicySettings,
   type SandboxSettingsView,
   SandboxSettingsUpdateSchema,
+  SandboxSizeUpdateSchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
+import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { apiError } from '../common/api-error.js';
 import { parseInput } from '../common/validation.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { selectedOrganization } from '../organizations/organization-access.js';
 import { AdminSandboxesService } from './admin-sandboxes.service.js';
-import { sandboxSettingsView, saveSandboxSettings } from './sandbox-settings.js';
+import { sandboxSettingsView, saveSandboxSettings, withSandboxSize } from './sandbox-settings.js';
 
 /**
  * Admin sandboxes API (docs/protocol.md, "Admin sandboxes"): the list for
@@ -45,6 +50,8 @@ export class AdminSandboxesController {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(DATABASE) private readonly db: Db,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
   ) {}
 
   /**
@@ -61,7 +68,7 @@ export class AdminSandboxesController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<SandboxSettingsView> {
     response.setHeader('Cache-Control', 'no-store');
-    return sandboxSettingsView(this.db, this.provider.name, user.admin === true);
+    return sandboxSettingsView(this.db, this.config, this.provider.name, user.admin === true);
   }
 
   /**
@@ -82,10 +89,46 @@ export class AdminSandboxesController {
   ): Promise<SandboxSettingsView> {
     return saveSandboxSettings(
       this.db,
+      this.config,
       user,
       parseInput(SandboxSettingsUpdateSchema, body),
       this.audit.origin(request),
       this.provider.name,
+    );
+  }
+
+  /**
+   * Saves the size tiers of an organization's policy from Settings ›
+   * Sandboxes. Only the tiers change, on the policy as stored when the save
+   * runs: another field changed meanwhile is kept. Audited as a policy update.
+   *
+   * @param id - Organization.
+   * @param user - Organization administrator (`organization.policies.manage`).
+   * @param body - `SandboxSizeUpdate`.
+   * @param request - For the audit origin.
+   * @returns The policy settings after the change.
+   * @throws HttpException 400 `invalid_sandbox_size` for tiers out of order, or a
+   *   tier above the server limit.
+   */
+  @Put('api/organizations/:id/policies/sandbox-size')
+  saveSize(
+    @Param('id') id: string,
+    @CurrentUser() user: Me,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<PolicySettings> {
+    const organizationId = parseInput(IdSchema, id);
+    const size = parseInput(SandboxSizeUpdateSchema, body);
+    return this.audit.audited(
+      {
+        action: 'organization.policy_update',
+        actor: userActor(user),
+        target: { kind: 'organization', id: organizationId },
+        organizationId,
+        origin: this.audit.origin(request),
+        metadata: { policyFields: ['sandboxResources'] },
+      },
+      () => this.policies.replace(user, organizationId, (stored) => withSandboxSize(stored, size)),
     );
   }
 

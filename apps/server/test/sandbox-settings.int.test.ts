@@ -2,10 +2,13 @@ import {
   GIB,
   type PolicySettings,
   SANDBOX_SETTINGS_ROUTE,
+  sandboxSizePolicyPath,
   SandboxSettingsViewSchema,
   type SandboxSettingsView,
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { readSandboxSettings } from '../src/sandboxes/sandbox-settings.js';
+import { testConfig } from './harness.js';
 import {
   createProject,
   createSession,
@@ -77,6 +80,33 @@ it('accepts 4 vCPU as the automatic maximum under a 4 vCPU ceiling (the case tha
   await test.api.json('PUT', path, {});
 });
 
+it('saves only the size tiers: a change made meanwhile to another policy field is kept', async () => {
+  const path = `/api/organizations/${organizationId}/policies`;
+  // The page read the policy, then another administrator changed other fields.
+  await test.api.json('PUT', path, {
+    requireHardenedSandbox: true,
+    sandboxResources: { pidsLimit: 256, default: { cpus: 1 } },
+  });
+  const saved = await test.api.json<PolicySettings>('PUT', sandboxSizePolicyPath(organizationId), {
+    autoApproveMax: { cpus: 4 },
+  });
+  expect(saved.policy).toEqual({
+    requireHardenedSandbox: true,
+    sandboxResources: { pidsLimit: 256, autoApproveMax: { cpus: 4 } },
+  });
+  // Out of order: refused, nothing changed.
+  const refused = await test.api.request('PUT', sandboxSizePolicyPath(organizationId), {
+    default: { cpus: 3 },
+    autoApproveMax: { cpus: 2 },
+  });
+  expect(refused.status).toBe(400);
+  expect((await test.api.json<PolicySettings>('GET', path)).policy).toEqual(saved.policy);
+  // Another member may not change it.
+  const other = await test.other.request('PUT', sandboxSizePolicyPath(organizationId), {});
+  expect(other.status).toBe(403);
+  await test.api.json('PUT', path, {});
+});
+
 it('raises the ceiling from the page, with no restart, and audits the change', async () => {
   const saved = SandboxSettingsViewSchema.parse(
     await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
@@ -143,4 +173,32 @@ it('keeps the saved values when the server restarts with other variables', async
   const view = await read();
   expect(view.values['sandboxes.resourceMax']).toEqual({ cpus: 8, memoryBytes: 16 * GIB });
   expect(view.values['sandboxes.maxRunning']).toBe(1);
+});
+
+it('uses the environment, never the default, while the import has not marked the area', async () => {
+  // As after an upgrade whose first import timed out: no mark, and only the
+  // largest sandbox saved in the app.
+  await test.db
+    .deleteFrom('installation_settings_imports')
+    .where('area', '=', 'sandboxes')
+    .execute();
+  await test.db
+    .deleteFrom('installation_settings')
+    .where('key', 'like', 'sandboxes.%')
+    .where('key', '<>', 'sandboxes.resourceMax')
+    .execute();
+  const environment = testConfig(test.database.url, {
+    ORCH_MAX_SANDBOXES: '7',
+    ORCH_SANDBOX_RESOURCE_MAX: JSON.stringify({ cpus: 6, memoryBytes: 6 * GIB }),
+  });
+  const settings = await readSandboxSettings(test.db, environment);
+  expect(settings.maxActive).toBe(7);
+  // A value saved in the app before the import still decides.
+  expect(settings.resourceMax).toEqual({ cpus: 8, memoryBytes: 16 * GIB });
+  const view = await read();
+  // This server's own environment: the harness's ORCH_MAX_SANDBOXES=100.
+  expect(view.values['sandboxes.maxRunning']).toBe(100);
+  expect(view.origins['sandboxes.maxRunning']).toBe('environment');
+  expect(view.values['sandboxes.idleStopMinutes']).toBe(45);
+  expect(view.origins['sandboxes.resourceMax']).toBe('user');
 });

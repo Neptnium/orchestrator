@@ -402,7 +402,7 @@ export class SessionHandoffService {
           userId: scope.userId,
         },
         await this.policies.layers(tx, scope.organizationId, true),
-        (await readSandboxSettings(tx)).maxActive,
+        (await readSandboxSettings(tx, this.config)).maxActive,
         'transfer',
         !INACTIVE_SANDBOX_STATUSES.includes(sandbox.status),
       );

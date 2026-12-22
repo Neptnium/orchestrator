@@ -80,9 +80,11 @@ upgraded from a release that read `ORCH_SANDBOX_CPUS`,
 `ORCH_SANDBOX_PIDS_LIMIT`, `ORCH_MAX_SANDBOXES`,
 `ORCH_SANDBOX_IDLE_STOP_MINUTES`, `ORCH_SANDBOX_PROFILE`,
 `ORCH_SANDBOX_ALLOWED_REGISTRIES` and `ORCH_SANDBOX_DOCKERFILE_BUILDS` keeps
-its values: the first start imports them, the page shows each as "From
-`<variable>`", and the variables are ignored from then on (a start logs a
-warning while one still differs). The server rechecks the approval maximum
+its values: the first start imports them, the page shows each as "Imported
+from `<variable>`", and the variables are ignored from then on (a start logs a
+warning while one still differs). Until that import has succeeded (it can
+time out at start-up and is tried again at the next start), each value not
+saved on the page keeps coming from its variable, never from the default. The server rechecks the approval maximum
 at approval and before applying.
 
 ## Providers and lifecycle

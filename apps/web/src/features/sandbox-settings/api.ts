@@ -1,8 +1,9 @@
 import {
-  type OrganizationPolicy,
   type PolicySettings,
   PolicySettingsSchema,
   SANDBOX_SETTINGS_ROUTE,
+  sandboxSizePolicyPath,
+  type SandboxSizeUpdate,
   type SandboxSettingsUpdate,
   type SandboxSettingsView,
   SandboxSettingsViewSchema,
@@ -67,14 +68,15 @@ export function policyQuery(organizationId: string) {
 }
 
 /**
- * Replaces an organization's policy.
+ * Saves the size tiers of an organization's policy. Only the tiers change:
+ * the server keeps every other field as it has it.
  * @param organizationId - The organization.
- * @param policy - The whole policy.
+ * @param size - The three tiers; a tier or resource left out inherits.
  * @returns The saved policy and its bounds.
  */
-export function savePolicy(
+export function saveSandboxSize(
   organizationId: string,
-  policy: OrganizationPolicy,
+  size: SandboxSizeUpdate,
 ): Promise<PolicySettings> {
-  return apiJson('PUT', policyPath(organizationId), PolicySettingsSchema, policy);
+  return apiJson('PUT', sandboxSizePolicyPath(organizationId), PolicySettingsSchema, size);
 }

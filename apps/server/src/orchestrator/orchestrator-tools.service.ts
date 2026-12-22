@@ -234,7 +234,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     }
     if (op !== 'create_worker') return null;
     if (code === 'sandbox_limit_reached') {
-      const { maxActive } = await readSandboxSettings(this.db);
+      const { maxActive } = await readSandboxSettings(this.db, this.config);
       return new ToolRefusal(
         'limit_reached',
         `The server already runs ${maxActive.toString()} sandboxes, its limit; stop a worker first.`,

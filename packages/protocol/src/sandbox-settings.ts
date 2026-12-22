@@ -4,6 +4,7 @@ import {
   type InstallationSettingKeyOf,
   InstallationSettingSourceSchema,
 } from './installation-settings.js';
+import { SandboxComputeTierSchema } from './organization-policies.js';
 import { SandboxComputeLimitsSchema } from './resource-requests.js';
 
 /** Settings page of sandbox compute: size, running at once, idle stop, isolation, images. */
@@ -96,3 +97,27 @@ export const SandboxSettingsUpdateSchema = SandboxSettingValuesSchema.partial();
 
 /** A change of sandbox settings, see {@link SandboxSettingsUpdateSchema}. */
 export type SandboxSettingsUpdate = z.infer<typeof SandboxSettingsUpdateSchema>;
+
+/**
+ * Path of `PUT`: the size tiers of an organization's policy, saved from the
+ * sandbox settings page. Only the three tiers change; the rest of the policy
+ * (disk and process caps included) is kept as the server has it.
+ * @param organizationId - The organization.
+ * @returns The API path.
+ */
+export function sandboxSizePolicyPath(organizationId: string): string {
+  return `/api/organizations/${organizationId}/policies/sandbox-size`;
+}
+
+/**
+ * Body of `PUT` {@link sandboxSizePolicyPath}: the three size tiers. A tier
+ * or a resource left out inherits (its value is cleared from the policy).
+ */
+export const SandboxSizeUpdateSchema = z.strictObject({
+  default: SandboxComputeTierSchema.optional(),
+  autoApproveMax: SandboxComputeTierSchema.optional(),
+  approvalMax: SandboxComputeTierSchema.optional(),
+});
+
+/** The size tiers being saved, see {@link SandboxSizeUpdateSchema}. */
+export type SandboxSizeUpdate = z.infer<typeof SandboxSizeUpdateSchema>;

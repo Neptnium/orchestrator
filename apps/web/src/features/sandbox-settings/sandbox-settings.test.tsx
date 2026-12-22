@@ -6,6 +6,7 @@ import {
   PolicySettingsSchema,
   SANDBOX_SETTINGS_PAGE_PATH,
   SANDBOX_SETTINGS_ROUTE,
+  sandboxSizePolicyPath,
   type SandboxSettingsView,
   SandboxSettingsViewSchema,
 } from '@app/protocol';
@@ -21,6 +22,7 @@ import {
 
 const page = SANDBOX_SETTINGS_PAGE_PATH;
 const policyPath = `/api/organizations/${team.id}/policies`;
+const sizePath = sandboxSizePolicyPath(team.id);
 const instanceAdmin = { organizationAccount: organizationAccount('owner', true) };
 
 afterEach(() => {
@@ -64,8 +66,10 @@ it('accepts 4 vCPU as the automatic maximum under a 4 vCPU server limit, and exp
     mock: instanceAdmin,
     respond: (request) => {
       if (request.pathname === SANDBOX_SETTINGS_ROUTE) return json(200, fourCpus);
+      if (request.pathname === sizePath && request.method === 'PUT') {
+        return json(200, { ...emptyPolicy, policy: { sandboxResources: request.body } });
+      }
       if (request.pathname !== policyPath) return undefined;
-      if (request.method === 'PUT') return json(200, { ...emptyPolicy, policy: request.body });
       return json(200, emptyPolicy);
     },
   });
@@ -79,8 +83,12 @@ it('accepts 4 vCPU as the automatic maximum under a 4 vCPU server limit, and exp
   click(button('Save size'));
   await waitFor(() => document.querySelector('[role=status]')?.textContent === 'Size saved.');
   expect(
-    app.requests.find(({ method, path }) => method === 'PUT' && path === policyPath)?.body,
-  ).toEqual({ sandboxResources: { autoApproveMax: { cpus: 4 } } });
+    app.requests.find(({ method, path }) => method === 'PUT' && path === sizePath)?.body,
+  ).toEqual({ autoApproveMax: { cpus: 4 } });
+  // The whole policy never goes back from the browser.
+  expect(app.requests.some(({ method, path }) => method === 'PUT' && path === policyPath)).toBe(
+    false,
+  );
 
   // Above the limit: refused before saving, with the way to raise it.
   typeInto(sizeInputs()[2]!, '5');

@@ -728,7 +728,7 @@ export class ProjectsService {
         const previous = projectSettingsOf(locked);
         const settings = applyProjectSettingsPatch(previous, patch);
         const layers = await this.policies.layers(tx, locked.organization_id, true);
-        const sandboxSettings = await readSandboxSettings(tx);
+        const sandboxSettings = await readSandboxSettings(tx, this.config);
         const existing = new Set(
           projectPolicyViolations(layers, previous, this.config, sandboxSettings).map((violation) =>
             JSON.stringify(violation),

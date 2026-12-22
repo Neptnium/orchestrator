@@ -2765,6 +2765,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `PATCH /api/settings/sign-in`                              | `instance`            | `instance.sso.manage`              |
 | `GET /api/settings/sandboxes`                              | `audit_filter`        | `sandboxes.read`                   |
 | `PUT /api/settings/sandboxes`                              | `instance`            | `instance.policies.manage`         |
+| `PUT /api/organizations/:id/policies/sandbox-size`         | `organization`        | `organization.policies.manage`     |
 | `GET /api/sessions`                                        | `project_filter`      | `session.read`                     |
 | `POST /api/sessions`                                       | `body_project`        | `session.create`                   |
 | `GET /api/sessions/:id`                                    | `session`             | `session.read`                     |
@@ -8598,6 +8599,18 @@ size tiers of the organization's policy. Schemas:
   400 `sandbox_settings_invalid`. Every server reads the store at each use,
   so a value applies without a restart; the job workers' concurrency
   (provisioning and stops) follows it at the next start.
+  Until the import has marked the `sandboxes` area, a setting that has no
+  row saved in the app or imported keeps the environment's value (origin
+  `environment`), never the default.
+- `PUT /api/organizations/:id/policies/sandbox-size`
+  (`organization.policies.manage`, resolver `organization`), body
+  `SandboxSizeUpdate` (`default`, `autoApproveMax`, `approvalMax`; a tier
+  or resource left out inherits): replaces only the three size tiers of the
+  policy as stored when the save runs, so a field another administrator
+  changed meanwhile, and the disk and process caps, are kept. Same checks
+  as the policy route (tier order, server limit, wake floor), audited as
+  `organization.policy_update` with `policyFields: ['sandboxResources']`;
+  answers the `PolicySettings`.
 
 ## Sandbox resource requests
 

@@ -66,7 +66,7 @@ export class SandboxRegistryService {
    * @throws ConflictException when the server has no encryption key.
    */
   async put(projectId: string, registry: string, credential: SandboxRegistryCredential) {
-    if (!(await readSandboxSettings(this.db)).allowedRegistries.has(registry)) {
+    if (!(await readSandboxSettings(this.db, this.config)).allowedRegistries.has(registry)) {
       throw new BadRequestException('The registry is not in the administrator’s allowlist');
     }
     const key = this.config.environmentKeys.current;

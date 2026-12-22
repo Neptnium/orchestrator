@@ -258,7 +258,7 @@ export class ResourceRequestsService {
       const layers = await this.policies.layers(tx, session.organization_id, true);
       const settings =
         session.settings === null ? null : ProjectSettingsSchema.parse(session.settings);
-      const installation = await readSandboxSettings(tx);
+      const installation = await readSandboxSettings(tx, this.config);
       const resolution = resolveSandboxTiers(layers, settings?.sandboxResources, installation);
       const tiers = requestTiers(resolution);
       const starting = sandboxResourcesFor(
@@ -718,7 +718,7 @@ export class ResourceRequestsService {
 
   private async limitRefusalForSandbox(tx: Tx, sandboxId: string, limits: SandboxComputeLimits) {
     const { layers, settings } = await this.policies.forSandbox(tx, sandboxId, true);
-    const installation = await readSandboxSettings(tx);
+    const installation = await readSandboxSettings(tx, this.config);
     const starting = sandboxResourcesFor(
       layers,
       settings?.sandboxResources,

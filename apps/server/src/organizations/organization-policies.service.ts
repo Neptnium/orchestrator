@@ -177,7 +177,7 @@ export class OrganizationPoliciesService {
         typeof policy !== 'function' ||
         JSON.stringify(next.sandboxResources) !== JSON.stringify(stored.sandboxResources)
       ) {
-        this.requireTiers(next, stored, (await readSandboxSettings(tx)).resourceMax);
+        this.requireTiers(next, stored, (await readSandboxSettings(tx, this.config)).resourceMax);
       }
       let replacement: OrganizationPolicy = alias
         ? {
@@ -268,7 +268,7 @@ export class OrganizationPoliciesService {
       .execute(async (tx) => {
         const id = organizationId ?? (await this.installationOrganization(tx));
         const layers = id === null ? [] : await this.layers(tx, id);
-        const sandbox = await readSandboxSettings(tx);
+        const sandbox = await readSandboxSettings(tx, this.config);
         const projects =
           id === null
             ? []

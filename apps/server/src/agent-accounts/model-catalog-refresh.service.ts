@@ -354,7 +354,7 @@ export class ModelCatalogRefreshService {
             tx,
             { ...scope, projectId: null },
             layers,
-            (await readSandboxSettings(tx)).maxActive,
+            (await readSandboxSettings(tx, this.config)).maxActive,
             'wake',
           );
         }
