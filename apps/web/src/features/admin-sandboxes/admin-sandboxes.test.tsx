@@ -131,6 +131,11 @@ describe('admin sandboxes page', () => {
     click(buttonNamed('Show details of pay-482-idempotency'));
     await settle();
     expect(hasText('Isolation')).toBe(true);
+    // The profile is the current policy's choice, not verified on the running sandbox.
+    expect(hasText('Policy profile')).toBe(true);
+    expect(document.body.textContent).toContain(
+      'a running sandbox keeps the profile it started with',
+    );
     expect(hasText('No Docker engine')).toBe(true);
     expect(hasText('Allowlist (3 hosts)')).toBe(true);
     expect(document.body.textContent).toContain('Injected: 2');

@@ -3,7 +3,7 @@ import type { InstallationSettingsArea } from './area.js';
 /** Sandbox settings: size, how many run at once, idle stop, isolation, project images. */
 export const sandboxesArea: InstallationSettingsArea<'sandboxes'> = {
   area: 'sandboxes',
-  servedFromStore: false,
+  servedFromStore: true,
   fromConfig: ({ sandbox }) => ({
     'sandboxes.defaultCpus': sandbox.cpus,
     'sandboxes.defaultMemoryBytes': sandbox.memoryBytes,

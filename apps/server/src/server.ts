@@ -41,6 +41,7 @@ import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { SessionHandoffService } from './sessions/session-handoff.service.js';
 import { runEnvironmentImport } from './settings/environment-import.js';
+import { readSandboxSettingsAtStart } from './sandboxes/sandbox-settings.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { ChatDeliveryService } from './notifications/chat-delivery.service.js';
@@ -128,7 +129,6 @@ export async function startServer(
   secretsProviders?: ExternalSecretsProviders,
 ): Promise<RunningServer> {
   registerConfigSecrets(config);
-  await sandboxProvider.checkPrerequisites?.(config.sandbox.profile);
   const resolveRunnerImage = sandboxProvider.resolveRunnerImage?.bind(sandboxProvider);
   if (resolveRunnerImage !== undefined) {
     const references = new Set([config.sandbox.image, config.sandbox.agentsImage]);
@@ -237,6 +237,16 @@ export async function startServer(
   }
   // Never stops the start: a failed import is logged and tried again next time.
   await runEnvironmentImport(db, config, logger.child('settings'));
+  try {
+    // The isolation is a setting (Settings › Sandboxes): checked once the store holds it.
+    const { profile } = await readSandboxSettingsAtStart(db, config, logger.child('sandboxes'));
+    await sandboxProvider.checkPrerequisites?.(profile);
+  } catch (error) {
+    await runnerTls.close(tlsServer).catch(() => undefined);
+    await app.close().catch(() => undefined);
+    await db.destroy().catch(() => undefined);
+    throw error;
+  }
   const servers = app.get(ServerInstances);
   await servers.register();
   await app.get(AuthService).seedAdmin();

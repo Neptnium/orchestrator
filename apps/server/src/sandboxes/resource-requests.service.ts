@@ -56,6 +56,7 @@ import {
 } from '../sandbox/sandbox-provider.js';
 import { sandboxResizeFloor } from '../sandbox/sandbox-resources.js';
 import { checkRunnerGrant, type RunnerGrant } from './runner-tokens.js';
+import { readSandboxSettings } from './sandbox-settings.js';
 
 type RequestRow = Selectable<ResourceRequestsTable>;
 type ResizeJob = JobPayloads['sandbox.resources'];
@@ -257,9 +258,15 @@ export class ResourceRequestsService {
       const layers = await this.policies.layers(tx, session.organization_id, true);
       const settings =
         session.settings === null ? null : ProjectSettingsSchema.parse(session.settings);
-      const resolution = resolveSandboxTiers(layers, settings?.sandboxResources, this.config);
+      const installation = await readSandboxSettings(tx, this.config);
+      const resolution = resolveSandboxTiers(layers, settings?.sandboxResources, installation);
       const tiers = requestTiers(resolution);
-      const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
+      const starting = sandboxResourcesFor(
+        layers,
+        settings?.sandboxResources,
+        this.config,
+        installation,
+      );
       const refusal = limitRefusal(input, resolution, starting);
       const alreadyGranted =
         limits?.cpus === input.cpus && limits.memoryBytes === input.memoryBytes;
@@ -711,10 +718,16 @@ export class ResourceRequestsService {
 
   private async limitRefusalForSandbox(tx: Tx, sandboxId: string, limits: SandboxComputeLimits) {
     const { layers, settings } = await this.policies.forSandbox(tx, sandboxId, true);
-    const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
+    const installation = await readSandboxSettings(tx, this.config);
+    const starting = sandboxResourcesFor(
+      layers,
+      settings?.sandboxResources,
+      this.config,
+      installation,
+    );
     return limitRefusal(
       limits,
-      resolveSandboxTiers(layers, settings?.sandboxResources, this.config),
+      resolveSandboxTiers(layers, settings?.sandboxResources, installation),
       starting,
     );
   }

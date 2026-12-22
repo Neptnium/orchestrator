@@ -105,6 +105,7 @@ export * from './share-links.js';
 export * from './task-sync.js';
 export * from './artifact-publications.js';
 export * from './sandbox-admin.js';
+export * from './sandbox-settings.js';
 export * from './kill-switch.js';
 export * from './installation-settings.js';
 export * from './network-settings.js';

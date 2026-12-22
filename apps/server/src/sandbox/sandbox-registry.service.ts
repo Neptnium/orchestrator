@@ -6,6 +6,7 @@ import {
   type SandboxRegistryCredential,
 } from '@app/protocol';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { readSandboxSettings, type SandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { openFor, sealFor } from '../environment/environment-cipher.js';
 
@@ -16,7 +17,7 @@ import { openFor, sealFor } from '../environment/environment-cipher.js';
  * @returns A user-facing refusal, or null when permitted.
  */
 export function sandboxImageRefusal(
-  config: AppConfig['sandbox'],
+  config: Pick<SandboxSettings, 'allowedRegistries' | 'dockerfileBuilds'>,
   source: ProjectSandboxImage,
 ): string | null {
   if (source.kind === 'dockerfile') {
@@ -65,7 +66,7 @@ export class SandboxRegistryService {
    * @throws ConflictException when the server has no encryption key.
    */
   async put(projectId: string, registry: string, credential: SandboxRegistryCredential) {
-    if (!this.config.sandbox.allowedRegistries.has(registry)) {
+    if (!(await readSandboxSettings(this.db, this.config)).allowedRegistries.has(registry)) {
       throw new BadRequestException('The registry is not in the administrator’s allowlist');
     }
     const key = this.config.environmentKeys.current;

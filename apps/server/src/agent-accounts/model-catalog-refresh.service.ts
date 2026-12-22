@@ -9,6 +9,7 @@ import { HttpException, Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
 import { checkQuotas, lockSandboxCapacity } from '../budgets/budget-accounting.js';
+import { readSandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
@@ -353,7 +354,7 @@ export class ModelCatalogRefreshService {
             tx,
             { ...scope, projectId: null },
             layers,
-            this.config.sandbox.maxActive,
+            (await readSandboxSettings(tx, this.config)).maxActive,
             'wake',
           );
         }
