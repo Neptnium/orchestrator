@@ -269,6 +269,25 @@ describe('a first start whose import fails', () => {
       expect(
         (await client.json<SignInSettings>('GET', SIGN_IN_SETTINGS_PATH)).sessionHours,
       ).toEqual({ value: 12, defaultValue: 720, source: 'environment' });
+      // A reset before the import must still give the default, not the
+      // environment's value.
+      const reset = await client.json<SignInSettings>('PATCH', SIGN_IN_SETTINGS_PATH, {
+        sessionHours: null,
+      });
+      expect(reset.sessionHours.value).toBe(720);
+      const afterReset = new ApiClient(started!.url);
+      expect((await afterReset.login()).status).toBe(200);
+      const longer = await other
+        .selectFrom('auth_sessions')
+        .select('expires_at')
+        .orderBy('created_at', 'desc')
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      expect((longer.expires_at.getTime() - Date.now()) / HOUR_MS).toBeGreaterThan(719);
+      const agentsReset = await client.json<AgentsSettings>('PATCH', AGENTS_SETTINGS_PATH, {
+        gatewayOnly: null,
+      });
+      expect(agentsReset.gatewayOnly.value).toBe(false);
     } finally {
       await started?.close();
       await other.destroy();

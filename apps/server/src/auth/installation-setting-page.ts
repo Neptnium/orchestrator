@@ -12,6 +12,8 @@ import { type AuditEntry, type AuditOrigin, userActor } from '../audit/audit-rec
 import { sql } from 'kysely';
 import type { DbOrTx, Tx } from '../db/database.js';
 import {
+  lockInstallationSettings,
+  readImportedAreas,
   resetInstallationSetting,
   sameSettingValue,
   writeInstallationSetting,
@@ -123,7 +125,11 @@ export type InstallationSettingChange = {
  *
  * @remarks
  * The caller has checked that the user may change the settings and parsed
- * each value with the route's own limits.
+ * each value with the route's own limits. A reset removes the setting's row
+ * once its area is imported. Before that, the environment would decide
+ * again without a row, so the default is saved as the admin's value instead
+ * (the import never overrides a value saved in the app). The settings lock
+ * is taken first, so another server's import cannot commit in between.
  * @param tx - The transaction.
  * @param userId - The administrator saving.
  * @param changes - The settings to change.
@@ -135,9 +141,17 @@ export async function saveInstallationSettings(
   userId: string,
   changes: readonly InstallationSettingChange[],
 ): Promise<void> {
+  await lockInstallationSettings(tx);
+  const imported = await readImportedAreas(tx);
   for (const change of changes) {
-    if (change.value === null) await resetInstallationSetting(tx, change.key);
-    else await writeInstallationSetting(tx, change.key, change.value, userId);
+    const { area, defaultValue } = installationSettingDefinition(change.key);
+    if (change.value !== null) {
+      await writeInstallationSetting(tx, change.key, change.value, userId);
+    } else if (imported.has(area)) {
+      await resetInstallationSetting(tx, change.key);
+    } else {
+      await writeInstallationSetting(tx, change.key, defaultValue as never, userId);
+    }
   }
 }
 
