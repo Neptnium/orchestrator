@@ -333,9 +333,11 @@ export function foldInstancePolicy(
  * @remarks
  * `instance_policy_defaults` is left as it is, and no longer read or written
  * by this version. A server of the previous version that still runs during
- * a rolling update, or after a rollback, applies it on top of the folded
- * policy, which changes nothing: the fold already holds the stricter value
- * of each field. The table goes in a later release.
+ * a rolling update applies it on top of the folded policy, which changes
+ * nothing: the fold already holds the stricter value of each field. (A new
+ * process of the previous version does not start once this migration has
+ * committed: going back means restoring a backup.) The table goes in a later
+ * release.
  *
  * What two extra-host allowlists both allow can take more rules than either
  * list (a wildcard of one covering many hosts of the other). A folded list

@@ -107,16 +107,26 @@ What changes:
 The migration stops, and the new version does not start, in one case: both
 layers limit the extra egress hosts, and what the two lists both allow takes
 more than the 100 rules a policy holds (a wildcard of one list can cover many
-hosts of the other). The error names the number of rules. Start the previous
+hosts of the other). The error names the number of rules. Nothing was
+committed: the migrations of a start run in one transaction, so the database
+is as it was and the previous version starts on it. Start the previous
 version, shorten one of the two lists in Settings, then upgrade again. A list
 of more than 100 rules is not written because a server of the previous
 version, still running during a rolling update, could not read the policy.
 
 During a rolling update, save policy changes once every server runs the new
 version: a server of the previous version still writes the instance defaults,
-which the new version no longer reads. A rollback keeps working: the previous
-version finds its `instance_policy_defaults` table unchanged, and applying it
-on top of the folded policy changes nothing.
+which the new version no longer reads. Servers of the previous version that
+are already running keep working once the migration has committed: they still
+find their `instance_policy_defaults` table, and applying it on top of the
+folded policy changes nothing.
+
+Going back after the migration has committed is another matter. A new process
+of the previous version does not start on the upgraded database: its migrator
+refuses the migration it does not know, before it reads any policy. Follow
+[Downgrade and recovery](#downgrade-and-recovery): stop every server, restore
+the pre-upgrade backup of Postgres, storage and secrets, then start the
+previous version. Policy changes saved after that backup are lost.
 
 One difference can show after the fold. If `ORCH_SANDBOX_CPUS` or
 `ORCH_SANDBOX_MEMORY_MB` was lowered below a tier the organization had already
