@@ -33,6 +33,12 @@ export const sandboxSettings: SandboxSettingsView = SandboxSettingsViewSchema.pa
     'sandboxes.resourceMax': resourceCeiling,
     'sandboxes.pidsLimit': 512,
     'sandboxes.maxRunning': 12,
+    // Moved from a member's budget at the upgrade (migration running-at-once).
+    'sandboxes.runningTotal': null,
+    'sandboxes.runningPerPerson': 2,
+    'sandboxes.runningPerProject': null,
+    'sandboxes.sessionsTotal': null,
+    'sandboxes.sessionsPerPerson': null,
     'sandboxes.idleStopMinutes': 30,
     'sandboxes.isolation': 'standard',
     'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'],
@@ -41,6 +47,7 @@ export const sandboxSettings: SandboxSettingsView = SandboxSettingsViewSchema.pa
   origins: origins({
     'sandboxes.resourceMax': 'imported',
     'sandboxes.maxRunning': 'imported',
+    'sandboxes.runningPerPerson': 'imported',
     'sandboxes.imageRegistries': 'imported',
     'sandboxes.idleStopMinutes': 'user',
   }),
@@ -48,6 +55,14 @@ export const sandboxSettings: SandboxSettingsView = SandboxSettingsViewSchema.pa
   ceiling: resourceCeiling,
   provider: 'docker',
   canManage: true,
+  policy: {
+    requireHardenedSandbox: false,
+    allowedImageRegistries: null,
+    allowDockerfileBuilds: null,
+    pidsLimit: null,
+    diskBytes: null,
+  },
+  disk: { capped: false, volumeBytes: null },
 });
 
 /** The same settings for an organization administrator: read only. */
@@ -66,9 +81,30 @@ export const sandboxSettingsDefaults: SandboxSettingsView = SandboxSettingsViewS
     ...sandboxSettings.values,
     'sandboxes.resourceMax': null,
     'sandboxes.maxRunning': 5,
+    'sandboxes.runningPerPerson': null,
     'sandboxes.idleStopMinutes': 0,
     'sandboxes.imageRegistries': [],
   },
   origins: origins({}),
   ceiling: { cpus: 2, memoryBytes: 2 * GIB },
+});
+
+/**
+ * The workspace policy refines every single-home control: it requires
+ * hardened sandboxes, narrows the registries, forbids Dockerfile builds and
+ * caps processes and disk, on Kubernetes with volume quotas. The page shows
+ * the values in effect, each marked as set by the policy.
+ */
+export const sandboxSettingsWithPolicy: SandboxSettingsView = SandboxSettingsViewSchema.parse({
+  ...sandboxSettings,
+  values: { ...sandboxSettings.values, 'sandboxes.dockerfileBuilds': true },
+  provider: 'kubernetes',
+  policy: {
+    requireHardenedSandbox: true,
+    allowedImageRegistries: ['ghcr.io'],
+    allowDockerfileBuilds: false,
+    pidsLimit: 256,
+    diskBytes: 20 * GIB,
+  },
+  disk: { capped: true, volumeBytes: 50 * GIB },
 });

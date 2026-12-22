@@ -6,11 +6,9 @@ import { sql } from 'kysely';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
-  budgetUsagePath,
   type CommandAccepted,
   type CreateProjectRequest,
   type CreateSessionRequest,
-  DEFAULT_BUDGET_SOFT_PERCENT,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   type EnsureOrchestratorRequest,
   type EventBody,
@@ -42,6 +40,7 @@ import {
   type SessionSummary,
   spawnedWorkerStatus,
   spawnGroups,
+  SANDBOX_SETTINGS_ROUTE,
 } from '@app/protocol';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -1117,32 +1116,20 @@ describe('orchestrator tools', () => {
 
   it('explains an organization sandbox quota when creating a worker', async () => {
     const { project, lead } = await startOrchestrator();
-    const { organization_id: organizationId } = await db
-      .selectFrom('projects')
-      .select('organization_id')
-      .where('id', '=', project.id)
-      .executeTakeFirstOrThrow();
-    const path = `${budgetUsagePath(organizationId)}/limits/organization/${organizationId}`;
-    const limits = {
-      monthlyTokens: null,
-      monthlyUsd: null,
-      softPercent: DEFAULT_BUDGET_SOFT_PERCENT,
-      concurrentSessions: null,
-      concurrentSandboxes: null,
-    };
-    await api.json('PUT', path, { ...limits, concurrentSandboxes: 1 }, [204]);
+    // Settings › Sandboxes › Running at once, where the organization's quota moved.
+    await api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.runningTotal': 1 });
     try {
       expect(await lead.ask(creation())).toEqual({
         status: 'error',
         error: {
           code: 'limit_reached',
           message:
-            'The organization concurrent sandbox quota is full (limit 1). Stop a session to free capacity.',
+            'Limit reached: 1 sandbox running at once, set on Settings › Sandboxes › Running at once. Stop a session to free capacity.',
         },
       });
       expect(await sessionIds(project.id, 'worker')).toEqual([]);
     } finally {
-      await api.json('PUT', path, limits, [204]);
+      await api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.runningTotal': null });
     }
   });
 

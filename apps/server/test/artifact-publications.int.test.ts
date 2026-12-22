@@ -13,6 +13,7 @@ import {
   PUBLISHED_ARTIFACT_PATH,
   PUBLISHED_ARTIFACT_VIEW_PATH,
   type Me,
+  organizationPublicLinksPath,
   type OrganizationRole,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -603,3 +604,40 @@ it('widens many links at once without exhausting the connection pool', async () 
     clearTimeout(timer);
   }
 }, 30_000);
+
+it('blocks the public links already shared for everyone while the Data page rule is off, and opens them again once it is on', async () => {
+  // What Settings › Data, "Public links", tells the owner (PUT …/policies/public-links).
+  const publisher = await account('member', 'Link publisher');
+  const member = await account('viewer', 'Signed-in member');
+  const anonymous = new ApiClient(test.server.url);
+  const project = await createProject(test.api, { visibility: 'public' });
+  const session = await createSession(test.api, { projectId: project.id, driver: 'fake' });
+  const artifactId = await artifact(session.id, '<p>Shared</p>', 4);
+  const path = artifactPublicationsPath(session.id);
+  const shared = ArtifactPublicationSecretSchema.parse(
+    await publisher.json('POST', path, { artifactId, audience: 'anyone' }),
+  );
+  const internal = ArtifactPublicationSecretSchema.parse(
+    await publisher.json('POST', path, { artifactId, audience: 'organization' }),
+  );
+  expect((await readPublic(anonymous, shared.token)).status).toBe(200);
+  expect((await readPublic(member, shared.token)).status).toBe(200);
+
+  const rule = organizationPublicLinksPath(organizationId);
+  await test.api.json('PUT', rule, { allowAnonymousArtifactLinks: false });
+  try {
+    // Off: the link already shared stops opening, for a visitor and for a
+    // signed-in member alike; no new one can be made; member links still open.
+    expect((await readPublic(anonymous, shared.token)).status).toBe(404);
+    expect((await readPublic(member, shared.token)).status).toBe(404);
+    expect((await publisher.request('POST', path, { artifactId, audience: 'anyone' })).status).toBe(
+      403,
+    );
+    expect((await readPublic(member, internal.token)).status).toBe(200);
+  } finally {
+    await test.api.json('PUT', rule, {});
+  }
+  // On again: the same link opens again while it is still valid.
+  expect((await readPublic(anonymous, shared.token)).status).toBe(200);
+  expect((await readPublic(member, shared.token)).status).toBe(200);
+});

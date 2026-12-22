@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   BUDGETS_SETTINGS_PAGE_PATH,
+  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   usageInsightsPath,
   instanceRepositoryGrantPath,
   organizationInvitationsPath,
@@ -411,16 +412,29 @@ describe('policy inheritance', () => {
             })
           : undefined,
     });
-    const layer = await waitFor(() =>
-      [...document.querySelectorAll('a')].find((link) =>
-        link.textContent.startsWith('Organization'),
-      ),
+    const layer = await waitFor(
+      () => document.querySelector('section[aria-labelledby="inheritance-title"] dl') ?? undefined,
     );
-    expect(layer.getAttribute('href')).toBe('/settings/organization/policies');
-    const value = (label: string) =>
-      [...layer.querySelectorAll('dt')].find((term) => term.textContent === label)
-        ?.nextElementSibling;
-    expect(value('Pull request review')?.textContent).toBe('Required');
+    const term = (label: string) =>
+      [...layer.querySelectorAll('dt')].find((item) => item.textContent === label);
+    const value = (label: string) => term(label)?.nextElementSibling;
+    // Each line opens the page that edits its field.
+    expect(
+      Object.fromEntries(
+        [...layer.querySelectorAll('dt a')].map((link) => [
+          link.textContent,
+          link.getAttribute('href'),
+        ]),
+      ),
+    ).toEqual({
+      Network: '/settings/network',
+      'Review enforced by the git host': SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+      'Approvals to merge': SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+      'Approval mode': '/settings/agents',
+      Agents: '/settings/agents',
+    });
+    expect(document.querySelector('a[href="/settings/organization/policies"]')).toBeNull();
+    expect(value('Review enforced by the git host')?.textContent).toBe('Required');
     expect(value('Approval mode')?.textContent).toBe('auto');
     const card = document.querySelector('section[aria-labelledby="inheritance-title"]');
     expect(card?.textContent).not.toContain('Instance');

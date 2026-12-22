@@ -15,6 +15,8 @@ import {
   type SandboxProfile,
   type SandboxSettingsUpdate,
   type SandboxSettingsView,
+  type OrganizationPolicy,
+  StoredOrganizationPolicySchema,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { type AuditOrigin, insertAuditEvent, userActor } from '../audit/audit-record.js';
@@ -22,7 +24,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { readInstallationEgressRulesOnce } from '../egress/installation-egress-rules.js';
 import type { ProjectRow } from '../db/schema.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
@@ -34,6 +36,9 @@ import {
   readSandboxSettings,
   requireIsolationPrerequisites,
   sandboxSettingsView,
+  requireDiskCapSupported,
+  requireExpectedRefinements,
+  withOneHome,
   writeSandboxSettings,
 } from './sandbox-settings.js';
 import { SandboxesService } from './sandboxes.service.js';
@@ -205,25 +210,92 @@ export class AdminSandboxesService {
    *   (see `writeSandboxSettings` and `requireIsolationPrerequisites`).
    */
   async saveSettings(
-    user: Pick<Me, 'id' | 'email'>,
+    user: Me,
     update: SandboxSettingsUpdate,
     origin: AuditOrigin,
   ): Promise<SandboxSettingsView> {
     await requireIsolationPrerequisites(update, this.provider);
-    return this.db.transaction().execute(async (tx) => {
+    requireDiskCapSupported(update, this.config);
+    // One transaction: a refused save (settings or policy) changes neither
+    // and records no audit event.
+    await this.db.transaction().execute(async (tx) => {
       const changed = await writeSandboxSettings(tx, this.config, user, update);
-      if (changed.length > 0) {
+      const policyFields = await this.foldPolicy(tx, user, update);
+      if (policyFields.length > 0) {
+        await insertAuditEvent(tx, {
+          action: 'organization.policy_update',
+          actor: userActor(user),
+          target: { kind: 'organization', id: policyFields.organizationId },
+          organizationId: policyFields.organizationId,
+          outcome: 'success',
+          origin,
+          metadata: { policyFields: [...policyFields], from: 'sandbox settings' },
+        });
+      }
+      if (changed.length > 0 || policyFields.length > 0) {
         await insertAuditEvent(tx, {
           action: 'settings.update',
           actor: userActor(user),
           target: { kind: 'instance', id: null },
           outcome: 'success',
           origin,
-          metadata: { settings: changed },
+          // Both changes: a value saved, and the policy refinement it replaced.
+          metadata: {
+            settings: changed,
+            ...(policyFields.length > 0 ? { policyFields: [...policyFields] } : {}),
+          },
         });
       }
-      return sandboxSettingsView(tx, this.config, this.provider.name, true);
     });
+    return sandboxSettingsView(this.db, this.config, this.provider.name, true);
+  }
+
+  /**
+   * Applies the policy part of a save of Settings › Sandboxes in its
+   * transaction, through the policy's own save (its locks and checks): the
+   * refinements the save folds are removed and the disk cap is set or
+   * removed. Nothing is written when the policy already holds the result.
+   * @param tx - The save's transaction.
+   * @param user - The instance administrator saving.
+   * @param update - The settings saved.
+   * @returns The policy fields changed, with the organization.
+   */
+  private async foldPolicy(
+    tx: Tx,
+    user: Me,
+    update: SandboxSettingsUpdate,
+  ): Promise<string[] & { organizationId: string | null }> {
+    const none = Object.assign([] as string[], { organizationId: null });
+    if (
+      (update.fold ?? []).length === 0 &&
+      update.diskBytes === undefined &&
+      update.removePolicyPidsLimit !== true
+    ) {
+      return none;
+    }
+    const row = await tx
+      .selectFrom('organizations')
+      .select(['id', 'policy'])
+      .orderBy('is_default', 'desc')
+      .executeTakeFirst();
+    if (row === undefined) return none;
+    const stored = StoredOrganizationPolicySchema.parse(row.policy);
+    const next = withOneHome(stored, update);
+    const fields = (Object.keys({ ...stored, ...next }) as (keyof OrganizationPolicy)[]).filter(
+      (field) => JSON.stringify(stored[field]) !== JSON.stringify(next[field]),
+    );
+    if (fields.length === 0) return none;
+    await this.policies.replace(
+      user,
+      null,
+      (current) => {
+        // Under the policy lock: what the page showed must still be so.
+        requireExpectedRefinements(current, update);
+        return withOneHome(current, update);
+      },
+      tx,
+    );
+    return Object.assign([...fields] as string[], { organizationId: row.id });
   }
 
   /**

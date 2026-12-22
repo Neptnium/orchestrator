@@ -84,14 +84,6 @@ export default [
         waitForAfter: '[role="dialog"]:has-text("Share with a team")',
       },
       {
-        // The top of the Policies page: the agent and model restrictions.
-        name: 'organization-policies',
-        route: `${base}/policies`,
-        mock: owner,
-        fullPage: false,
-        waitFor: 'input[name="restrictAgents"]',
-      },
-      {
         name: 'organization-invitations',
         route: `${base}/invitations`,
         mock: owner,

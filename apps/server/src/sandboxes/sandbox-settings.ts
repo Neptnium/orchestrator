@@ -5,6 +5,10 @@ import {
   type InstallationSettings,
   type Me,
   type OrganizationPolicy,
+  SANDBOX_FOLD_REFINEMENTS,
+  type SandboxFoldableKey,
+  type SandboxPolicyRefinements,
+  StoredOrganizationPolicySchema,
   SANDBOX_RESOURCE_TIERS,
   SANDBOX_SETTING_KEYS,
   type SandboxComputeTier,
@@ -22,6 +26,7 @@ import { apiError } from '../common/api-error.js';
 import type { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
 import type { Db, DbOrTx, Tx } from '../db/database.js';
+import { supportsCap } from '../organizations/policy-checks.js';
 import type { SandboxProvider } from '../sandbox/sandbox-provider.js';
 import {
   lockInstallationSettings,
@@ -217,12 +222,15 @@ function pick(values: InstallationSettings): SandboxSettingValues {
 
 function view(
   effective: EffectiveSandboxSettings,
+  policy: SandboxPolicyRefinements,
+  config: AppConfig,
   provider: string,
   canManage: boolean,
 ): SandboxSettingsView {
   const variables = Object.fromEntries(
     SANDBOX_SETTING_KEYS.map((key) => [key, INSTALLATION_SETTINGS[key].legacyVariable]),
   ) as Record<SandboxSettingKey, string>;
+  const capped = supportsCap(config, 'diskBytes');
   return {
     values: pick(effective.values),
     origins: effective.origins,
@@ -230,7 +238,123 @@ function view(
     ceiling: sandboxSettingsFrom(effective.values).resourceMax,
     provider,
     canManage,
+    policy,
+    disk: {
+      capped,
+      volumeBytes: capped ? config.sandbox.kubernetes.volumeMiB * 1024 ** 2 : null,
+    },
   };
+}
+
+/**
+ * Reads what the workspace policy adds on top of the server's sandbox
+ * settings: the fields of the former Policies page that Settings ›
+ * Sandboxes now edits from one control each.
+ * @param db - Database or transaction for the read.
+ * @returns The refinements; none when no organization exists yet.
+ */
+export async function readPolicyRefinements(db: DbOrTx): Promise<SandboxPolicyRefinements> {
+  // One organization per installation (organizations_singleton).
+  const row = await db
+    .selectFrom('organizations')
+    .select('policy')
+    .orderBy('is_default', 'desc')
+    .executeTakeFirst();
+  return refinementsOf(row === undefined ? {} : StoredOrganizationPolicySchema.parse(row.policy));
+}
+
+/**
+ * Gives what a policy adds on top of the server's sandbox settings.
+ * @param policy - The policy, as stored.
+ * @returns Its refinements; null (or false) where it sets nothing.
+ */
+export function refinementsOf(policy: OrganizationPolicy): SandboxPolicyRefinements {
+  return {
+    requireHardenedSandbox: policy.requireHardenedSandbox === true,
+    allowedImageRegistries: policy.allowedImageRegistries ?? null,
+    allowDockerfileBuilds: policy.allowDockerfileBuilds ?? null,
+    pidsLimit: policy.sandboxResources?.pidsLimit ?? null,
+    diskBytes: policy.sandboxResources?.diskBytes ?? null,
+  };
+}
+
+/**
+ * Refuses a fold made against a policy that changed since the page read it:
+ * the refinement of each folded setting must be the one the page showed
+ * (`expected`), or the save would clear a restriction nobody saw.
+ *
+ * @remarks
+ * Called on the policy read under its lock, inside the save's transaction.
+ * @param current - The policy as stored now.
+ * @param update - The save.
+ * @throws HttpException 409 `sandbox_policy_changed`.
+ */
+export function requireExpectedRefinements(
+  current: OrganizationPolicy,
+  update: SandboxSettingsUpdate,
+): void {
+  const now = refinementsOf(current);
+  const changed = (update.fold ?? []).some((key) => {
+    const field = SANDBOX_FOLD_REFINEMENTS[key];
+    return JSON.stringify(now[field]) !== JSON.stringify(update.expected?.[field] ?? null);
+  });
+  if (changed) {
+    throw apiError(
+      409,
+      'The workspace policy changed since this page was read: reload it to see what applies now.',
+      { code: 'sandbox_policy_changed' },
+    );
+  }
+}
+
+/**
+ * Gives the policy a save of Settings › Sandboxes leaves: the refinement of
+ * each setting the save lists in `fold` (and saves) is removed, so the value
+ * saved is the value in effect, and the disk cap is set or removed. A save
+ * without `fold` leaves every refinement as stored.
+ * @param stored - The policy as stored.
+ * @param update - The settings saved.
+ * @returns The policy to store.
+ */
+export function withOneHome(
+  stored: OrganizationPolicy,
+  update: SandboxSettingsUpdate,
+): OrganizationPolicy {
+  const folded = (key: SandboxFoldableKey) =>
+    (update.fold ?? []).includes(key) && update[key] !== undefined;
+  const next: OrganizationPolicy = { ...stored };
+  if (folded('sandboxes.isolation')) delete next.requireHardenedSandbox;
+  if (folded('sandboxes.imageRegistries')) delete next.allowedImageRegistries;
+  if (folded('sandboxes.dockerfileBuilds')) delete next.allowDockerfileBuilds;
+  const resources = { ...next.sandboxResources };
+  if (folded('sandboxes.pidsLimit') || update.removePolicyPidsLimit === true) {
+    delete resources.pidsLimit;
+  }
+  if (update.diskBytes !== undefined) {
+    if (update.diskBytes === null) delete resources.diskBytes;
+    else resources.diskBytes = update.diskBytes;
+  }
+  if (Object.keys(resources).length === 0) delete next.sandboxResources;
+  else next.sandboxResources = resources;
+  return next;
+}
+
+/**
+ * Refuses a disk cap the sandbox provider cannot enforce (Docker, or
+ * Kubernetes without volume quotas): with one, every session would be
+ * refused. Removing a cap (null) stays allowed.
+ * @param update - The settings saved.
+ * @param config - The configuration: the provider.
+ * @throws HttpException 400 `sandbox_disk_cap_unsupported`.
+ */
+export function requireDiskCapSupported(update: SandboxSettingsUpdate, config: AppConfig): void {
+  if (update.diskBytes === undefined || update.diskBytes === null) return;
+  if (supportsCap(config, 'diskBytes')) return;
+  throw apiError(
+    400,
+    'This sandbox provider cannot enforce a disk cap: leave it empty (Kubernetes with volume quotas can).',
+    { code: 'sandbox_disk_cap_unsupported' },
+  );
 }
 
 /**
@@ -247,7 +371,18 @@ export async function sandboxSettingsView(
   provider: string,
   canManage: boolean,
 ): Promise<SandboxSettingsView> {
-  return view(await readEffective(db, config), provider, canManage);
+  // The settings and the policy from one snapshot: the page never shows a
+  // combination that was never in effect (a fold commits both at once).
+  const read = async (tx: DbOrTx) =>
+    view(
+      await readEffective(tx, config),
+      await readPolicyRefinements(tx),
+      config,
+      provider,
+      canManage,
+    );
+  if (db.isTransaction) return read(db);
+  return db.transaction().setIsolationLevel('repeatable read').execute(read);
 }
 
 /**

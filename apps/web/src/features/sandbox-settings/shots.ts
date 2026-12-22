@@ -4,6 +4,7 @@ import { organizationAccount } from '../../../test/fixtures/v2/organizations/dat
 import {
   sandboxSettingsDefaults,
   sandboxSettingsReadOnly,
+  sandboxSettingsWithPolicy,
 } from '../../../test/fixtures/v2/sandbox-settings/data';
 
 const page = SANDBOX_SETTINGS_PAGE_PATH;
@@ -23,6 +24,34 @@ export default [
         fullPage: true,
         mock: { ...instanceAdmin, sandboxTiers: 'set' },
         waitFor: size,
+      },
+      {
+        // One home: each control shows the value in effect, the policy's when it decides.
+        name: 'sandbox-settings-policy',
+        route: page,
+        mock: { ...instanceAdmin, sandboxSettings: sandboxSettingsWithPolicy, sandboxTiers: 'set' },
+        waitFor: size,
+        hover: 'form[aria-label="Isolation"] select',
+      },
+      {
+        // The tier order, checked before saving.
+        name: 'sandbox-settings-order',
+        route: page,
+        viewports: ['desktop'],
+        mock: { ...instanceAdmin, sandboxTiers: 'empty' },
+        waitFor: size,
+        fills: [
+          ['input[name="default.cpus"]', '4'],
+          [size, '2'],
+        ],
+      },
+      {
+        // Running at once: the limits moved from the budgets, sessions under Advanced.
+        name: 'sandbox-settings-running',
+        route: page,
+        mock: { ...instanceAdmin, sandboxTiers: 'set' },
+        waitFor: size,
+        clicks: ['summary:has-text("Advanced · sessions")'],
       },
       {
         // The case that started the settings plan: a value equal to the

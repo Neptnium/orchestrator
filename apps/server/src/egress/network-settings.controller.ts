@@ -3,6 +3,7 @@ import {
   type EgressRule,
   formatEgressRule,
   type InstallationAllowedHosts,
+  INSTALLATION_SETTINGS,
   installationSettingDefinition,
   type Me,
   NETWORK_SETTINGS_PATH,
@@ -127,7 +128,7 @@ export class NetworkSettingsController {
       builtInHosts: [...DEFAULT_EGRESS_ALLOWLIST],
       source,
       updatedAt: updatedAt?.toISOString() ?? null,
-      legacyVariable: definition.legacyVariable,
+      legacyVariable: INSTALLATION_SETTINGS[KEY].legacyVariable,
     };
   }
 }

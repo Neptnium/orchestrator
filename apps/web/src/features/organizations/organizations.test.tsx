@@ -10,7 +10,6 @@ import {
   ORGANIZATIONS_API_PATH,
   ORGANIZATION_DATA_SETTINGS_PATH,
   SAML_PROVIDERS_PATH,
-  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   SSO_OPTIONS_PATH,
   SSO_PROVIDERS_PATH,
   organizationInvitationsPath,
@@ -74,183 +73,6 @@ function input(label: string) {
 }
 
 describe('organization settings', () => {
-  it('saves organization policy and shows projects blocked by it', async () => {
-    const path = `/api/organizations/${team.id}/policies`;
-    let saved = false;
-    const blocked = {
-      id: team.id,
-      name: 'Blocked project',
-      violations: [
-        {
-          scope: 'organization',
-          policy: 'requireHardenedSandbox',
-          field: 'sandbox.hardened',
-          message: 'The organization policy requires hardened sandboxes.',
-        },
-      ],
-    };
-    // Set on Network and Source control: this page sends them back as they are.
-    const elsewhere = {
-      requireRestrictedEgress: true,
-      allowedExtraHosts: [],
-      allowedMcpServers: [],
-      requirePullRequestReview: true,
-      approvalsToMerge: 2,
-    };
-    const app = await renderApp({
-      route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('admin') },
-      respond: ({ method, pathname }) => {
-        if (pathname !== path) return undefined;
-        if (method === 'PUT') saved = true;
-        return json(200, {
-          policy: saved ? { ...elsewhere, requireHardenedSandbox: true } : elsewhere,
-          instanceDefaults: {},
-          affectedProjects: saved ? [blocked] : [],
-        });
-      },
-    });
-    await waitFor(() => hasText('All project settings comply.'));
-    expect(hasText('Limit agent execution modes')).toBe(false);
-    const hardened = document.querySelector<HTMLInputElement>(
-      'input[name="requireHardenedSandbox"]',
-    );
-    if (hardened === null) throw new Error('Missing hardened sandbox checkbox');
-    click(hardened);
-    click(button('Save policies'));
-    await waitFor(() => hasText('Blocked project') && hasText('Policies saved.'));
-    expect(app.requests).toContainEqual({
-      method: 'PUT',
-      path,
-      body: { ...elsewhere, requireHardenedSandbox: true },
-    });
-  });
-
-  it('leaves the sandbox size, network and merge settings to their pages, and links to them', async () => {
-    await renderApp({
-      route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('owner') },
-      respond: ({ pathname }) =>
-        pathname === `/api/organizations/${team.id}/policies`
-          ? json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] })
-          : undefined,
-    });
-    await waitFor(() => hasText('All project settings comply.'));
-    for (const name of ['restrictEgress', 'projectHosts', 'restrictMcp', 'requireReview']) {
-      expect(document.querySelector(`input[name="${name}"]`), name).toBeNull();
-    }
-    expect(field('Approvals to merge')).toBeNull();
-    // The size tiers are on Sandboxes; the policy's disk and process caps stay.
-    expect(document.querySelector('input[name="default.cpus"]')).toBeNull();
-    expect(hasText('Automatic approval maximum')).toBe(false);
-    expect(field('Disk (GiB)')).not.toBeNull();
-    expect(field('Processes (PIDs)')).not.toBeNull();
-    const moved = document.querySelector('main section[aria-label="Moved settings"]');
-    expect(
-      Array.from(moved?.querySelectorAll('li') ?? [], (item) => item.textContent.trim()),
-    ).toEqual([
-      'Sandbox size: Sandboxes',
-      'Restricted egress, Hosts projects add, MCP servers: Network',
-      'Review before merging, Approvals to merge: Source control',
-    ]);
-    expect(named('main a', 'Network')?.getAttribute('href')).toBe('/settings/network');
-    expect(named('main a', 'Source control')?.getAttribute('href')).toBe(
-      SOURCE_CONTROL_SETTINGS_PAGE_PATH,
-    );
-  });
-
-  it('saves the disk and process caps, and keeps the size tiers set on Sandboxes', async () => {
-    const path = `/api/organizations/${team.id}/policies`;
-    const tiers = { default: { cpus: 2 }, autoApproveMax: { cpus: 4 } };
-    const app = await renderApp({
-      route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('owner') },
-      respond: ({ pathname }) =>
-        pathname === path
-          ? json(200, {
-              policy: { sandboxResources: { ...tiers, diskBytes: 8 * 1024 ** 3 } },
-              instanceDefaults: {},
-              affectedProjects: [],
-            })
-          : undefined,
-    });
-    const disk = await waitFor(() => input('Disk (GiB)'));
-    expect(disk.value).toBe('8');
-    typeInto(disk, '');
-    typeInto(input('Processes (PIDs)'), '512');
-    click(button('Save policies'));
-    await waitFor(() => hasText('Policies saved.'));
-    expect(app.requests).toContainEqual({
-      method: 'PUT',
-      path,
-      body: { sandboxResources: { ...tiers, pidsLimit: 512 } },
-    });
-  });
-
-  it('saves only its own fields on the policy as it is when saving, not as it was loaded', async () => {
-    // Review of #275: another administrator saves merge rules and a size
-    // tier while this page is open; its save must not put the old ones back.
-    const path = `/api/organizations/${team.id}/policies`;
-    let stored: Record<string, unknown> = {
-      approvalsToMerge: 1,
-      sandboxResources: { default: { cpus: 2 }, pidsLimit: 256 },
-    };
-    const app = await renderApp({
-      route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('owner') },
-      respond: ({ pathname, method, body }) => {
-        if (pathname !== path) return undefined;
-        if (method === 'PUT') stored = body as Record<string, unknown>;
-        return json(200, { policy: stored, instanceDefaults: {}, affectedProjects: [] });
-      },
-    });
-    await waitFor(() => input('Processes (PIDs)'));
-    // Saved elsewhere since the page loaded.
-    stored = {
-      approvalsToMerge: 3,
-      sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 256 },
-    };
-    click(document.querySelector<HTMLInputElement>('input[name="requireHardenedSandbox"]')!);
-    typeInto(input('Processes (PIDs)'), '512');
-    click(button('Save policies'));
-    await waitFor(() => hasText('Policies saved.'));
-    const puts = app.requests.filter(({ method }) => method === 'PUT');
-    expect(puts).toEqual([
-      {
-        method: 'PUT',
-        path,
-        body: {
-          approvalsToMerge: 3,
-          sandboxResources: { default: { cpus: 4 }, autoApproveMax: { cpus: 6 }, pidsLimit: 512 },
-          requireHardenedSandbox: true,
-        },
-      },
-    ]);
-    // Read again right before the write.
-    const reads = app.requests.filter(
-      ({ method, path: read }) => method === 'GET' && read === path,
-    );
-    expect(reads.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it('keeps a saved disk byte count when the policy is saved unchanged', async () => {
-    // From the removed PolicyResourceFields test: GiB text must give back the same bytes.
-    const path = `/api/organizations/${team.id}/policies`;
-    const sandboxResources = { diskBytes: 1000 * 1024 ** 2 + 7, pidsLimit: 256 };
-    const app = await renderApp({
-      route: `${general}/policies`,
-      mock: { organizationAccount: organizationAccount('owner') },
-      respond: ({ pathname }) =>
-        pathname === path
-          ? json(200, { policy: { sandboxResources }, instanceDefaults: {}, affectedProjects: [] })
-          : undefined,
-    });
-    await waitFor(() => input('Disk (GiB)'));
-    click(button('Save policies'));
-    await waitFor(() => hasText('Policies saved.'));
-    expect(app.requests).toContainEqual({ method: 'PUT', path, body: { sandboxResources } });
-  });
-
   it('renames the deployment organization without a switcher or lifecycle controls', async () => {
     const app = await renderApp({
       route: general,
@@ -801,8 +623,6 @@ describe('settings permissions', () => {
       dailyTokens: null,
       dailyUsd: null,
       softPercent: 80,
-      concurrentSessions: 4,
-      concurrentSandboxes: 4,
     };
     const insights = usageInsights({ preset: '30d' });
     const app = await renderApp({
@@ -858,27 +678,37 @@ describe('settings permissions', () => {
       'Usage and budgets',
       'Audit log',
       'Source control',
+      // What may run and Public links: an admin may change the policy.
+      'Agents and models',
+      'Data',
     ]) {
       expect(named(links, label)).not.toBeNull();
     }
-    for (const label of ['Sign-in', 'Agents and models']) {
+    for (const label of ['Sign-in', 'Policies']) {
       expect(named(links, label)).toBeNull();
     }
   });
 
   it.each([
-    ['/settings/sso', [SSO_OPTIONS_PATH, SSO_PROVIDERS_PATH]],
-    ['/settings/model-routing', [MODEL_ROUTING_SETTINGS_PATH]],
-  ] as const)('protects the direct %s route from organization admins', async (route, paths) => {
-    const app = await renderApp({
-      route,
-      mock: { organizationAccount: organizationAccount('admin') },
-    });
-    expect(app.requests.some(({ path }) => paths.some((restricted) => restricted === path))).toBe(
-      false,
-    );
-    expect(hasText('Only an admin')).toBe(true);
-  });
+    ['/settings/sso', [SSO_OPTIONS_PATH, SSO_PROVIDERS_PATH], 'Only an admin'],
+    [
+      '/settings/model-routing',
+      [MODEL_ROUTING_SETTINGS_PATH],
+      'The server administrator sets model access and routing.',
+    ],
+  ] as const)(
+    'protects the direct %s route from organization admins',
+    async (route, paths, note) => {
+      const app = await renderApp({
+        route,
+        mock: { organizationAccount: organizationAccount('admin') },
+      });
+      expect(app.requests.some(({ path }) => paths.some((restricted) => restricted === path))).toBe(
+        false,
+      );
+      expect(hasText(note)).toBe(true);
+    },
+  );
 
   it.each([
     ['notifications', 'Notifications', 'notifications/chat'],

@@ -88,17 +88,21 @@ export function checkCeiling(
 /**
  * Says where a server setting's value comes from.
  * @param origin - The origin the server reports.
- * @param variable - The environment variable the setting replaced.
+ * @param variable - The environment variable the setting replaced, or null when it had none.
  * @returns A short sentence.
  */
-export function originText(origin: SandboxSettingOrigin, variable: string): string {
+export function originText(origin: SandboxSettingOrigin, variable: string | null): string {
   switch (origin) {
     case 'default':
       return 'Default value.';
     case 'imported':
-      return `Imported from ${variable} when the server was upgraded.`;
+      // A setting without a variable was moved by a migration: the limits
+      // running at once came from the budgets and the policy.
+      return variable === null
+        ? 'Set from the budgets and the policy when the server was upgraded: check it.'
+        : `Imported from ${variable} when the server was upgraded.`;
     case 'environment':
-      return `From ${variable}.`;
+      return `From ${variable ?? 'the environment'}.`;
     case 'user':
       return 'Set on this page.';
   }
@@ -148,4 +152,39 @@ export function inheritedTiers(
     autoApproveMax: tier(automatic),
     approvalMax: tier((resource) => ceiling[resource]),
   };
+}
+
+const TIER_ORDER = ['default', 'autoApproveMax', 'approvalMax'] as const;
+
+/** How a tier is named in a message about the one above it. */
+const TIER_NAMES: Record<keyof TierDraft, string> = {
+  default: 'the starting size',
+  autoApproveMax: 'the automatic maximum',
+  approvalMax: 'the approval maximum',
+};
+
+/**
+ * Checks a typed tier against the nearest lower tier that is typed too, as
+ * the server does before it saves: a new sandbox's size is at most what an
+ * agent gets without asking, which is at most what it gets with approval.
+ * @param draft - The amounts typed in the tier fields.
+ * @param tier - The tier of the field.
+ * @param resource - CPU or memory.
+ * @returns The message under the field, or null when the order holds.
+ */
+export function tierOrderError(
+  draft: TierDraft,
+  tier: keyof TierDraft,
+  resource: SizeResource,
+): string | null {
+  const value = draft[tier][resource];
+  if (value === undefined) return null;
+  for (const lower of TIER_ORDER.slice(0, TIER_ORDER.indexOf(tier)).reverse()) {
+    const below = draft[lower][resource];
+    if (below === undefined) continue;
+    return value < below
+      ? `Must be at least ${TIER_NAMES[lower]} (${shownAmount(resource, below)}).`
+      : null;
+  }
+  return null;
 }

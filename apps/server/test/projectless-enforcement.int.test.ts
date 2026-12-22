@@ -8,6 +8,7 @@ import {
   killSwitchImpactPath,
   killSwitchPath,
   type Me,
+  SANDBOX_SETTINGS_ROUTE,
   type SessionDetail,
   turnAdmissionPath,
   type UpdateBudget,
@@ -39,8 +40,6 @@ const NO_LIMITS: BudgetLimits = {
   dailyTokens: null,
   dailyUsd: null,
   softPercent: 80,
-  concurrentSessions: null,
-  concurrentSandboxes: null,
 };
 
 let test: SettingsTestServer;
@@ -68,6 +67,7 @@ beforeAll(async () => {
 afterEach(async () => {
   await test.api.request('DELETE', killSwitchPath(organization.id));
   for (const id of [owner.id, other.id]) await limit('member', id, {});
+  await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.sessionsPerPerson': null });
   for (const cleanup of test.cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -235,8 +235,12 @@ it('stops, holds and refuses standalone chats while the kill switch is on', asyn
   expect((await admit(session, queued.commandId, lastSeq + 1)).status).toBe(204);
 });
 
-it('applies member concurrency limits to standalone chats', async () => {
-  expect((await limit('member', other.id, { concurrentSessions: 1 })).status).toBe(204);
+it('applies the per-person session limit to standalone chats', async () => {
+  // Settings › Sandboxes › Running at once, where the members' quotas moved.
+  expect(
+    (await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.sessionsPerPerson': 1 }))
+      .status,
+  ).toBe(200);
   await createSession(test.other, { name: 'first chat' });
   const second = await test.other.request('POST', '/api/sessions', { name: 'second chat' });
   expect(second.status).toBe(429);
@@ -338,9 +342,11 @@ it('never refuses a personal session that belongs to no organization', async () 
     { type: 'turn.started', payload: { turnId: 'personal-turn' } },
   ]);
   await waitForStatus(test.api, session.id, 'running');
+  expect((await limit('member', owner.id, { monthlyTokens: 1 })).status).toBe(204);
   expect(
-    (await limit('member', owner.id, { concurrentSessions: 0, monthlyTokens: 1 })).status,
-  ).toBe(204);
+    (await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.sessionsPerPerson': 0 }))
+      .status,
+  ).toBe(200);
   const engaged = await test.api.request('POST', killSwitchPath(organization.id), {
     confirmName: organization.name,
   });

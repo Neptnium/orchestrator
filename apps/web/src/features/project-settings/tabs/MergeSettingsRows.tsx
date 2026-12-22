@@ -7,12 +7,10 @@ import {
   type MergeMethod,
   type Project,
 } from '@app/protocol';
-import { useId } from 'react';
 import { errorMessage } from '../../../lib/http';
 import { DropdownTrigger } from '../../../ui/DropdownTrigger';
 import { Menu } from '../../../ui/Menu';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
-import { Toggle } from '../../../ui/Toggle';
 import { SettingRow } from '../controls';
 import { FieldMessage } from '../layout';
 import { useProjectPatch } from '../project-patch';
@@ -34,7 +32,7 @@ const AGENT_MERGE_LABELS: Readonly<Record<AgentMergeMode, string>> = {
 const AGENT_MERGE_DESCRIPTIONS: Readonly<Record<AgentMergeMode, string>> = {
   off: 'Workers cannot merge their pull requests.',
   ask: 'A worker’s merge becomes a request that someone who can write in the session approves or declines.',
-  auto: 'Workers merge their own pull request once it can merge and its checks pass.',
+  auto: 'Workers merge their own pull request once it can merge, its checks pass and it has the approvals to merge above.',
 };
 
 /**
@@ -53,15 +51,15 @@ const APPROVAL_COUNTS = Array.from({ length: MAX_APPROVALS_TO_MERGE + 1 }, (_, c
 );
 
 /**
- * The merge rows: default method, approvals to merge, agent merges, and the approved review
- * the agent waits for under `auto`.
+ * The merge rows: default method, approvals to merge and agent merges. Under
+ * `auto` the agent's merge needs the approvals to merge like any other: a
+ * note says so when this project asks for none.
  *
  * @param props - The project.
  * @returns The rows.
  */
 export function MergeSettingsRows({ project }: { project: Project }) {
   const patch = useProjectPatch(project.id);
-  const reviewLabelId = useId();
   const merges = project.settings.merges;
   const error = patch.isError ? (
     <FieldMessage>Could not change the merge settings: {errorMessage(patch.error)}</FieldMessage>
@@ -141,21 +139,11 @@ export function MergeSettingsRows({ project }: { project: Project }) {
           }}
         />
       </SettingRow>
-      {merges.agentMerges === 'auto' && (
-        <SettingRow
-          label="Require an approved review"
-          labelId={reviewLabelId}
-          description="Workers merge only after a review approved the latest commit."
-        >
-          <Toggle
-            checked={merges.requireApprovedReview}
-            aria-labelledby={reviewLabelId}
-            disabled={patch.isPending}
-            onCheckedChange={(requireApprovedReview) => {
-              patch.mutate({ settings: { merges: { requireApprovedReview } } });
-            }}
-          />
-        </SettingRow>
+      {merges.agentMerges === 'auto' && merges.approvalsToMerge === 0 && (
+        <FieldMessage tone="note">
+          This project asks for no approval to merge: unless the organization asks for some, workers
+          merge without a review. Set “Approvals to merge” to 1 or more to have a review first.
+        </FieldMessage>
       )}
     </>
   );

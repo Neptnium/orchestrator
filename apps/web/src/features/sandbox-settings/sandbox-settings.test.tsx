@@ -18,6 +18,7 @@ import { json } from '../../../test/fixtures/v2/responses';
 import {
   sandboxSettings,
   sandboxSettingsReadOnly,
+  sandboxSettingsWithPolicy,
 } from '../../../test/fixtures/v2/sandbox-settings/data';
 
 const page = SANDBOX_SETTINGS_PAGE_PATH;
@@ -229,7 +230,9 @@ it('accepts 4 vCPU as the automatic maximum under a 4 vCPU server limit, and exp
 
 it('saves the instance’s limits and says where each value comes from', async () => {
   const app = await renderApp({ route: page, mock: instanceAdmin });
-  const running = await waitFor(() => field<HTMLInputElement>('Sandboxes running at once'));
+  const running = await waitFor(() =>
+    field<HTMLInputElement>('Server limit: sandboxes running at once on this server'),
+  );
   expect(hasText('Imported from ORCH_MAX_SANDBOXES when the server was upgraded.')).toBe(true);
   expect(hasText('Imported from ORCH_SANDBOX_RESOURCE_MAX when the server was upgraded.')).toBe(
     true,
@@ -259,7 +262,9 @@ it('shows the server limits read only to an organization administrator', async (
       sandboxSettings: sandboxSettingsReadOnly,
     },
   });
-  const running = await waitFor(() => field<HTMLInputElement>('Sandboxes running at once'));
+  const running = await waitFor(() =>
+    field<HTMLInputElement>('Server limit: sandboxes running at once on this server'),
+  );
   expect(running.readOnly).toBe(true);
   expect(document.querySelector('button[type=submit]')?.textContent).toBe('Save size');
   expect(hasText('Only the server administrator changes this.')).toBe(true);
@@ -292,7 +297,11 @@ it('sends only the settings edited in a card, so a change made meanwhile in anot
   expect(
     app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
       ?.body,
-  ).toEqual({ 'sandboxes.dockerfileBuilds': true });
+  ).toEqual({
+    'sandboxes.dockerfileBuilds': true,
+    fold: ['sandboxes.dockerfileBuilds'],
+    expected: sandboxSettings.policy,
+  });
 });
 
 it('shows the automatic maximum a blank field inherits from the default being set', async () => {
@@ -364,4 +373,217 @@ it('shows the saved settings in the fields it did not edit', async () => {
   expect(field<HTMLTextAreaElement>('Registries projects may pull their image from')!.value).toBe(
     'ghcr.io',
   );
+});
+
+it('checks the order of the tiers before saving, as the server does', async () => {
+  await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) => {
+      if (request.pathname === SANDBOX_SETTINGS_ROUTE) return json(200, fourCpus);
+      if (request.pathname === policyPath) return json(200, emptyPolicy);
+      return undefined;
+    },
+  });
+  await waitFor(() => sizeInputs().length === 6);
+  // Starting CPU 3, automatic maximum 2: refused under the field, not saved.
+  typeInto(sizeInputs()[0]!, '3');
+  typeInto(sizeInputs()[2]!, '2');
+  expect(hasText('Must be at least the starting size (3 vCPU).')).toBe(true);
+  expect(button('Save size').disabled).toBe(true);
+  // The approval maximum is checked against the nearest typed tier below it.
+  typeInto(sizeInputs()[2]!, '');
+  typeInto(sizeInputs()[4]!, '2');
+  expect(hasText('Must be at least the starting size (3 vCPU).')).toBe(true);
+  typeInto(sizeInputs()[4]!, '4');
+  expect(button('Save size').disabled).toBe(false);
+});
+
+it('shows each control with the value in effect, the policy included, and saves one place', async () => {
+  const app = await renderApp({
+    route: page,
+    mock: { ...instanceAdmin, sandboxSettings: sandboxSettingsWithPolicy },
+  });
+  const registries = await waitFor(() =>
+    field<HTMLTextAreaElement>('Registries projects may pull their image from'),
+  );
+  // In effect: the server's list narrowed by the policy's, Dockerfile builds
+  // forbidden by the policy, hardened required by it, the lower process cap.
+  expect(registries.value).toBe('ghcr.io');
+  expect(
+    document
+      .querySelector('form[aria-label="Project images"] [role=switch]')
+      ?.getAttribute('aria-checked'),
+  ).toBe('false');
+  expect(
+    document.querySelector<HTMLSelectElement>('form[aria-label="Isolation"] select')?.value,
+  ).toBe('hardened');
+  expect(field<HTMLInputElement>('Disk of one sandbox (GiB)')!.value).toBe('20');
+  expect(hasText('Set by the workspace policy: saving here makes this the one setting.')).toBe(
+    true,
+  );
+
+  // One place: the value saved is the server's, and the save says it replaces
+  // the policy's (fold); a wider list is said before saving.
+  typeInto(registries, 'ghcr.io\nregistry.example.com');
+  expect(
+    hasText(
+      'This replaces the workspace restriction: projects may pull images from registry.example.com.',
+    ),
+  ).toBe(true);
+  click(button('Save project images'));
+  await waitFor(() => named('[role=status]', 'Project images saved.') !== null);
+  typeInto(field<HTMLInputElement>('Disk of one sandbox (GiB)')!, '');
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  const saves = app.requests.filter(
+    ({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE,
+  );
+  expect(saves.map(({ body }) => body)).toEqual([
+    {
+      'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'],
+      fold: ['sandboxes.imageRegistries'],
+      expected: sandboxSettingsWithPolicy.policy,
+    },
+    { diskBytes: null },
+  ]);
+});
+
+it('keeps a policy process cap the setting cannot hold, and never raises it', async () => {
+  // A Docker workspace whose policy caps processes at 8 (the setting starts at 16).
+  const eight = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    policy: { ...sandboxSettings.policy, pidsLimit: 8 },
+  });
+  const app = await renderApp({ route: page, mock: { ...instanceAdmin, sandboxSettings: eight } });
+  const processes = await waitFor(() => field<HTMLInputElement>('Processes in one sandbox'));
+  // The field edits the server's own cap; the policy's 8 stays in effect.
+  expect(processes.value).toBe('512');
+  expect(
+    hasText(
+      'The workspace policy caps processes at 8, below the 16 this field accepts: that cap stays in effect.',
+    ),
+  ).toBe(true);
+  typeInto(processes, '1024');
+  expect(hasText('This replaces the workspace restriction')).toBe(false);
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ 'sandboxes.pidsLimit': 1024 });
+});
+
+it('only lets a disk cap be removed where the provider cannot enforce it', async () => {
+  const docker = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    policy: { ...sandboxSettings.policy, diskBytes: 10 * GIB },
+  });
+  const app = await renderApp({ route: page, mock: { ...instanceAdmin, sandboxSettings: docker } });
+  const disk = await waitFor(() => field<HTMLInputElement>('Disk of one sandbox (GiB)'));
+  expect(disk.readOnly).toBe(true);
+  expect(
+    hasText(
+      'This provider cannot enforce a disk cap, and sessions are refused while one is set: empty it.',
+    ),
+  ).toBe(true);
+  click(button('Remove the disk cap'));
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ diskBytes: null });
+});
+
+it('removes a process cap of the policy that Kubernetes cannot enforce', async () => {
+  const kubernetes = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    provider: 'kubernetes',
+    policy: { ...sandboxSettings.policy, pidsLimit: 300 },
+  });
+  const app = await renderApp({
+    route: page,
+    mock: { ...instanceAdmin, sandboxSettings: kubernetes },
+  });
+  const cap = await waitFor(() => field<HTMLInputElement>('Process cap of the workspace policy'));
+  expect(cap.readOnly).toBe(true);
+  expect(cap.value).toBe('300');
+  click(button('Remove the process cap'));
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ removePolicyPidsLimit: true });
+});
+
+it('reloads the settings when a fold meets a policy changed since the page was read', async () => {
+  let reads = 0;
+  await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) => {
+      if (request.pathname !== SANDBOX_SETTINGS_ROUTE) return undefined;
+      if (request.method === 'PUT') {
+        return json(409, {
+          statusCode: 409,
+          error: 'Conflict',
+          message:
+            'The workspace policy changed since this page was read: reload it to see what applies now.',
+          code: 'sandbox_policy_changed',
+        });
+      }
+      reads += 1;
+      return json(200, sandboxSettings);
+    },
+  });
+  const toggle = await waitFor(() =>
+    document.querySelector<HTMLButtonElement>('form[aria-label="Project images"] [role=switch]'),
+  );
+  click(toggle);
+  click(button('Save project images'));
+  await waitFor(() =>
+    hasText(
+      'The workspace policy changed since this page was read: reload it to see what applies now.',
+    ),
+  );
+  await waitFor(() => reads >= 2);
+});
+
+it('shows the limits moved from the budgets, sessions under Advanced, and saves an empty one as no limit', async () => {
+  const app = await renderApp({ route: page, mock: instanceAdmin });
+  const perPerson = await waitFor(() => field<HTMLInputElement>('Sandboxes per person'));
+  expect(perPerson.value).toBe('2');
+  expect(
+    hasText('Set from the budgets and the policy when the server was upgraded: check it.'),
+  ).toBe(true);
+  // No session limit is set: Advanced stays closed.
+  const advanced = Array.from(document.querySelectorAll('details')).find((details) =>
+    details.querySelector('summary')?.textContent.startsWith('Advanced · sessions'),
+  )!;
+  expect(advanced.open).toBe(false);
+  expect(field<HTMLInputElement>('Sandboxes in total')!.placeholder).toBe('No limit');
+
+  typeInto(perPerson, '');
+  typeInto(field<HTMLInputElement>('Sessions per person')!, '3');
+  click(button('Save running at once'));
+  await waitFor(() => named('[role=status]', 'Running at once saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ 'sandboxes.runningPerPerson': null, 'sandboxes.sessionsPerPerson': 3 });
+});
+
+it('opens Advanced when a session limit is set', async () => {
+  const sessions = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    values: { ...sandboxSettings.values, 'sandboxes.sessionsTotal': 20 },
+  });
+  await renderApp({ route: page, mock: { ...instanceAdmin, sandboxSettings: sessions } });
+  await waitFor(() => field<HTMLInputElement>('Sessions in total'));
+  const advanced = Array.from(document.querySelectorAll('details')).find((details) =>
+    details.querySelector('summary')?.textContent.startsWith('Advanced · sessions'),
+  )!;
+  expect(advanced.open).toBe(true);
 });

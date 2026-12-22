@@ -238,8 +238,6 @@ const unlimited = {
   dailyTokens: null,
   dailyUsd: null,
   softPercent: 80,
-  concurrentSessions: null,
-  concurrentSandboxes: null,
 };
 
 /**

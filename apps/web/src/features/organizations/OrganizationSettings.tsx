@@ -17,7 +17,6 @@ import { actionReason, organizationActor, roleLabels } from './access';
 import { organizationErrorText, organizationsApi } from './api';
 import { Invitations } from './Invitations';
 import { Members } from './Members';
-import { Policies } from './Policies';
 import { Provisioning } from './Provisioning';
 import { OrganizationSecrets } from './OrganizationSecrets';
 import { Teams } from './Teams';
@@ -38,15 +37,7 @@ export interface OrganizationSettingsProps {
 export function OrganizationSettings({
   section,
 }: {
-  section:
-    | 'general'
-    | 'members'
-    | 'teams'
-    | 'invitations'
-    | 'policies'
-    | 'provisioning'
-    | 'secrets'
-    | 'usage';
+  section: 'general' | 'members' | 'teams' | 'invitations' | 'provisioning' | 'secrets' | 'usage';
 }) {
   const { data: me } = useQuery(meQuery());
   const organization = me?.currentOrganization;
@@ -56,7 +47,6 @@ export function OrganizationSettings({
     members: 'Members',
     teams: 'Teams',
     invitations: 'Invitations',
-    policies: 'Policies',
     provisioning: 'Provisioning',
     secrets: 'Secrets',
     usage: 'Usage and budgets',
@@ -67,8 +57,6 @@ export function OrganizationSettings({
       'Owners manage the organization. Admins manage members, invitations and project settings. Members work in sessions. Viewers can read project activity.',
     teams: 'Manage named groups and the resources shared with them.',
     invitations: 'Invite people by email and share their invitation link directly.',
-    policies:
-      'Set requirements for projects in this organization. Projects with settings violations cannot start new sessions.',
     provisioning: 'Sync users and groups from your identity provider over SCIM 2.0.',
     secrets:
       'Shared variables for new sessions across the organization’s projects. Project variables take precedence.',
@@ -86,7 +74,6 @@ export function OrganizationSettings({
           members: undefined,
           teams: 'Organization teams',
           invitations: 'Member invitations',
-          policies: 'Project policy',
           provisioning: 'Directory sync',
           secrets: 'Shared variables',
           usage: 'Organization usage',
@@ -105,12 +92,6 @@ export function OrganizationSettings({
         <Members key={organization.id} organization={organization} actor={actor} />
       ) : section === 'teams' ? (
         <Teams key={organization.id} organizationId={organization.id} />
-      ) : section === 'policies' ? (
-        <Policies
-          key={organization.id}
-          organizationId={organization.id}
-          canEdit={actionReason(actor, 'organization.policies.manage') === null}
-        />
       ) : section === 'provisioning' ? (
         <Provisioning key={organization.id} organization={organization} actor={actor} />
       ) : section === 'secrets' ? (

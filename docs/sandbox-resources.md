@@ -20,7 +20,7 @@ reports matching limits already granted within the current policy bounds.
 ## Ceilings and approval
 
 CPU and memory have three tiers, edited on **Settings → Sandboxes** (the
-organization's policy; also shown on **Settings → Policies**):
+organization's policy):
 
 - `default`: what a new sandbox starts with;
 - `autoApproveMax`: a request up to this is granted with no human;
@@ -85,9 +85,23 @@ administrators see them read-only):
   be saved below the starting size;
 - the starting size, used when the organization's policy sets no default;
 - the processes one sandbox may run (Docker only);
-- how many sandboxes run at once, when an idle sandbox is suspended, the
+- the disk of one sandbox, where the provider enforces it (Kubernetes
+  with volume quotas);
+- how many sandboxes run at once on the server, and under it ("Running at
+  once") how many in total, per person and per project, and, under
+  Advanced, how many sessions are open in total and per person. These
+  limits moved there from the budgets and the policy ([upgrading](upgrade.md),
+  "Limits running at once"); empty means no limit;
+- when an idle sandbox is suspended, the
   isolation of new sandboxes, and the registries and Dockerfile builds
   projects may use for their image.
+
+Isolation, project images and the caps of processes and disk have one
+control each, showing the value in effect: the workspace policy could
+refine them (require hardened sandboxes, narrow the registries, forbid
+Dockerfile builds, lower a cap) on the former Policies page. A control
+says when the policy is what decides it, and saving it makes it the one
+setting: the policy's refinement is removed.
 
 These values live in the settings store (`sandboxes.*`,
 [installation settings](settings-store.md)), so every server replica reads

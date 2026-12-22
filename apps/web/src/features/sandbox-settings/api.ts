@@ -16,8 +16,8 @@ export const sandboxSettingsKeys = {
   /** The installation's sandbox settings. */
   settings: ['settings', 'sandboxes'] as const,
   /**
-   * An organization's policy: the key the Policies page uses too, so both
-   * pages show the same saved tiers.
+   * An organization's policy: the key the other pages that read it use
+   * too, so all of them show the same saved values.
    * @param organizationId - The organization.
    * @returns The key.
    */

@@ -15,6 +15,13 @@ export const sandboxesArea: InstallationSettingsArea<'sandboxes'> = {
         : { cpus: sandbox.resourceMax.cpus, memoryBytes: sandbox.resourceMax.memoryBytes },
     'sandboxes.pidsLimit': sandbox.pidsLimit,
     'sandboxes.maxRunning': sandbox.maxActive,
+    // Moved from the budgets and the policy (migration `running-at-once`): no
+    // variable ever set them.
+    'sandboxes.runningTotal': null,
+    'sandboxes.runningPerPerson': null,
+    'sandboxes.runningPerProject': null,
+    'sandboxes.sessionsTotal': null,
+    'sandboxes.sessionsPerPerson': null,
     'sandboxes.idleStopMinutes': sandbox.idleStopMinutes,
     'sandboxes.isolation': sandbox.profile,
     'sandboxes.imageRegistries': [...sandbox.allowedRegistries].sort(),

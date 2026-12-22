@@ -725,12 +725,7 @@ function LimitsPanel({
   );
   const target =
     insights.targets.find(({ scope, id }) => `${scope}/${id}` === selected) ?? organization;
-  const configured = insights.targets.filter(
-    (entry) =>
-      limitUses(entry).length > 0 ||
-      entry.limits.concurrentSessions !== null ||
-      entry.limits.concurrentSandboxes !== null,
-  );
+  const configured = insights.targets.filter((entry) => limitUses(entry).length > 0);
   return (
     <Panel
       title="Limits"
@@ -759,12 +754,6 @@ function LimitsPanel({
                     ),
                     ...(forecast?.over === true ? [`forecast ${forecastText(forecast)}`] : []),
                     ...(entry.windows?.spike === true ? ['spike today'] : []),
-                    ...(entry.limits.concurrentSessions === null
-                      ? []
-                      : [`${formatCount(entry.limits.concurrentSessions)} sessions at once`]),
-                    ...(entry.limits.concurrentSandboxes === null
-                      ? []
-                      : [`${formatCount(entry.limits.concurrentSandboxes)} sandboxes at once`]),
                   ].join(' · ')}
                 </span>
                 {mayManage && (

@@ -2186,11 +2186,17 @@ can therefore show less than the rollups.
 
 `scope` is `organization`, `project` or `member`. For `organization`, both IDs
 must name the same organization. Limits are replaced for one scope at a time.
-A null limit is unlimited. A zero concurrency quota closes that scope to new
-allocations. A project may set monthly budgets. The organization and each
-member may also set independent concurrent session and sandbox quotas.
-Provisioning and stopping resources occupy their slots until terminal, and
-a dormant orchestrator conversation occupies neither slot.
+A null limit is unlimited. A project may set monthly budgets. The limits of
+sessions and sandboxes running at once are no longer budgets: they moved to
+Settings › Sandboxes › Running at once (`sandboxes.runningTotal`,
+`sandboxes.runningPerPerson`, `sandboxes.runningPerProject`,
+`sandboxes.sessionsTotal`, `sandboxes.sessionsPerPerson`, migration
+`running-at-once`). For one release a request may still send
+`concurrentSessions` and `concurrentSandboxes` as `null` (a client of the
+previous version); a value is refused (400). The live counts
+`activeSessions` and `activeSandboxes` stay: provisioning and stopping
+resources count until terminal, and a dormant orchestrator conversation
+counts in neither.
 
 Monthly budgets use UTC and can cap recorded tokens, estimated USD or both.
 The gateway and runner do not report billed USD. An organization can supply
@@ -2393,7 +2399,11 @@ open project and session streams to recheck access from Postgres.
 
 ### Organization policies
 
-Organization owners and admins edit **Settings → Policies**. The API accepts a
+Organization owners and admins edit each field on the settings page of its
+subject: **Settings → Agents and models** (agents, models, maximum approval
+mode), **Data** (anonymous artifact links), **Sandboxes** (size, caps,
+isolation, project images), **Network** (egress, project hosts, MCP servers)
+and **Source control** (merge rules). The API accepts a
 full policy object via `PUT /api/organizations/:id/policies`; `{}` clears every
 requirement. `GET` and `PUT` return `PolicySettings`, with the stored `policy`,
 `sandboxResourceBounds` and `affectedProjects`. Each affected project has its
@@ -2426,7 +2436,7 @@ cap, the higher number of approvals). What remains of it for one release:
 | `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                                                                                                                                                                                                                               |
 | `allowedExtraHosts`        | Whether projects can add their own egress rules: left out, they can; `[]`, they cannot (their additions are refused, and a project holding some is blocked until they are removed). A request accepts only `[]`; a stored pattern list, from before or from a server of the previous version, reads as left out. Installation and git-host allowances still apply. |
 | `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. A project sets only `default`.                                                                                                                                                                                                 |
-| `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). An omitted field adds no cap.                                                                                                                                                                                                                                                          |
+| `sandboxConcurrency`       | Moved to Settings › Sandboxes › Running at once: dropped when a stored policy is read; a request may send it empty, a limit in it is refused (400 `sandbox_concurrency_moved`).                                                                                                                                                                                    |
 | `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                                                                                                                                                                                                                   |
 | `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                                                                                                                                                                                                                    |
 | `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                                                                                                                                                                                                                          |
@@ -7568,8 +7578,8 @@ with `PATCH /api/projects/:id`:
   An older runner without the `project.mcp` capability cannot attach a project
   session with MCP declarations.
 - The organization's policy can limit the exact MCP declarations.
-  A disallowed configuration blocks new sessions and is reported in
-  **Settings → Policies**. The runner environment route checks again when
+  A disallowed configuration blocks new sessions and is reported on
+  **Settings → Network** (MCP servers). The runner environment route checks again when
   delivering declarations.
 - Agents report MCP tool activity using the existing `tool.call` and
   `tool.result` events. See [Real agents](real-agents.md#project-mcp-servers)
@@ -8699,7 +8709,8 @@ last attempt, the sandbox fails with the reason. Refusals: 409 `busy` while
 the sandbox is in another state, a session is stopping, or a handoff,
 transfer or continuation is open; 409 `not_running` without
 a live session; 429 `quota` when a suspended sandbox would exceed a
-concurrency quota by starting again (the wake checks). Audited as
+limit of Settings › Sandboxes › Running at once by starting again (the wake
+checks). Audited as
 `sandbox.reset`. The conversation history stays in Postgres; uncommitted and
 unpushed work in the sandbox is lost. A running turn ends with its container.
 
@@ -8751,8 +8762,26 @@ size tiers of the organization's policy. Schemas:
   `instance`), body `SandboxSettingsUpdate` (the settings to change, others
   kept): saves the changed values with the origin `user`, records one
   `settings.update` audit event naming them, and answers the
-  `SandboxSettingsView`. A largest sandbox below the starting size answers
-  400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
+  `SandboxSettingsView`. A save changes the server's values and leaves the
+  workspace policy alone, unless it lists in `fold` the settings
+  (`sandboxes.isolation`, `sandboxes.imageRegistries`,
+  `sandboxes.dockerfileBuilds`, `sandboxes.pidsLimit`) whose policy
+  refinement it also removes, so the value saved is the value in effect
+  (the page sends it for the control it saves, and says before saving when
+  that is looser than the policy). A fold carries `expected`, the
+  refinements the page showed: checked under the policy lock, a policy
+  changed since answers 409 `sandbox_policy_changed` (the page reloads).
+  `removePolicyPidsLimit: true` removes the policy's process cap without
+  setting the server's (on Kubernetes, which cannot enforce one).
+  `diskBytes` (null removes it) sets the
+  policy's disk cap; a provider that cannot enforce one answers 400
+  `sandbox_disk_cap_unsupported` to a value. The settings and the policy
+  part are written in one transaction, through the policy's own save (its
+  locks and checks; the size tiers are only checked when they change), with
+  `settings.update` naming the settings and the policy fields and
+  `organization.policy_update` the policy fields: a refused save changes
+  neither. A largest sandbox below the starting
+  size answers 400 `sandbox_settings_invalid`. Hardened isolation the provider cannot run
   answers 400 `sandbox_isolation_unsupported`: Docker's prerequisite check
   (seccomp) fails, or on Kubernetes `ORCH_KUBERNETES_POD_PIDS_LIMIT` is unset
   or above the processes of one sandbox (checked when isolation or processes
@@ -8763,6 +8792,21 @@ size tiers of the organization's policy. Schemas:
   Until the import has marked the `sandboxes` area, a setting that has no
   row saved in the app or imported keeps the environment's value (origin
   `environment`), never the default.
+  `policy` gives what the workspace policy adds on top
+  (`requireHardenedSandbox`, `allowedImageRegistries`,
+  `allowDockerfileBuilds`, and the caps `pidsLimit` and `diskBytes` of
+  `sandboxResources`), and `disk` whether the provider enforces a disk cap
+  (`capped`, Kubernetes with volume quotas) and the volume that bounds it.
+  The settings and the policy are read in one snapshot. The page shows the
+  value in effect of each control
+  (`effectiveSandboxControls`: the rule provisioning enforces).
+  The limits of Running at once (`sandboxes.runningTotal`,
+  `sandboxes.runningPerPerson`, `sandboxes.runningPerProject`,
+  `sandboxes.sessionsTotal`, `sandboxes.sessionsPerPerson`; null: no limit)
+  never had a variable (`variables` gives null): they moved from the budgets
+  and the policy, as `imported` rows, and count across the installation. A
+  refusal is 429 `quota_exhausted` with `scope` (`organization` for a total,
+  `member`, `project`), `resource` and `limit`, and a message naming the page.
 - `PUT /api/organizations/:id/policies/sandbox-size`
   (`organization.policies.manage`, resolver `organization`), body
   `SandboxSizeUpdate` (`default`, `autoApproveMax`, `approvalMax`; a tier
@@ -8920,8 +8964,8 @@ read from the git host and the built-in review runs at merge time:
 - GitLab approvals name no commit, so they never count (the refusal says so).
 
 Fewer approvals than needed answer `approvals_missing`, naming the number,
-the layer that set it, and the count. The agent's `requireApprovedReview`
-asks for at least one such approval.
+the layer that set it, and the count. The number is the same for the merge
+button, a merge request and the agent's own merge; 0 asks for no review.
 
 **Merge requests.** A member who reads the session through its project
 (action `session.merge.request`, viewers included) asks the people who can
@@ -8959,8 +9003,8 @@ session they cannot see.
 
 **Agent merges.** The project setting `settings.merges`
 (`ProjectMergeSettingsSchema`): `agentMerges` `off` (default), `ask` or
-`auto`, `requireApprovedReview` (default true) and `defaultMethod` (default
-`squash`). A worker of a project whose setting is not `off` gets
+`auto`, `defaultMethod` (default `squash`) and `approvalsToMerge` (default
+0, the project's own number: "Approvals to merge"). A worker of a project whose setting is not `off` gets
 `agentMerges` in `session.attach`, and its instructions mention `orch-merge`.
 
 The agent runs `orch-merge [--method <m>] [--sha <head>]`. The runner sends
@@ -8971,17 +9015,32 @@ answers a `RunnerMergeOutcome` (`merged`, `pending` with the request id, or
 refuses; `ask` records a merge request (origin `agent`), or answers the one
 already pending for the head; each `id` keeps the request it got
 (`pull_request_merge_request_keys`), so a retry answers the same one;
-`auto` merges like a person, with two more conditions. With
-`requireApprovedReview`, the deciding review of each reviewer must include an
-approval of the very head being merged: a host approval of an older commit
-does not count. The built-in verdicts are read from their review runs at
-merge time, never from the pull request copy, which the sync refreshes
-later. A host reviewer whose current state requests changes counts even
-without a submission time. GitLab names no commit for its approvals, so they
-cannot satisfy the requirement: the refusal says that a built-in review of
-the latest head is needed. And the organization and instance review policy
-(`requirePullRequestReview`) must hold on the pull request's base, as for
-opening it (`workerReviewRefusal`); otherwise `review_required`.
+`auto` merges like a person, under the same approvals to merge, with one
+more condition. When approvals are asked for, the deciding review of each
+reviewer must include an approval of the very head being merged: a host
+approval of an older commit does not count. The built-in verdicts are read
+from their review runs at merge time, never from the pull request copy,
+which the sync refreshes later. A host reviewer whose current state requests
+changes blocks the merge (`review_required`), even without a submission
+time. GitLab names no commit for its approvals, so they cannot count: the
+refusal says that a built-in review of the latest head is needed. With 0
+approvals to merge, the agent merges without a review. The one more
+condition: the organization's review policy (`requirePullRequestReview`, the
+git host must enforce review on the base branch) must hold on the pull
+request's base, as for opening it (`workerReviewRefusal`); otherwise
+`review_required`.
+
+There used to be a project option `requireApprovedReview` (on by default)
+that asked for one approval of the head before the agent merged under
+`auto`. The migration `remove-approved-review-checkbox` gave at least 1
+approval to merge to the projects in `auto` that had it on, and removed it
+there; a project settings request that still carries it is refused (400).
+Where it was off it is left in the stored settings, ignored by this version,
+for a server of the previous version, which reads its absence as on. A check
+constraint on `projects.settings`
+(`projects_settings_approved_review_check`) refuses the combination that
+would mislead during a rolling upgrade: `auto`, the option on, and fewer than
+1 approval to merge.
 
 Under `auto`, the key is recorded before the host is asked and marked merged
 after: a replay with the same `id` answers that merge, or

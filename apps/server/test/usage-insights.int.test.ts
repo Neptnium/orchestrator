@@ -34,8 +34,6 @@ const blank: UpdateBudget = {
   dailyTokens: null,
   dailyUsd: null,
   softPercent: 80,
-  concurrentSessions: null,
-  concurrentSandboxes: null,
 };
 
 let test: SettingsTestServer;
@@ -311,7 +309,13 @@ it('warns, refuses and resets on an agent account limit at admission', async () 
     UsageLimitStatusSchema.parse(await test.api.json('GET', usageLimitStatusPath(session.id)));
 
   expect(
-    (await limit('agent_account', shared, { concurrentSessions: 1, dailyTokens: 1000 })).status,
+    // A concurrency quota, which moved to Settings › Sandboxes, is refused.
+    (
+      await limit('agent_account', shared, {
+        concurrentSessions: 1,
+        dailyTokens: 1000,
+      } as unknown as Partial<UpdateBudget>)
+    ).status,
   ).toBe(400);
   expect((await limit('agent_account', shared, { dailyTokens: 1000 })).status).toBe(204);
   const audit = await test.db

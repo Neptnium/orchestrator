@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { MAX_SANDBOX_BUILD_LOG_LENGTH, type Project, type SessionDetail } from '@app/protocol';
+import {
+  MAX_SANDBOX_BUILD_LOG_LENGTH,
+  type Project,
+  SANDBOX_SETTINGS_ROUTE,
+  type SessionDetail,
+} from '@app/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import { RepositoryBuildContext } from '../src/sandbox/repository-build-context.js';
@@ -183,6 +188,38 @@ describe('project sandbox images', () => {
         },
       }),
     );
+  });
+
+  it('refuses at the last step an image whose registry was removed while it was pulled', async () => {
+    const project = await createProject(test.api);
+    expect((await patchImage(project, IMAGE)).status).toBe(200);
+    // The administrator removes the registry on Settings › Sandboxes during the pull.
+    provider.pullImage.mockImplementationOnce(async () => {
+      await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { 'sandboxes.imageRegistries': [] });
+      return IMAGE_ID;
+    });
+    try {
+      const session = await createSession(test.api, { projectId: project.id });
+      await waitFor(
+        async () => ((await readSession(session.id)).status === 'failed' ? true : undefined),
+        'registry refusal after the pull',
+      );
+      expect(provider.pullImage).toHaveBeenCalledTimes(1);
+      expect(provider.specs.has(session.sandboxId ?? '')).toBe(false);
+      expect(await history(test.api, session.id)).toContainEqual(
+        expect.objectContaining({
+          type: 'session.failed',
+          payload: {
+            reason: 'provision_failed',
+            message: `Sandbox registry ${REGISTRY} is not in the administrator's allowlist`,
+          },
+        }),
+      );
+    } finally {
+      await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+        'sandboxes.imageRegistries': [REGISTRY],
+      });
+    }
   });
 
   it('records bounded build output and keeps the runner attach watermark', async () => {

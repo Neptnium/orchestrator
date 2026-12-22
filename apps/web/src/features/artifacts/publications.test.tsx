@@ -8,7 +8,6 @@ import {
 import { afterEach, expect, it, vi } from 'vitest';
 import { field, hasText, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
-import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { json } from '../../../test/fixtures/v2/responses';
 import { publicationFixture, publicationFixtureToken } from './fixtures';
 import { publicationNavigation } from './publications-api';
@@ -245,43 +244,4 @@ it('handles a missing publication and routes organization viewers through sign-i
   cleanup();
   await renderApp({ route: publicLink, mock: { publishedArtifactState: 'organization' } });
   await waitFor(() => hasText('Version 2'));
-});
-
-it('saves the anonymous publication policy toggle', async () => {
-  const path = `/api/organizations/${team.id}/policies`;
-  let policy = {};
-  const app = await renderApp({
-    route: '/settings/organization/policies',
-    mock: { organizationAccount: organizationAccount('owner') },
-    respond: ({ pathname, method, body }) => {
-      if (pathname !== path) return undefined;
-      if (method === 'PUT') policy = body as object;
-      return json(200, { policy, instanceDefaults: {}, affectedProjects: [] });
-    },
-  });
-  const toggle = await waitFor(() =>
-    document.querySelector<HTMLInputElement>('input[name="blockAnonymousArtifacts"]'),
-  );
-  expect(toggle.checked).toBe(false);
-  click(toggle);
-  click(button('Save policies'));
-  await waitFor(() => hasText('Policies saved.'));
-  expect(app.requests).toContainEqual({
-    method: 'PUT',
-    path,
-    body: { allowAnonymousArtifactLinks: false },
-  });
-});
-
-it('keeps the existing anonymous link policy visible to organization administrators', async () => {
-  await renderApp({
-    route: '/settings/organization/policies',
-    mock: { organizationAccount: organizationAccount('admin'), publicationPolicy: true },
-  });
-  const toggle = await waitFor(() =>
-    document.querySelector<HTMLInputElement>('input[name="blockAnonymousArtifacts"]'),
-  );
-  expect(toggle.checked).toBe(true);
-  expect(toggle.disabled).toBe(true);
-  expect(button('Save policies').hasAttribute('disabled')).toBe(false);
 });

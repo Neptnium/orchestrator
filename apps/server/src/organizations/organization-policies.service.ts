@@ -15,7 +15,7 @@ import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import { readSandboxSettings, type SandboxSettings } from '../sandboxes/sandbox-settings.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import { organizationActor, organizationError, requireAction } from './organization-access.js';
 import { lockOrganization } from './organizations.service.js';
 import {
@@ -23,6 +23,15 @@ import {
   resolveSandboxTiers,
   sandboxTierRefusals,
 } from './policy-checks.js';
+
+/**
+ * The size tiers of sandbox resources, without the disk and process caps.
+ * @param limits - The policy's sandbox resources.
+ * @returns The three tiers, for a comparison.
+ */
+function tiersOf(limits: OrganizationPolicy['sandboxResources']) {
+  return [limits?.default, limits?.autoApproveMax, limits?.approvalMax];
+}
 
 // Keep long-running provisioning transactions outside the organization row's
 // governance lock.
@@ -121,12 +130,35 @@ export class OrganizationPoliciesService {
    *   without the permission, 409 `organization_missing` before the first
    *   organization exists.
    */
+  replace(
+    user: Me,
+    organizationId: string | null,
+    policy: OrganizationPolicy | PolicyUpdater,
+  ): Promise<PolicySettings>;
+  /**
+   * Replaces the policy inside the caller's transaction, which then also
+   * holds the policy locks until it ends: a page that saves other rows with
+   * the policy commits or refuses both together.
+   * @param user - Authenticated editor.
+   * @param organizationId - Organization to change, or null for the alias.
+   * @param policy - Full replacement, or an updater of the stored policy.
+   * @param tx - The caller's transaction.
+   * @returns Nothing: the caller reads what it needs in its transaction.
+   * @throws HttpException as the other overload.
+   */
+  replace(
+    user: Me,
+    organizationId: string | null,
+    policy: OrganizationPolicy | PolicyUpdater,
+    tx: Tx,
+  ): Promise<undefined>;
   async replace(
     user: Me,
     organizationId: string | null,
     policy: OrganizationPolicy | PolicyUpdater,
-  ): Promise<PolicySettings> {
-    await this.db.transaction().execute(async (tx) => {
+    outer?: Tx,
+  ): Promise<PolicySettings | undefined> {
+    const body = async (tx: Tx): Promise<void> => {
       const alias = organizationId === null;
       if (alias) {
         requireAction(
@@ -155,12 +187,25 @@ export class OrganizationPoliciesService {
       const stored = StoredOrganizationPolicySchema.parse(row.policy);
       const next =
         typeof policy === 'function' ? OrganizationPolicySchema.parse(policy(stored)) : policy;
+      // Moved to Settings › Sandboxes › Running at once (migration
+      // `running-at-once`): the former Policies form may send it empty, a
+      // limit in it is refused rather than ignored.
+      const { perUser, perProject } = next.sandboxConcurrency ?? {};
+      if (perUser !== undefined || perProject !== undefined) {
+        throw apiError(
+          400,
+          'Sandboxes running at once per person and per project are set on Settings › Sandboxes › Running at once',
+          { code: 'sandbox_concurrency_moved' },
+        );
+      }
       // An updater that leaves the tiers as stored is not refused for them: a
       // tier saved under a higher ceiling stays readable (and clamped), and
-      // must not block a change of other fields.
+      // must not block a change of other fields, the disk and process caps
+      // of the same sandbox resources included.
       if (
         typeof policy !== 'function' ||
-        JSON.stringify(next.sandboxResources) !== JSON.stringify(stored.sandboxResources)
+        JSON.stringify(tiersOf(next.sandboxResources)) !==
+          JSON.stringify(tiersOf(stored.sandboxResources))
       ) {
         this.requireTiers(next, stored, (await readSandboxSettings(tx, this.config)).resourceMax);
       }
@@ -181,12 +226,18 @@ export class OrganizationPoliciesService {
         }
         replacement = { ...replacement, allowAnonymousArtifactLinks: before };
       }
+      const { sandboxConcurrency: _moved, ...written } = replacement;
       await tx
         .updateTable('organizations')
-        .set({ policy: JSON.stringify(replacement) })
+        .set({ policy: JSON.stringify(written) })
         .where('id', '=', id)
         .execute();
-    });
+    };
+    if (outer !== undefined) {
+      await body(outer);
+      return undefined;
+    }
+    await this.db.transaction().execute(body);
     return this.settings(organizationId);
   }
 

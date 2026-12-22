@@ -221,7 +221,9 @@ function keyOf({ key }: { key: InstallationSettingKey }): InstallationSettingKey
 }
 
 function variableOf(key: InstallationSettingKey): string {
-  return installationSettingDefinition(key).legacyVariable;
+  // A setting without a variable never differs from its default here, so it
+  // is never named; its key stands in all the same.
+  return installationSettingDefinition(key).legacyVariable ?? key;
 }
 
 function described(keys: readonly InstallationSettingKey[]): { variable: string; page: string }[] {

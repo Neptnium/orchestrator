@@ -19,7 +19,7 @@ export const requestTiers = {
   approvalMax: { cpus: 8, memoryBytes: 16 * GIB },
 };
 
-/** Policies page with every tier set; a blank field would take the installation's values. */
+/** A policy with every tier set; a blank field would take the installation's values. */
 export const tierPolicy: PolicySettings = PolicySettingsSchema.parse({
   policy: {
     sandboxResources: {
@@ -41,7 +41,7 @@ export const tierPolicy: PolicySettings = PolicySettingsSchema.parse({
   affectedProjects: [],
 });
 
-/** Policies page before any tier is set. */
+/** A policy before any tier is set. */
 export const emptyTierPolicy: PolicySettings = PolicySettingsSchema.parse({
   ...tierPolicy,
   policy: {},
