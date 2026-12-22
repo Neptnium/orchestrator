@@ -10,6 +10,7 @@ import {
   AGENT_EFFORTS,
   agentOptionsProblem,
   AgentModelSchema,
+  refusedAgentOptions,
   choosePermissionOption,
   DEFAULT_PLAN_ID,
   MAX_PLAN_ENTRIES,
@@ -23,6 +24,7 @@ import {
   ModelIdSchema,
   MODEL_GATEWAY_TOKEN_ENV,
   type AgentModel,
+  type AgentOptions,
   type EventPayload,
 } from '@app/protocol';
 import { z } from 'zod';
@@ -30,6 +32,7 @@ import { CHILD_TLS_ENV_NAMES } from '../connection/runner-tls.js';
 import { ToolOutput } from './timeline-details.js';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
+  AgentOptionsRefusedError,
   type AgentDriver,
   type AgentSession,
   type AgentModelCatalog,
@@ -136,7 +139,7 @@ export interface CodexDriverOptions {
   accountHome?: string;
 }
 
-// The projections below cover the fields the driver reads from Codex 0.176.0.
+// The projections below cover the fields the driver reads from Codex 0.179.0.
 const Id = z.string().min(1);
 const LocalId = Id.max(200);
 const InitializeResult = z.object({
@@ -234,11 +237,13 @@ export async function listCodexModels(
         supportedEfforts: AGENT_EFFORTS.filter((effort) =>
           row.supportedReasoningEfforts.some(({ reasoningEffort }) => reasoningEffort === effort),
         ),
-        // Codex's own test of fast mode support (`supports_fast_mode`).
-        ...((row.serviceTiers ?? []).some(({ id }) => id === CODEX_FAST_SERVICE_TIER) ||
-        (row.additionalSpeedTiers ?? []).includes('fast')
-          ? { supportedOptions: { fastMode: true } }
-          : {}),
+        // Codex's own test of fast mode support (`supports_fast_mode`). The
+        // list says it for every model: `false` for a model without it.
+        supportedOptions: {
+          fastMode:
+            (row.serviceTiers ?? []).some(({ id }) => id === CODEX_FAST_SERVICE_TIER) ||
+            (row.additionalSpeedTiers ?? []).includes('fast'),
+        },
       });
       if (model.success)
         models.set(model.data.id, {
@@ -752,8 +757,7 @@ class CodexSession implements AgentSession {
 
   private validateSettings({ model, effort, agentOptions }: AgentSettings): void {
     if (this.models.size === 0) {
-      const problem = agentOptionsProblem('codex', undefined, agentOptions);
-      if (problem !== null) throw new Error(problem);
+      this.refuseOptions(undefined, agentOptions);
       return;
     }
     const id = model ?? this.defaultModel;
@@ -767,8 +771,23 @@ class CodexSession implements AgentSession {
       throw new Error('Codex does not offer the requested model or reasoning effort');
     }
     // Codex drops a tier the model does not list without an error: refuse it here.
-    const problem = agentOptionsProblem('codex', available?.model, agentOptions);
-    if (problem !== null) throw new Error(problem);
+    this.refuseOptions(available?.model, agentOptions);
+  }
+
+  /**
+   * Refuses the agent options Codex or the model does not take.
+   *
+   * @param model - The model's catalog entry, when the catalog lists it.
+   * @param agentOptions - The options asked for.
+   * @throws AgentOptionsRefusedError naming them.
+   */
+  private refuseOptions(
+    model: AgentModel | undefined,
+    agentOptions: AgentOptions | undefined,
+  ): void {
+    const problem = agentOptionsProblem('codex', model, agentOptions);
+    if (problem === null) return;
+    throw new AgentOptionsRefusedError(refusedAgentOptions('codex', model, agentOptions), problem);
   }
 
   /**

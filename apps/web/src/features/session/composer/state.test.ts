@@ -1,4 +1,5 @@
 import {
+  agentOptionsForModel,
   DriverInfoSchema,
   MAX_ATTACHMENT_BYTES,
   type AgentModel,
@@ -23,7 +24,6 @@ import {
 import { besidePosition } from './beside-position';
 import {
   agentChoices,
-  agentOptionsFor,
   effortFor,
   effortLabel,
   latestModelReport,
@@ -33,6 +33,7 @@ import {
   searchModels,
 } from './catalog';
 import { promptQueue, unstartedPrompts } from './queue';
+import { removedOptionsNote } from './use-draft-agent-options';
 import {
   appliedConfigureCommands,
   agentOptionsPatch,
@@ -258,14 +259,79 @@ describe('settings', () => {
       label: 'Opus',
       isDefault: true,
       supportedEfforts: [],
-      supportedOptions: { fastMode: true, autoCompactWindows: ['200k' as const] },
+      supportedOptions: {
+        fastMode: true,
+        ultracode: false,
+        autoCompactWindows: ['200k' as const],
+      },
     };
     const options = { fastMode: true, ultracode: true, autoCompactWindow: '1m' } as const;
-    expect(agentOptionsFor(options, model)).toEqual({ fastMode: true });
-    expect(agentOptionsFor({ autoCompactWindow: '200k' }, model)).toEqual({
+    expect(agentOptionsForModel('claude-code', model, options)).toEqual({ fastMode: true });
+    expect(agentOptionsForModel('claude-code', model, { autoCompactWindow: '200k' })).toEqual({
       autoCompactWindow: '200k',
     });
-    expect(agentOptionsFor(options, undefined)).toEqual({});
+    // A model nothing was read about: the agent's own table, so the choice stays.
+    expect(agentOptionsForModel('claude-code', undefined, options)).toEqual(options);
+    expect(agentOptionsForModel('codex', undefined, options)).toEqual({ fastMode: true });
+  });
+
+  it('says in one line which options a form lost, and why', () => {
+    expect(removedOptionsNote([], 'Sonnet 5.5')).toBeNull();
+    expect(removedOptionsNote(['fastMode'], 'Sonnet 5.5')).toBe(
+      'Fast mode removed: Sonnet 5.5 does not take it.',
+    );
+    expect(removedOptionsNote(['ultracode', 'autoCompactWindow'], 'Haiku 5.5')).toBe(
+      'Ultracode and auto-compact window removed: Haiku 5.5 does not take them.',
+    );
+    expect(
+      removedOptionsNote(['fastMode', 'ultracode', 'autoCompactWindow'], 'GPT-6.1 Terra'),
+    ).toBe(
+      'Fast mode, Ultracode and auto-compact window removed: GPT-6.1 Terra does not take them.',
+    );
+  });
+
+  it("completes a session's report with what the account's catalog knows of each model", () => {
+    const windows = ['200k' as const, '500k' as const, '1m' as const];
+    const row = (id: string, supportedOptions?: AgentModel['supportedOptions']): AgentModel => ({
+      id,
+      label: id,
+      isDefault: id === 'default',
+      supportedEfforts: [],
+      ...(supportedOptions === undefined ? {} : { supportedOptions }),
+    });
+    // The account's probe selected every row.
+    const probed: DriverInfo = {
+      id: 'claude-code',
+      available: true,
+      reason: null,
+      modelsSource: 'reported',
+      models: [
+        { ...row('default', { fastMode: true, ultracode: true, autoCompactWindows: windows }) },
+        {
+          ...row('haiku', { fastMode: false, ultracode: false, autoCompactWindows: [] }),
+          supportedEfforts: ['low'],
+        },
+      ],
+    };
+    // The session selected `default` only, and found it without fast mode.
+    const report = {
+      driver: 'claude-code' as const,
+      currentModelId: 'default',
+      models: [
+        row('default', { fastMode: false, ultracode: true, autoCompactWindows: windows }),
+        row('haiku', { autoCompactWindows: [] }),
+      ],
+    };
+    const list = modelListFor('claude-code', { drivers: [probed], failed: false }, report);
+    expect(list.state === 'known' && list.models).toEqual([
+      // What the session read wins.
+      row('default', { fastMode: false, ultracode: true, autoCompactWindows: windows }),
+      // What it did not say comes from the account: efforts and both switches.
+      {
+        ...row('haiku', { fastMode: false, ultracode: false, autoCompactWindows: [] }),
+        supportedEfforts: ['low'],
+      },
+    ]);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   choosePermissionOption,
   DEFAULT_PLAN_ID,
   DEFAULT_SETTING_LABEL,
+  hasFixedAutoCompactWindow,
   MAX_PLAN_ENTRIES,
   LocalIdSchema,
   MAX_TOOL_PATHS,
@@ -34,6 +35,7 @@ import {
   type AgentEffort,
   type AgentModel,
   type AgentModelOptions,
+  type AgentOptionName,
   type AgentOptions,
   type ApprovalMode,
   type AutoCompactWindow,
@@ -44,6 +46,7 @@ import {
 import { CHILD_TLS_ENV_NAMES } from '../connection/runner-tls.js';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
+  AgentOptionsRefusedError,
   type AgentDriver,
   type AgentSession,
   type ApprovalDecider,
@@ -89,14 +92,14 @@ export const CLAUDE_PERMISSION_MODE = 'default';
 
 /**
  * Claude Code's auto mode: a classifier approves or denies each action and
- * asks the client when it cannot decide (SDK 0.3.341, `PermissionMode`).
+ * asks the client when it cannot decide (SDK 0.3.355, `PermissionMode`).
  * Used behind the session's `auto` approval mode where the catalog offers
  * it and the model supports it.
  */
 export const CLAUDE_AUTO_MODE = 'auto';
 
 /**
- * The mode adapter 0.117.0 puts a session in when auto is asked for, or the
+ * The mode adapter 0.119.2 puts a session in when auto is asked for, or the
  * model changes in auto, on a model without auto mode: edits with no check.
  * Never left active: the driver goes back to Manual.
  */
@@ -406,9 +409,8 @@ class ClaudeCodeSession implements AgentSession {
   private readonly recentTools = new Map<string, { turnId: string; command?: string }>();
   private configOptions: acp.SessionConfigOption[] = [];
   private defaultModel: string | null = null;
-  private readonly modelEfforts = new Map<string, AgentEffort[]>();
-  /** Fast mode and Ultracode of each model, learned while it was the current one. */
-  private readonly modelToggles = new Map<string, ClaudeToggles>();
+  /** Efforts, fast mode and Ultracode of each model, as the adapter told them. */
+  private readonly knowledge = new ClaudeModelKnowledge();
   /** The request that opened the ACP session, reused to resume it with other settings. */
   private sessionRequest: acp.NewSessionRequest | null = null;
   /** Auto-compact window the ACP session was opened or last resumed with. */
@@ -548,7 +550,11 @@ class ClaudeCodeSession implements AgentSession {
             headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
           },
     );
-    this.openWindow = this.ctx.settings?.agentOptions?.autoCompactWindow;
+    // Never with a window on a model whose id names a fixed one; a model
+    // known by its row only is refused it in `configure`.
+    this.openWindow = hasFixedAutoCompactWindow('claude-code', { id: this.ctx.settings?.model })
+      ? undefined
+      : this.ctx.settings?.agentOptions?.autoCompactWindow;
     this.canResume = initialized.agentCapabilities?.sessionCapabilities?.resume != null;
     const request: acp.NewSessionRequest = {
       ...claudeSettingsMeta(this.openWindow),
@@ -636,12 +642,7 @@ class ClaudeCodeSession implements AgentSession {
 
   modelCatalog(): AgentModelCatalog {
     const model = this.modelOption('model');
-    const models = claudeModelEntries(
-      model,
-      this.defaultModel,
-      this.modelEfforts,
-      this.modelToggles,
-    );
+    const models = claudeModelEntries(model, this.defaultModel, this.knowledge);
     const current = ModelIdSchema.safeParse(model?.currentValue);
     return { models, currentModelId: current.success ? current.data : null };
   }
@@ -672,6 +673,7 @@ class ClaudeCodeSession implements AgentSession {
       ultracode: this.toggleOption('ultracode')?.currentValue,
     };
     const targetModel = model ?? this.defaultModel;
+    this.refuseFixedWindow(targetModel, agentOptions);
     const previousWindow = this.openWindow;
     // A model change in auto mode on a model without it makes the adapter
     // switch to Accept edits: change the model in Manual. The next turn asks
@@ -721,6 +723,33 @@ class ClaudeCodeSession implements AgentSession {
     } finally {
       this.configuring = false;
     }
+  }
+
+  /**
+   * Refuses an auto-compact window for a model whose window is Claude Code's
+   * own (Haiku, Opus 4.5), before anything changes.
+   *
+   * @remarks
+   * A catalog that says nothing of the model, or does not list it, cannot
+   * refuse it: the session may even have opened with the window. The runtime
+   * then applies the selection without it, which resumes the session on
+   * Claude Code's own window.
+   *
+   * @param model - The model the selection asks for; null: none is known.
+   * @param agentOptions - The options asked for.
+   * @throws AgentOptionsRefusedError naming the option.
+   */
+  private refuseFixedWindow(model: string | null, agentOptions: AgentOptions): void {
+    if (agentOptions.autoCompactWindow === undefined || model === null) return;
+    const rows = selectRows(this.modelOption('model'));
+    const row = rows.find(({ value }) => value === model);
+    const label =
+      row === undefined ? model : row.value === 'default' ? defaultRowName(row, rows) : row.name;
+    if (!hasFixedAutoCompactWindow('claude-code', { id: model, label })) return;
+    throw new AgentOptionsRefusedError(
+      ['autoCompactWindow'],
+      `Claude Code does not change the auto-compact window of ${label}`,
+    );
   }
 
   /**
@@ -816,8 +845,13 @@ class ClaudeCodeSession implements AgentSession {
     const value = on ? 'on' : 'off';
     if (option === undefined) {
       if (!on) return;
-      const model = this.modelOption('model')?.currentValue ?? 'the current model';
-      throw new Error(`Claude Code does not offer ${CLAUDE_TOGGLE_LABELS[id]} for ${model}`);
+      const current = this.modelOption('model');
+      const row = selectRows(current).find(({ value }) => value === current?.currentValue);
+      const model = row?.name ?? current?.currentValue ?? 'the current model';
+      throw new AgentOptionsRefusedError(
+        [CLAUDE_TOGGLE_OPTIONS[id]],
+        `Claude Code does not offer ${CLAUDE_TOGGLE_LABELS[id]} for ${model}`,
+      );
     }
     if (option.currentValue === value) return;
     if (!selectRows(option).some((row) => row.value === value)) {
@@ -847,18 +881,7 @@ class ClaudeCodeSession implements AgentSession {
   private updateConfigOptions(options: acp.SessionConfigOption[]): void {
     const fastBefore = this.toggleOption('fast')?.currentValue;
     this.configOptions = options;
-    const model = this.modelOption('model')?.currentValue;
-    if (model !== undefined) {
-      const options = selectRows(this.modelOption('thought_level'));
-      this.modelEfforts.set(
-        model,
-        AGENT_EFFORTS.filter((effort) => options.some(({ value }) => value === effort)),
-      );
-      this.modelToggles.set(model, {
-        fastMode: this.toggleOption('fast') !== undefined,
-        ultracode: this.toggleOption('ultracode') !== undefined,
-      });
-    }
+    this.knowledge.observe(options);
     if (!this.configuring) {
       this.reportFastModeRefusal(fastBefore);
       this.ctx.onModelsChanged?.();
@@ -1287,7 +1310,7 @@ class ClaudeCodeSession implements AgentSession {
    * where it decides: an `action.refused` event.
    *
    * @remarks
-   * Only the adapter's structured denial counts (adapter 0.117.0,
+   * Only the adapter's structured denial counts (adapter 0.119.2,
    * `permissionDenied`): a `tool_call_update` with status `failed` and
    * `_meta.claudeCode.toolResponse.decisionReasonType` `classifier`. A
    * denial by a rule, a mode or a hook is not the classifier's judgement,
@@ -1639,17 +1662,104 @@ const CLAUDE_TOGGLE_LABELS: Readonly<Record<ClaudeToggleId, string>> = {
   ultracode: 'Ultracode',
 };
 
+/** The agent option each toggle applies. */
+const CLAUDE_TOGGLE_OPTIONS: Readonly<Record<ClaudeToggleId, AgentOptionName>> = {
+  fast: 'fastMode',
+  ultracode: 'ultracode',
+};
+
 /** Fast mode and Ultracode availability of one model. */
-interface ClaudeToggles {
+export interface ClaudeToggles {
+  /** Whether the adapter offers its `fast` option for the model. */
   fastMode: boolean;
+  /** Whether the adapter offers its `ultracode` option for the model. */
   ultracode: boolean;
 }
 
+/** The effort levels the adapter names on a row of its `model` option. */
+const RowEfforts = z.object({
+  jetbrains: z.object({
+    air: z.object({ reasoningEfforts: z.object({ values: z.array(z.string()) }) }),
+  }),
+});
+
 /**
- * Models whose auto-compact window cannot be chosen: Haiku and Opus 4.5 (the
- * reference picker's rule; their window is Claude Code's own).
+ * What the adapter said about Claude Code's models: their effort levels, and
+ * whether each takes fast mode and Ultracode.
+ *
+ * @remarks
+ * Read from the session's config options (`session-config-options.js` of the
+ * adapter), every time they change:
+ *
+ * - Effort levels of EVERY row: the adapter names them on each row of its
+ *   `model` option (`_meta.jetbrains.air.reasoningEfforts.values`) for a
+ *   client that declares the AIR extension, as this driver and the model
+ *   probe do. The `thought_level` option gives those of the current model.
+ * - Fast mode and Ultracode of the CURRENT model only: the adapter lists its
+ *   `fast` and `ultracode` options when the current model takes them. So a
+ *   model's toggles are known once it was selected, in a session or in the
+ *   probe's own short session, which selects every row
+ *   ({@link probeClaudeModels}).
  */
-const FIXED_WINDOW_MODEL = /haiku|opus[-\s.]?4[-.]5/i;
+export class ClaudeModelKnowledge {
+  private readonly efforts = new Map<string, AgentEffort[]>();
+  private readonly toggles = new Map<string, ClaudeToggles>();
+
+  /**
+   * Takes a session's config options.
+   *
+   * @param options - The options, as `session/new`, `session/set_config_option`
+   *   or a `config_option_update` gave them.
+   */
+  observe(options: readonly acp.SessionConfigOption[]): void {
+    const select = (category: 'model' | 'thought_level') =>
+      options.find(
+        (option): option is AcpSelect => option.type === 'select' && option.category === category,
+      );
+    const model = select('model');
+    for (const row of selectRows(model)) {
+      const values = RowEfforts.safeParse(row._meta).data?.jetbrains.air.reasoningEfforts.values;
+      if (values !== undefined) {
+        this.efforts.set(
+          row.value,
+          AGENT_EFFORTS.filter((effort) => values.includes(effort)),
+        );
+      }
+    }
+    if (model === undefined) return;
+    const levels = selectRows(select('thought_level'));
+    this.efforts.set(
+      model.currentValue,
+      AGENT_EFFORTS.filter((effort) => levels.some(({ value }) => value === effort)),
+    );
+    const offers = (id: ClaudeToggleId) =>
+      options.some((option) => option.type === 'select' && option.id === id);
+    this.toggles.set(model.currentValue, {
+      fastMode: offers('fast'),
+      ultracode: offers('ultracode'),
+    });
+  }
+
+  /**
+   * The effort levels of a model.
+   *
+   * @param model - The row's value.
+   * @returns Its levels, empty when it has none or the adapter did not say.
+   */
+  effortsOf(model: string): AgentEffort[] {
+    return this.efforts.get(model) ?? [];
+  }
+
+  /**
+   * Fast mode and Ultracode of a model.
+   *
+   * @param model - The row's value.
+   * @returns Its toggles, or undefined while the model was never the current one.
+   */
+  togglesOf(model: string): ClaudeToggles | undefined {
+    return this.toggles.get(model);
+  }
+}
 
 /**
  * The `_meta` that gives Claude Code an auto-compact window.
@@ -1676,25 +1786,32 @@ function claudeSettingsMeta(window: AutoCompactWindow | undefined): {
 }
 
 /**
- * Agent options a Claude model takes, as far as the driver knows.
+ * What the driver knows of the agent options a Claude model takes.
+ *
+ * @remarks
+ * The auto-compact window is the driver's own rule, known for every model
+ * (`hasFixedAutoCompactWindow` of the protocol). Fast mode and Ultracode are
+ * named only once
+ * the adapter said (`true` or `false`); left out, the catalog keeps what it
+ * knew of them, else the driver's table applies (`modelOptions` of the
+ * protocol).
  *
  * @param id - The model row's value.
  * @param label - The model row's name.
  * @param toggles - Fast mode and Ultracode, once the model was the current one.
- * @returns The options, or undefined when there is none to show.
+ * @returns What is known.
  */
 function claudeModelOptions(
   id: string,
   label: string,
   toggles: ClaudeToggles | undefined,
-): AgentModelOptions | undefined {
-  const options: AgentModelOptions = {};
-  if (toggles?.fastMode === true) options.fastMode = true;
-  if (toggles?.ultracode === true) options.ultracode = true;
-  if (!FIXED_WINDOW_MODEL.test(id) && !FIXED_WINDOW_MODEL.test(label)) {
-    options.autoCompactWindows = [...AUTO_COMPACT_WINDOWS];
-  }
-  return Object.keys(options).length === 0 ? undefined : options;
+): AgentModelOptions {
+  return {
+    ...(toggles === undefined ? {} : { fastMode: toggles.fastMode, ultracode: toggles.ultracode }),
+    autoCompactWindows: hasFixedAutoCompactWindow('claude-code', { id, label })
+      ? []
+      : [...AUTO_COMPACT_WINDOWS],
+  };
 }
 
 function selectRows(option: AcpSelect | undefined): acp.SessionConfigSelectOption[] {
@@ -1760,17 +1877,24 @@ function defaultRowName(
 /**
  * A model Claude Code knows outside its picker, as "More models" lists it.
  *
+ * @remarks
+ * A session passes its id to Claude Code as is, and the adapter has no model
+ * information for an id outside its own rows (`applyConfigOptionValue` in
+ * `v1/acp-agent.js`: `modelInfos.find(...)` gives nothing), so it offers such
+ * a model neither fast mode nor Ultracode nor an effort level. Known, not
+ * guessed: the entry says `false` for both, and only the auto-compact window
+ * remains.
+ *
  * @param id - The concrete model id, which a session passes to Claude Code as is.
  * @param label - Claude Code's own name for it.
  * @returns The entry, or null when the id or the name is not valid.
  */
 export function secondaryClaudeModel(id: string, label: string): AgentModel | null {
-  const supportedOptions = claudeModelOptions(id, label, undefined);
   const row = AgentModelSchema.safeParse({
     id,
     label,
     featured: false,
-    ...(supportedOptions === undefined ? {} : { supportedOptions }),
+    supportedOptions: claudeModelOptions(id, label, { fastMode: false, ultracode: false }),
   });
   return row.success ? row.data : null;
 }
@@ -1778,20 +1902,18 @@ export function secondaryClaudeModel(id: string, label: string): AgentModel | nu
 function claudeModelEntries(
   model: AcpSelect | undefined,
   defaultModel: string | null,
-  efforts: ReadonlyMap<string, AgentEffort[]>,
-  toggles: ReadonlyMap<string, ClaudeToggles> = new Map(),
+  knowledge: ClaudeModelKnowledge,
 ): AgentModel[] {
   const rows = selectRows(model);
   return rows
     .flatMap((option) => {
       const { value, name } = option;
-      const supportedOptions = claudeModelOptions(value, name, toggles.get(value));
       const row = AgentModelSchema.safeParse({
         id: value,
         label: value === 'default' ? defaultRowName(option, rows) : name,
         isDefault: value === defaultModel,
-        supportedEfforts: efforts.get(value) ?? [],
-        ...(supportedOptions === undefined ? {} : { supportedOptions }),
+        supportedEfforts: knowledge.effortsOf(value),
+        supportedOptions: claudeModelOptions(value, name, knowledge.togglesOf(value)),
       });
       return row.success ? [row.data] : [];
     })
@@ -1799,30 +1921,70 @@ function claudeModelEntries(
 }
 
 /**
- * Projects the catalog from Claude's initial ACP session configuration.
- * @param options - The config options returned before the first prompt.
- * @returns Models with the default and any initially known effort choices.
+ * The capabilities a client declares to get each row's effort levels
+ * ({@link ClaudeModelKnowledge}): the adapter's AIR extension, without any of
+ * its optional capabilities.
  */
-export function initialClaudeModels(options: readonly acp.SessionConfigOption[]): AgentModel[] {
-  const model = options.find(
-    (option): option is AcpSelect => option.type === 'select' && option.category === 'model',
-  );
+export const CLAUDE_ROW_EFFORTS_CAPABILITY = {
+  jetbrains: { air: { version: 1, capabilities: [] as string[] } },
+} as const;
+
+/** How a probe selects a model in its own session. */
+export type ClaudeModelSelector = (
+  configId: string,
+  value: string,
+) => Promise<readonly acp.SessionConfigOption[]>;
+
+/**
+ * Reads the catalog from a new, empty ACP session: every row with its effort
+ * levels, and fast mode and Ultracode for each row the probe could select.
+ *
+ * @remarks
+ * The adapter shows fast mode and Ultracode for the current model only, so
+ * the probe selects each row in turn (`session/set_config_option`: a control
+ * request to Claude Code, no prompt and no turn) and reads what the adapter
+ * then offers, exactly as a running session learns it. The row the session
+ * started on is selected again at the end. A row that cannot be selected, or
+ * that the deadline leaves out, says nothing of its fast mode and Ultracode:
+ * the catalog then keeps what it knew of them, else offers the driver's table.
+ *
+ * @param options - The config options `session/new` answered with.
+ * @param select - Selects a row and returns the options that follow.
+ * @param signal - Stops the selection; the rows read so far are returned.
+ *   Already aborted: no row is selected (a sign-in, which never waits for it).
+ * @returns The models, the default first as the adapter lists them.
+ */
+export async function probeClaudeModels(
+  options: readonly acp.SessionConfigOption[],
+  select: ClaudeModelSelector,
+  signal: AbortSignal,
+): Promise<AgentModel[]> {
+  const knowledge = new ClaudeModelKnowledge();
+  knowledge.observe(options);
+  const modelOf = (list: readonly acp.SessionConfigOption[]) =>
+    list.find(
+      (option): option is AcpSelect => option.type === 'select' && option.category === 'model',
+    );
+  const model = modelOf(options);
   if (model === undefined) return [];
-  const effort = options.find(
-    (option): option is AcpSelect =>
-      option.type === 'select' && option.category === 'thought_level',
-  );
-  const efforts = AGENT_EFFORTS.filter((id) =>
-    selectRows(effort).some(({ value }) => value === id),
-  );
-  const toggle = (id: ClaudeToggleId) =>
-    options.some((option) => option.type === 'select' && option.id === id);
-  return claudeModelEntries(
-    model,
-    defaultClaudeModel(model),
-    new Map([[model.currentValue, efforts]]),
-    new Map([[model.currentValue, { fastMode: toggle('fast'), ultracode: toggle('ultracode') }]]),
-  );
+  const started = model.currentValue;
+  let current = started;
+  const choose = async (value: string): Promise<void> => {
+    if (value === current) return;
+    const next = await select(model.id, value);
+    // Another row than the one asked for teaches nothing about that row.
+    const selected = modelOf(next)?.currentValue;
+    if (selected === undefined) return;
+    current = selected;
+    knowledge.observe(next);
+  };
+  for (const { value } of selectRows(model).slice(0, MAX_AGENT_MODELS)) {
+    if (signal.aborted) break;
+    // A refusal (a model the account cannot use) leaves the row unknown.
+    await choose(value).catch(() => undefined);
+  }
+  if (!signal.aborted) await choose(started).catch(() => undefined);
+  return claudeModelEntries(model, defaultClaudeModel(model), knowledge);
 }
 
 function textOf(block: acp.ContentBlock): string {
@@ -1982,11 +2144,34 @@ function mapKind(kind: acp.ToolKind | null | undefined): ToolKind {
   return kind;
 }
 
+/**
+ * The fence the adapter puts around the text of a failed tool result
+ * (`markdownEscape` in its `tool-calls/content.js`): three backticks or more,
+ * more than any fence inside the text, on a line of their own at both ends.
+ */
+const ERROR_FENCE = /^(`{3,})\n([\s\S]*)\n\1$/;
+
+/**
+ * The text of a failed tool result as the tool wrote it, without the fence
+ * the adapter wraps it in for Markdown clients: the timeline shows it as
+ * plain output, where the fence would be read as part of the error.
+ *
+ * @param text - The text of one content block of a failed result.
+ * @returns The text inside the adapter's fence, or the text as it is.
+ */
+export function withoutErrorFence(text: string): string {
+  return ERROR_FENCE.exec(text)?.[2] ?? text;
+}
+
 function outputOf(update: acp.ToolCallUpdate): string {
+  const failed = update.status === 'failed';
   const parts: string[] = [];
   for (const item of update.content ?? []) {
-    if (item.type === 'content') parts.push(resultText(item.content));
-    else if (item.type === 'diff') parts.push(`--- ${item.path}\n${item.newText}`);
+    if (item.type === 'content') {
+      const text = resultText(item.content);
+      parts.push(failed && item.content.type === 'text' ? withoutErrorFence(text) : text);
+    }
+    if (item.type === 'diff') parts.push(`--- ${item.path}\n${item.newText}`);
     else if (item.type === 'terminal') parts.push(`[terminal ${item.terminalId}]`);
   }
   const text = parts.filter((part) => part !== '').join('\n');
@@ -2040,7 +2225,7 @@ const ClaudePromptUsage = z.object({
 });
 
 /**
- * Reads the explicit per-prompt counters. Adapter 0.117.0 computes
+ * Reads the explicit per-prompt counters. Adapter 0.119.2 computes
  * `totalTokens` by summing uncached input, output, cache reads and cache
  * creation. The individual counters are authoritative for this projection.
  * Cache reads and creation count as input because Claude bills both as

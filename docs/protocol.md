@@ -200,11 +200,13 @@ from the next `turn.started` (a running turn keeps its own). A driver that
 then cannot use the model reports a non-fatal `agent.error` with code
 `model_unavailable` and keeps its previous model. `agentOptions` (only the
 options that are on) applies like the model; absent means none (runners
-without `agent_options` never write it). A driver or model that does not
-take an option reports `model_unavailable` too, and the Claude driver
-reports `agent_option_refused` when Claude Code later turns fast mode off on
-its own. After such a refusal (or fast mode turned off later) the runner
-goes back to the settings the driver still runs with and writes them as
+without `agent_options` never write it). An option the agent does not take
+(when it starts with a new session's options, or at a later change) is
+dropped: the runner reports a non-fatal `agent.error` with code
+`agent_option_refused` that names it, and applies the rest of the selection,
+so the model and the effort are not lost to it. The Claude driver reports
+the same code when Claude Code later turns fast mode off on its own. After
+such a refusal the runner writes the settings the driver runs with as
 another `session.configured`, whose `commandId` is its own (no command asked
 for it); a command accepted meanwhile is kept and applied at the next turn.
 
@@ -3195,8 +3197,8 @@ and Default stay within that provider. Aider sessions accept only
 and `supportedEfforts`. `featured: false` marks a model under **More models**.
 Older reports omit `featured` and their models appear in the primary list.
 Efforts are `low`, `medium`, `high`, `xhigh`. A `null` choice uses the
-driver's default model or effort. An `AgentModel` can also list
-`supportedOptions` (see "Agent options").
+driver's default model or effort. An `AgentModel` also says what the driver
+knows of its agent options in `supportedOptions` (see "Agent options").
 
 A successful sign-in can fill an account catalog before any session starts.
 A nonempty `agent.models` report updates the account fetch time even when
@@ -3300,28 +3302,65 @@ and see why the refresh control is disabled.
 ### Agent options
 
 Per-session options next to model and effort, in `agentOptions` of
-`CreateSessionRequest`, `SessionSummary`, `session.created`,
-`session.attach` and `session.configured`. Only options that are on are
+`CreateSessionRequest`, `EnsureOrchestratorRequest`, `SessionSummary`,
+`session.created`, `session.attach` and `session.configured`. Chosen in the
+form that creates the session, stored with it, sent in the runner's
+`session.attach` and applied when the agent starts, before the first turn. Only options that are on are
 stored and sent (`normalizeAgentOptions`); absent or `{}` is none.
 
-| Option              | Values                              | Claude Code (ACP adapter 0.117.0)                                                                        | Codex 0.176.0                                                                 |
+| Option              | Values                              | Claude Code (ACP adapter 0.119.2)                                                                        | Codex 0.179.0                                                                 |
 | ------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `fastMode`          | `true`                              | adapter option `fast` (`on`/`off`), any time; only for models whose Claude Code catalog allows it        | `serviceTier: "priority"` on `turn/start` (off: `"default"`), any turn        |
 | `ultracode`         | `true`                              | adapter option `ultracode` (`on`/`off`), any time; models with the `xhigh` effort                        | none (its counterpart is the effort `ultra`, not offered yet)                 |
 | `autoCompactWindow` | `200k`, `500k`, `1m` (absent: Auto) | setting `autoCompactWindow` in `_meta` of `session/new`; a change resumes the session (`session/resume`) | none (`model_context_window` is set at thread start and not listed per model) |
 
-A model's catalog entry advertises what it takes in `supportedOptions`
-(`fastMode`, `ultracode`, `autoCompactWindows`); `AGENT_DRIVER_OPTIONS`
-says what each driver can take at all. The Claude driver learns fast mode
-and Ultracode of a model only while it is the current one (the adapter
-offers them for that model only), so a catalog shows them for the models a
-session selected; it offers the windows on every model except Haiku and
-Opus 4.5. The server refuses (400, `agentOptionsProblem`) an option turned
-on that the driver, or the model's catalog entry, does not take: at
-creation against the picker's catalog, on a change (only the options it
-turns on) against the session's own latest `agent.models`. A model the
-catalog does not list is checked against the driver only, and the runner
-refuses the rest with a `model_unavailable` `agent.error`. Off is always
+A model's catalog entry says what the driver knows of it in
+`supportedOptions`, field by field: `fastMode` and `ultracode` are `true`
+or `false`, `autoCompactWindows` lists the windows (empty: only "Auto").
+A field left out is not known yet. `AGENT_DRIVER_OPTIONS` says what each
+driver can apply at all. One rule decides what a picker offers and what the
+server accepts, before and after a sandbox starts (`modelOptions`): a driver
+never offers what it cannot apply; for the rest, what the entry says, and
+the option is offered where the entry does not say (or the catalog does not
+list the model). One thing needs no reading: Haiku and Opus 4.5 keep Claude
+Code's own auto-compact window (`hasFixedAutoCompactWindow`, from the
+model's id or name), so they are offered no window even when nothing was
+read about them, the server refuses one for such a catalog entry, and the
+Claude driver never opens or configures such a model with one (a window
+asked for a model no catalog lists is dropped by the runner, with the
+`agent_option_refused` notice).
+
+Who knows what, without a running session:
+
+- Claude Code shows fast mode and Ultracode for the current model only, so
+  the refresh probe (button or periodic; never a sign-in, whose success is
+  not delayed for it) selects each row of the picker in its own
+  short session (`session/set_config_option`, no prompt and no turn) and
+  reads its effort levels, fast mode and Ultracode. A model outside the
+  picker ("More models") gets `false` for both: the adapter offers them
+  nothing. The windows are the driver's own rule: every model except Haiku
+  and Opus 4.5.
+- Codex's `model/list` says the effort levels and the fast mode of every
+  model.
+- Not known, so offered from the driver's table: an account that was never
+  read or only signed in (no refresh and no session yet), a list read from a vendor's
+  API (an API key account), a row the probe could not select or did not
+  reach within the time of its session (10 s with its start), and an entry
+  stored by an older version.
+
+A running session reports the models it selected; the stored account
+catalog keeps what it knew of the others (`storeAccountCatalog` merges
+`supportedOptions` field by field), and the web app completes a session's
+report with the account's catalog.
+
+The server refuses (400, `agentOptionsProblem`) an option turned on that
+this rule does not offer: at creation (`POST /api/sessions`, and
+`POST /api/projects/:id/orchestrator` for the first start) against the
+picker's catalog, on a change (only the options it turns on) against the
+session's own latest `agent.models`. What the rule offers without knowing
+is settled by the agent: the runner drops an option the started agent
+refuses, with an `agent_option_refused` `agent.error` naming it, and the
+session continues without it. Off is always
 accepted. The server sends `agentOptions` only to runners announcing
 `agent_options`: it drops them from `session.attach` for an older runner
 (and clears them from the session) and refuses (409) a change. Accepting a

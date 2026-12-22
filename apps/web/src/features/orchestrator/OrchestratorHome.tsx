@@ -2,7 +2,9 @@ import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
   modelProvider,
   AGENT_DRIVER_LABELS,
+  AGENT_OPTION_NAMES,
   APPROVAL_MODE_INFO,
+  normalizeAgentOptions,
   PromptRequestSchema,
   type ApprovalMode,
   type OrchestratorHome as OrchestratorHomeData,
@@ -21,6 +23,7 @@ import { AttachmentChips } from '../session/composer/AttachmentChips';
 import { sendComposedPrompt } from '../session/composer/api';
 import { draftsReady } from '../session/composer/attachments';
 import { agentChoices, initialModelId } from '../session/composer/catalog';
+import { useDraftAgentOptions } from '../session/composer/use-draft-agent-options';
 import { Composer } from '../session/composer/Composer';
 import {
   ConnectAgentLink,
@@ -74,11 +77,17 @@ class OtherSettings extends Error {
  * The settings a session runs with.
  *
  * @param session - The session.
- * @returns Its agent, model, effort and approval mode.
+ * @returns Its agent, model, effort, approval mode and agent options.
  */
 function settingsOf(session: SessionSummary): AgentSettings {
   const { driver, model, effort, approvalMode } = session;
-  return { driver, model, effort, approvalMode };
+  return {
+    driver,
+    model,
+    effort,
+    approvalMode,
+    agentOptions: normalizeAgentOptions(session.agentOptions),
+  };
 }
 
 /**
@@ -86,7 +95,8 @@ function settingsOf(session: SessionSummary): AgentSettings {
  *
  * @param session - The last session snapshot.
  * @param asked - The settings submitted from the composer.
- * @throws StartFailure if the agent, model, effort or approval mode differs.
+ * @throws StartFailure if the agent, model, effort, approval mode or agent
+ *   options differ.
  */
 function verifySettings(session: SessionSummary, asked: AgentSettings): void {
   const actual = settingsOf(session);
@@ -94,7 +104,10 @@ function verifySettings(session: SessionSummary, asked: AgentSettings): void {
     actual.driver !== asked.driver ||
     actual.model !== asked.model ||
     actual.effort !== asked.effort ||
-    actual.approvalMode !== asked.approvalMode
+    actual.approvalMode !== asked.approvalMode ||
+    AGENT_OPTION_NAMES.some(
+      (name) => actual.agentOptions?.[name] !== normalizeAgentOptions(asked.agentOptions)[name],
+    )
   ) {
     throw new StartFailure('settings', new OtherSettings(actual));
   }
@@ -224,7 +237,11 @@ export function OrchestratorHome({
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
   const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const preferred = chosen ?? agent;
+  const preferred: ModelSelection = chosen ?? {
+    driver: agent.driver,
+    model: agent.model,
+    effort: agent.effort,
+  };
   const choices = agentChoices({
     catalog: {
       drivers: drivers.data?.filter(
@@ -237,9 +254,18 @@ export function OrchestratorHome({
     (choice) => choice.id === preferred.driver && choice.available === true,
   );
   const fallback = preferredAvailable ? undefined : choices.find((choice) => choice.available);
-  const selection = preferredAvailable
+  const draft: ModelSelection | undefined = preferredAvailable
     ? preferred
     : fallback && { driver: fallback.id, model: initialModelId(fallback), effort: null };
+  // With its agent options (`{}`: none on), so the picker offers them here as
+  // in a running session; the first start sends them with the rest. Only what
+  // the catalog offers now for the model: a refresh, another account or
+  // another model can take an option away, and the home then says so.
+  const drafted = useDraftAgentOptions(choices, draft);
+  const selection: ModelSelection | undefined = draft && {
+    ...draft,
+    agentOptions: drafted.agentOptions,
+  };
   const selectedAccountId = fallback === undefined ? accountId : undefined;
   const approvalMode =
     selection?.driver === 'aider' ? 'auto_approve' : (chosenMode ?? agent.approvalMode);
@@ -267,7 +293,7 @@ export function OrchestratorHome({
     }) => {
       let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
       try {
-        started = await ensureOrchestrator(projectId, choice, home.session?.id);
+        started = await ensureOrchestrator(projectId, choice, home.session?.id, asked.agentOptions);
       } catch (error) {
         throw new StartFailure('start', error);
       }
@@ -488,7 +514,9 @@ export function OrchestratorHome({
           }}
         />
         <p role="status" className="m-0 mt-2 text-center text-secondary text-ink-3">
-          {waitingForRunner ? 'Starting the orchestrator before sending your files…' : ''}
+          {waitingForRunner
+            ? 'Starting the orchestrator before sending your files…'
+            : (drafted.removedNote ?? '')}
         </p>
       </div>
     </div>

@@ -652,6 +652,67 @@ describe('orchestrator home', () => {
     expect(started.session.sandboxId).not.toBeNull();
   });
 
+  it('starts with the agent options the home chose, on a new conversation and on a reserved one', async () => {
+    const agentOptions = { fastMode: true, ultracode: true, autoCompactWindow: '500k' as const };
+    // No conversation yet: the call creates it with the options.
+    const created = await ensure((await createProject()).id, {
+      model: 'fake-reasoning',
+      agentOptions,
+    });
+    expect(created.status).toBe(201);
+    expect(created.session).toMatchObject({ model: 'fake-reasoning', agentOptions });
+    // A runner that takes agent options gets them in its first configuration.
+    const withOptions = [...CAPABILITIES, 'agent_options'];
+    expect((await attach(created.session, withOptions)).command).toMatchObject({
+      role: 'orchestrator',
+      model: 'fake-reasoning',
+      agentOptions,
+    });
+
+    // Opening the home reserved a dormant conversation: the first prompt
+    // starts that one, with the options chosen meanwhile.
+    const project = await createProject();
+    await api.json('POST', `${homePath(project.id)}/open`, {});
+    const started = await ensure(project.id, { model: 'fake-reasoning', agentOptions });
+    expect(started.status).toBe(200);
+    expect(started.session).toMatchObject({ model: 'fake-reasoning', agentOptions });
+    const lead = await attach(started.session, withOptions);
+    expect(lead.command).toMatchObject({ model: 'fake-reasoning', agentOptions });
+    const history = await api.json<EventsPage>('GET', `/api/sessions/${started.session.id}/events`);
+    expect(history.events[0]).toMatchObject({
+      type: 'session.created',
+      payload: { model: 'fake-reasoning', agentOptions },
+    });
+
+    // An existing conversation keeps its options, like its other settings:
+    // a later call with other options, or without the field, changes nothing.
+    const again = await ensure(project.id, { agentOptions: { fastMode: true } });
+    expect(again.session.agentOptions).toEqual(agentOptions);
+    expect((await ensure(project.id, {})).session.agentOptions).toEqual(agentOptions);
+
+    // Stopped, then started again by a call without the field: the same
+    // conversation, restarted with the options it had.
+    await lead.emit({
+      type: 'session.ready',
+      payload: { workdir: '/w', runnerVersion: 'test', driver: 'fake' },
+    });
+    await api.json('POST', `/api/sessions/${started.session.id}/stop`);
+    await lead.runner.nextCommand('session.detach');
+    await lead.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
+    await waitForStatus(started.session.id, 'stopped');
+    const restarted = await ensure(project.id, { sessionId: started.session.id });
+    expect(restarted.session).toMatchObject({
+      id: started.session.id,
+      status: 'provisioning',
+      model: 'fake-reasoning',
+      agentOptions,
+    });
+    expect((await attach(restarted.session, withOptions)).command).toMatchObject({
+      model: 'fake-reasoning',
+      agentOptions,
+    });
+  });
+
   it('archives the confirmed conversation and keeps its history and workers', async () => {
     const { project, lead } = await startOrchestrator();
     const first = await detailOf(lead.sessionId);

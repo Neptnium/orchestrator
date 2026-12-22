@@ -189,7 +189,7 @@ class FakeAppServer {
               supportedReasoningEfforts: (secondPage ? ['none', 'high', 'xhigh'] : ['medium']).map(
                 (reasoningEffort) => ({ reasoningEffort }),
               ),
-              // Fast mode on the reasoning model only, as `model/list` of 0.176.0 lists it.
+              // Fast mode on the reasoning model only, as `model/list` of 0.179.0 lists it.
               ...(secondPage
                 ? {
                     serviceTiers: [
@@ -920,6 +920,8 @@ describe('CodexDriver (app-server, scripted)', () => {
             isDefault: true,
             featured: true,
             supportedEfforts: ['medium'],
+            // Known from `model/list`: no `priority` tier, so no fast mode.
+            supportedOptions: { fastMode: false },
           },
           {
             id: 'test-reasoning',

@@ -1,10 +1,12 @@
 import {
   ClearOrchestratorRequestSchema,
+  normalizeAgentOptions,
   OrchestratorHomeSchema,
   OrchestratorArchiveSchema,
   type OrchestratorArchive,
   SessionAgentChoiceSchema,
   SessionSummarySchema,
+  type AgentOptions,
   type OrchestratorHome,
   type SessionAgentChoice,
   type SessionSummary,
@@ -70,6 +72,8 @@ export function clearOrchestrator(projectId: string, sessionId: string): Promise
  * @param projectId - Project id.
  * @param choice - Agent fields chosen for the first start.
  * @param sessionId - Expected conversation id, when known.
+ * @param agentOptions - Agent options chosen for the first start (fast mode,
+ *   Ultracode, auto-compact window); sent only when one is on.
  * @returns The home, whose `session` is set.
  * @throws ZodError when the settings are invalid; ApiRequestError when the
  *   request fails, or when the answer has no session (status 0).
@@ -78,10 +82,13 @@ export async function ensureOrchestrator(
   projectId: string,
   choice: SessionAgentChoice,
   sessionId?: string,
+  agentOptions?: AgentOptions,
 ): Promise<OrchestratorHome & { session: SessionSummary }> {
+  const options = normalizeAgentOptions(agentOptions);
   const body = {
     ...SessionAgentChoiceSchema.parse(choice),
     ...(sessionId === undefined ? {} : { sessionId }),
+    ...(Object.keys(options).length === 0 ? {} : { agentOptions: options }),
   };
   const home = await apiJson('POST', homePath(projectId), OrchestratorHomeSchema, body);
   const { session } = home;

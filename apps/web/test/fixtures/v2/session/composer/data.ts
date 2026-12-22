@@ -53,7 +53,11 @@ const REPORTED_CLAUDE_MODELS = [
     id: 'fable-5.2',
     label: 'Fable 5.2',
     supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
-    supportedOptions: { ultracode: true, autoCompactWindows: ['200k', '500k', '1m'] },
+    supportedOptions: {
+      fastMode: false,
+      ultracode: true,
+      autoCompactWindows: ['200k', '500k', '1m'],
+    },
   },
   {
     id: 'opus-5.5',
@@ -70,8 +74,14 @@ const REPORTED_CLAUDE_MODELS = [
     id: 'opus-5.5-1m',
     label: 'Opus 5.5 (1M context)',
     supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+    supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: [] },
   },
-  { id: 'sonnet-5.5', label: 'Sonnet 5.5', supportedEfforts: ['low', 'medium', 'high'] },
+  {
+    id: 'sonnet-5.5',
+    label: 'Sonnet 5.5',
+    supportedEfforts: ['low', 'medium', 'high'],
+    supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: [] },
+  },
 ];
 
 /** Settings a fixture session is created with, then configured to. */

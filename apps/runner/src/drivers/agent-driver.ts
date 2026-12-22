@@ -324,6 +324,34 @@ export class FatalDriverError extends Error {
   }
 }
 
+/**
+ * The agent does not take one or more of the agent options it was asked for
+ * (fast mode on a model without it, for example).
+ *
+ * @remarks
+ * Thrown by `configure`, which has put back the selection it had before. The
+ * runtime tells the user which option and why, then applies the same
+ * selection without the options named here, so the model and the effort of
+ * the request still apply: at agent start as between turns.
+ */
+export class AgentOptionsRefusedError extends Error {
+  /**
+   * Creates the error.
+   *
+   * @param names - The options the agent does not take.
+   * @param message - Which and why, for the user.
+   * @param options - The underlying error, as `cause`.
+   */
+  constructor(
+    readonly names: readonly AgentOptionName[],
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'AgentOptionsRefusedError';
+  }
+}
+
 /** Model, reasoning effort and agent options selected for the next turn. */
 export interface AgentSettings {
   /** Null selects the driver's default model. */
@@ -332,8 +360,8 @@ export interface AgentSettings {
   effort: AgentEffort | null;
   /**
    * Agent options that are on (normalized, see `normalizeAgentOptions`);
-   * absent when none is. A driver that cannot apply one throws from
-   * `configure` with a message for the user.
+   * absent when none is. A driver that cannot apply one throws an
+   * {@link AgentOptionsRefusedError} from `configure`.
    */
   agentOptions?: AgentOptions;
 }

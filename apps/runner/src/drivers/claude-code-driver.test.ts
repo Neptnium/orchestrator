@@ -13,6 +13,7 @@ import {
   type DriverAttachment,
   type DriverEvent,
   type DriverSessionEvent,
+  AgentOptionsRefusedError,
   FatalDriverError,
   type PermissionDecision,
   type PermissionRequest,
@@ -20,13 +21,15 @@ import {
 import { ClaudeCodeDriver } from './claude-code-driver.js';
 
 /**
- * How the pinned adapter, `@agentclientprotocol/claude-agent-acp` 0.117.0,
+ * How the pinned adapter, `@agentclientprotocol/claude-agent-acp` 0.119.2,
  * asks to leave plan mode in a session that offers auto and bypass modes:
  * the options of `buildExitPlanModePermissionOptions`
  * (`dist/permissions/options/tools.js`), in its order, and the mode each
  * selected option switches Claude Code to (`exitPlanMode`,
  * `dist/permissions/effects.js`). Copied from the package source; it was
- * read, never run.
+ * read, never run. 0.119.2 no longer offers the three "clear context"
+ * options (`exit-plan-clear-*`) that 0.117.0 added for a setting: the list
+ * below is the whole list now.
  */
 const ADAPTER_EXIT_PLAN_OPTIONS: acp.PermissionOption[] = [
   { optionId: 'exit-plan-auto', name: 'Yes, and use auto mode', kind: 'allow_always' },
@@ -53,13 +56,13 @@ interface AgentOptions {
   promptError?: Error;
   /**
    * Mode catalog returned by session/new (default: Auto current, Manual
-   * available; `adapter`: the five modes adapter 0.117.0 offers, Auto current).
+   * available; `adapter`: the five modes adapter 0.119.2 offers, Auto current).
    */
   modes?:
     'auto-with-manual' | 'absent' | 'no-manual' | 'already-manual' | 'adapter' | 'manual-only';
   /**
    * session/set_mode to `auto` succeeds but the agent then reports this mode,
-   * as adapter 0.117.0 does for a model without auto mode (`acceptEdits`).
+   * as adapter 0.119.2 does for a model without auto mode (`acceptEdits`).
    */
   autoFallback?: string;
   /** session/set_mode answers with an error. */
@@ -70,14 +73,21 @@ interface AgentOptions {
   modeDuringTurn?: string;
   // Modes reported during a turn that then ends normally.
   modesThenEnd?: string[];
-  /** The turn leaves plan mode the way adapter 0.117.0 does (ADAPTER_EXIT_PLAN_OPTIONS). */
+  /** The turn leaves plan mode the way adapter 0.119.2 does (ADAPTER_EXIT_PLAN_OPTIONS). */
   exitPlan?: boolean;
   modelSettings?: boolean;
   /**
    * With `modelSettings`: the adapter's `ultracode` option on every model and
-   * `fast` on `reasoning` only, as on/off selects (adapter 0.117.0).
+   * `fast` on `reasoning` only, as on/off selects (adapter 0.119.2,
+   * session-fast-mode.js and session-ultracode.js, unchanged since 0.117.0).
    */
   agentOptions?: boolean;
+  /**
+   * After a model switch the effort option shows this level, the one Claude
+   * Code runs, instead of `default` (adapter 0.119.2, session-effort.js
+   * `withEffortInEffect`).
+   */
+  effortInEffect?: string;
   /** Fast mode is accepted, then turned off with this reason (late refusal). */
   fastRefusal?: string;
   /** The adapter advertises and answers `session/resume`. */
@@ -134,6 +144,16 @@ function scriptedAgent(options: AgentOptions = {}) {
     currentValue: toggles[id]!,
     options: ['off', 'on'].map((value) => ({ value, name: value })),
   });
+  const rowEfforts = (values: string[]) =>
+    (seen.capabilities?._meta as { jetbrains?: unknown } | undefined)?.jetbrains === undefined
+      ? {}
+      : {
+          _meta: {
+            jetbrains: {
+              air: { version: 1, reasoningEfforts: { values, recommended: values[0] } },
+            },
+          },
+        };
   const configOptions = (): acp.SessionConfigOption[] => [
     ...(options.agentOptions === true
       ? [...(model === 'reasoning' ? [toggle('fast')] : []), toggle('ultracode')]
@@ -144,9 +164,15 @@ function scriptedAgent(options: AgentOptions = {}) {
       category: 'model',
       name: 'Model',
       currentValue: model,
+      // Each row names its effort levels for a client that declared the AIR
+      // extension (session-model.js `buildModelConfigOption`, adapter 0.119.2).
       options: [
-        { value: 'default', name: 'Default' },
-        { value: 'reasoning', name: options.reasoningLabel ?? 'Reasoning' },
+        { value: 'default', name: 'Default', ...rowEfforts(['low']) },
+        {
+          value: 'reasoning',
+          name: options.reasoningLabel ?? 'Reasoning',
+          ...rowEfforts(['high', 'max']),
+        },
       ],
     },
     {
@@ -303,7 +329,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       seen.settings.push(`${params.configId}=${params.value}`);
       if (params.configId === 'model') {
         model = params.value;
-        effort = 'default';
+        effort = options.effortInEffect ?? 'default';
       } else if (params.configId === 'fast' || params.configId === 'ultracode') {
         toggles[params.configId] = params.value;
         const reason = options.fastRefusal;
@@ -1050,7 +1076,7 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       log: createLogger('silent'),
     });
     try {
-      const supportedOptions = { autoCompactWindows: ['200k', '500k', '1m'] };
+      const windows = ['200k', '500k', '1m'];
       expect(session.modelCatalog?.()).toEqual({
         currentModelId: 'default',
         models: [
@@ -1059,14 +1085,17 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
             label: 'Default',
             isDefault: true,
             supportedEfforts: ['low'],
-            supportedOptions,
+            // The current model: the adapter offers it neither fast mode nor Ultracode.
+            supportedOptions: { fastMode: false, ultracode: false, autoCompactWindows: windows },
           },
           {
             id: 'reasoning',
             label: 'Reasoning',
             isDefault: false,
-            supportedEfforts: [],
-            supportedOptions,
+            // Named on its row, before it was ever selected; its fast mode and
+            // Ultracode are not known until it is (left out, not `false`).
+            supportedEfforts: ['high'],
+            supportedOptions: { autoCompactWindows: windows },
           },
         ],
       });
@@ -1090,6 +1119,33 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     }
   });
 
+  it('takes an effort option that shows the level in effect after a model switch', async () => {
+    const agent = scriptedAgent({ modelSettings: true, effortInEffect: 'high' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      // The level asked for is the one in effect: nothing more to send.
+      await session.configure?.({ model: 'reasoning', effort: 'high' });
+      expect(agent.seen.settings).toEqual(['model=reasoning']);
+      // "Default" is still asked for by name, and the adapter answers it.
+      agent.seen.settings.length = 0;
+      await session.configure?.({ model: null, effort: null });
+      expect(agent.seen.settings).toEqual(['model=default', 'effort=default']);
+      // A level the new model lacks is refused, and the previous pair restored.
+      agent.seen.settings.length = 0;
+      await expect(session.configure?.({ model: 'reasoning', effort: 'low' })).rejects.toThrow(
+        'thought_level',
+      );
+      expect(session.modelCatalog?.()?.currentModelId).toBe('default');
+    } finally {
+      await session.close();
+    }
+  });
+
   it('applies fast mode and Ultracode through the adapter options, refusing what a model lacks', async () => {
     const agent = scriptedAgent({ modelSettings: true, agentOptions: true });
     const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
@@ -1102,12 +1158,27 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     try {
       // Learned for the current model only: no fast mode on Default.
       expect(session.modelCatalog?.()?.models[0]?.supportedOptions).toEqual({
+        fastMode: false,
         ultracode: true,
         autoCompactWindows: windows,
       });
-      await expect(
-        session.configure?.({ model: null, effort: null, agentOptions: { fastMode: true } }),
-      ).rejects.toThrow('Claude Code does not offer fast mode for default');
+      // Refused by name, so the runtime can apply the rest without it.
+      const refusal = await session
+        .configure?.({ model: null, effort: null, agentOptions: { fastMode: true } })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      expect(refusal).toBeInstanceOf(AgentOptionsRefusedError);
+      expect(refusal).toMatchObject({
+        names: ['fastMode'],
+        message: 'Claude Code does not offer fast mode for Default',
+      });
+      // Not known before the model was selected: left out, so the catalog
+      // keeps what a probe read, else offers the driver's table.
+      expect(session.modelCatalog?.()?.models[1]?.supportedOptions).toEqual({
+        autoCompactWindows: windows,
+      });
       await session.configure?.({
         model: 'reasoning',
         effort: null,
@@ -1298,6 +1369,127 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     }
   });
 
+  it('refuses a window on Haiku by name and goes back to its own, whatever the catalog offered', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true, reasoningLabel: 'Haiku 4.5' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    // Created from a catalog that did not say what the model takes: the
+    // session opens with the window before the model is known by its row.
+    const settings = {
+      model: 'reasoning',
+      effort: null,
+      agentOptions: { autoCompactWindow: '500k' as const },
+    };
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      settings,
+    });
+    try {
+      const refusal = await session.configure?.(settings).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(refusal).toBeInstanceOf(AgentOptionsRefusedError);
+      expect(refusal).toMatchObject({
+        names: ['autoCompactWindow'],
+        message: 'Claude Code does not change the auto-compact window of Haiku 4.5',
+      });
+      // What the runtime then applies: the model, on Claude Code's own window.
+      await session.configure?.({ model: 'reasoning', effort: null });
+      expect(agent.seen.resumed).toEqual([undefined]);
+      expect(session.modelCatalog?.()?.currentModelId).toBe('reasoning');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('drops the window on a model change to Haiku: refused by name, then the model without it', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true, reasoningLabel: 'Haiku 4.5' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const window = { autoCompactWindow: '1m' as const };
+    // Running on the default model with a window of 1M.
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      settings: { model: null, effort: null, agentOptions: window },
+    });
+    try {
+      await session.configure?.({ model: null, effort: null, agentOptions: window });
+      agent.seen.settings.length = 0;
+      // The change carries the window (a catalog that did not know the model).
+      await expect(
+        session.configure?.({ model: 'reasoning', effort: null, agentOptions: window }),
+      ).rejects.toMatchObject({
+        names: ['autoCompactWindow'],
+        message: 'Claude Code does not change the auto-compact window of Haiku 4.5',
+      });
+      // Refused before anything changed: nothing to restore.
+      expect(agent.seen.settings).toEqual([]);
+      expect(agent.seen.resumed).toEqual([]);
+      // The runtime then applies the change without it: Haiku, on its own window.
+      await session.configure?.({ model: 'reasoning', effort: null });
+      expect(agent.seen.resumed).toEqual([undefined]);
+      expect(agent.seen.settings).toEqual(['model=reasoning']);
+      expect(session.modelCatalog?.()?.currentModelId).toBe('reasoning');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('refuses Ultracode and fast mode by name on a model without them, and then keeps the model', async () => {
+    // No `agentOptions`: the adapter offers this model neither option.
+    const agent = scriptedAgent({ modelSettings: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      for (const [agentOptions, names, message] of [
+        [{ ultracode: true }, ['ultracode'], 'Claude Code does not offer Ultracode for Reasoning'],
+        [{ fastMode: true }, ['fastMode'], 'Claude Code does not offer fast mode for Reasoning'],
+      ] as const) {
+        await expect(
+          session.configure?.({ model: 'reasoning', effort: 'high', agentOptions }),
+        ).rejects.toMatchObject({ names, message });
+        // The driver put back what it ran before the refusal.
+        expect(session.modelCatalog?.()?.currentModelId).toBe('default');
+      }
+      // What the runtime applies next: the same selection without the option.
+      await session.configure?.({ model: 'reasoning', effort: 'high' });
+      expect(session.modelCatalog?.()?.currentModelId).toBe('reasoning');
+      expect(session.modelCatalog?.()?.models[1]?.supportedOptions).toMatchObject({
+        fastMode: false,
+        ultracode: false,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('opens without a window a session on a model whose id names a fixed one', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      settings: {
+        model: 'claude-haiku-4-5-20251001',
+        effort: null,
+        agentOptions: { autoCompactWindow: '1m' },
+      },
+    });
+    try {
+      expect(agent.seen.newMeta).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('offers no window choice on Opus 4.5 and Haiku', async () => {
     const agent = scriptedAgent({ modelSettings: true, reasoningLabel: 'Opus 4.5' });
     const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
@@ -1307,7 +1499,10 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       log: createLogger('silent'),
     });
     try {
-      expect(session.modelCatalog?.()?.models[1]?.supportedOptions).toBeUndefined();
+      // Said, not left out: only "Auto" (the switches wait for a selection).
+      expect(session.modelCatalog?.()?.models[1]?.supportedOptions).toEqual({
+        autoCompactWindows: [],
+      });
     } finally {
       await session.close();
     }
@@ -1430,7 +1625,7 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await run.session.close();
   });
 
-  describe('tool results in the shapes of claude-agent-acp 0.117.0', () => {
+  describe('tool results in the shapes of claude-agent-acp 0.119.2', () => {
     /** The Read call as the adapter announces it (reporters/read.js). */
     const readCall = (id: string, path: string, input: Record<string, unknown>) =>
       ({
@@ -1518,6 +1713,40 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
+    });
+
+    it('shows a failed result without the fence the adapter wraps its text in', async () => {
+      // tool-calls/content.js `toAcpContentBlock`: an error text goes through
+      // `markdownEscape` (0.117.0 wrote the three backticks itself).
+      const failed = (id: string, text: string) =>
+        [
+          {
+            sessionUpdate: 'tool_call',
+            toolCallId: id,
+            title: 'Read /data/workspace/missing.txt',
+            kind: 'read',
+            status: 'pending',
+            _meta: { claudeCode: { toolName: 'Read' } },
+          },
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: id,
+            status: 'failed',
+            content: [{ type: 'content', content: { type: 'text', text } }],
+          },
+        ] satisfies acp.SessionUpdate[];
+      const results = await resultsOf([
+        ...failed('plain', '```\nFile does not exist. Did you mean missing.md?\n```'),
+        // A text that holds a fence gets a longer one around it.
+        ...failed('nested', '````\nUnexpected token in:\n```json\n{ "a": }\n```\n````'),
+        // Not the adapter's fence: a text that only starts with one is kept.
+        ...failed('other', '```\nopen fence, then prose'),
+      ]);
+      expect(results.map(({ payload }) => [payload.status, payload.output])).toEqual([
+        ['failed', 'File does not exist. Did you mean missing.md?'],
+        ['failed', 'Unexpected token in:\n```json\n{ "a": }\n```'],
+        ['failed', '```\nopen fence, then prose'],
+      ]);
     });
 
     it('maps text, embedded resource, resource link, image and diff content to the output', async () => {
@@ -1791,7 +2020,7 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       await session.close();
     });
 
-    describe('leaving plan mode, as adapter 0.117.0 asks it', () => {
+    describe('leaving plan mode, as adapter 0.119.2 asks it', () => {
       const leavePlan = async (answer: PermissionDecision) => {
         const agent = scriptedAgent({ modes: 'adapter', exitPlan: true });
         const fatal: Error[] = [];
@@ -2104,7 +2333,7 @@ describe("Claude Code's auto mode behind the `auto` approval mode", () => {
 });
 
 describe("refusals of Claude Code's auto mode", () => {
-  /** The tool call, then its denial, as adapter 0.117.0 reports them (renderer.js `permissionDenied`). */
+  /** The tool call, then its denial, as adapter 0.119.2 reports them (renderer.js `permissionDenied`). */
   const denial = (decisionReasonType: string): acp.SessionUpdate[] => [
     {
       sessionUpdate: 'tool_call',

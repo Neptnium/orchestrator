@@ -49,7 +49,9 @@ before starting sandboxes.
   their transitive dependencies with `npm ci` from the adjacent
   `package-lock.json`. To update a CLI, edit the manifest and run
   `npm --prefix images/sandbox install --package-lock-only` from the root.
-  Keep the platform packages in the lockfile. Aider is pinned in the Dockerfile
+  Keep the platform packages in the lockfile. What to check in the new
+  versions before trusting them: `docs/real-agents.md`, "Updating the agents
+  in the sandbox image". Aider is pinned in the Dockerfile
   and installed in its own Python environment.
 
 The runtime layer installs exact apt package versions from the signed Debian

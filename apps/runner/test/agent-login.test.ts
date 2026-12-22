@@ -252,7 +252,9 @@ describe('sign-in mode', () => {
       userCode: null,
     });
     server.code = { state: 'code', code: CODE };
-    // Claude models take an auto-compact window (fast mode and Ultracode show once selected).
+    // A sign-in reads the session's options as they come and selects no row
+    // (the fixture exits on a selection): only the current model's fast mode
+    // and Ultracode are known, and a refresh reads the others.
     const windows = { autoCompactWindows: ['200k', '500k', '1m'] };
     // A sign-in does not ask for the versions outside the picker: a refresh does.
     const result = {
@@ -272,7 +274,7 @@ describe('sign-in mode', () => {
           label: 'Claude Sonnet',
           isDefault: false,
           supportedEfforts: ['high'],
-          supportedOptions: windows,
+          supportedOptions: { fastMode: false, ultracode: false, ...windows },
         },
       ],
     };
@@ -517,6 +519,8 @@ describe('sign-in mode', () => {
           isDefault: false,
           featured: false,
           supportedEfforts: ['high'],
+          // `model/list` says it for every model: no `priority` tier here.
+          supportedOptions: { fastMode: false },
         },
         {
           id: 'codex-fixture',
@@ -524,6 +528,7 @@ describe('sign-in mode', () => {
           featured: true,
           isDefault: true,
           supportedEfforts: ['high'],
+          supportedOptions: { fastMode: false },
         },
       ],
     };

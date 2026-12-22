@@ -34,7 +34,14 @@ const models: AgentModel[] = [
     supportedEfforts: [],
     supportedOptions: { fastMode: true },
   },
-  { id: 'plain-model', label: 'Plain Model', isDefault: false, supportedEfforts: [] },
+  // `model/list` says it for every model: this one is known to have none.
+  {
+    id: 'plain-model',
+    label: 'Plain Model',
+    isDefault: false,
+    supportedEfforts: [],
+    supportedOptions: { fastMode: false },
+  },
 ];
 
 /**
@@ -161,6 +168,81 @@ it('stores the options, carries them to the runner and projects their changes', 
   ]);
   const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
   expect(detail.agentOptions).toBeUndefined();
+});
+
+it("carries a new session's three options to the runner's first configuration, shown from creation", async () => {
+  const agentOptions = { fastMode: true, ultracode: true, autoCompactWindow: '500k' as const };
+  // No agent was ever read for this driver: its table decides what is offered.
+  const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'all options',
+    driver: 'fake',
+    model: 'fake-reasoning',
+    effort: 'xhigh',
+    agentOptions,
+  });
+  const chosen = { model: 'fake-reasoning', effort: 'xhigh', agentOptions };
+  // Chosen from the first second: the answer, the stored session and its
+  // first event, before any sandbox or runner exists.
+  expect(session).toMatchObject(chosen);
+  expect(await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`)).toMatchObject(chosen);
+  const history = await api.json<EventsPage>('GET', `/api/sessions/${session.id}/events`);
+  expect(history.events[0]).toMatchObject({ type: 'session.created', payload: chosen });
+
+  // The runner's first configuration: its attach, before any prompt.
+  const { runner, attach, seq } = await attachRunner(session, RUNNER_CAPABILITIES);
+  expect(attach).toMatchObject({ kind: 'session.attach', ...chosen });
+
+  // The started agent refuses one: the runner says which and why, publishes
+  // what applies, and the session goes on without it.
+  await runner.emit(session.id, seq, [
+    {
+      type: 'agent.error',
+      payload: {
+        turnId: null,
+        fatal: false,
+        code: 'agent_option_refused',
+        message: 'Fake Reasoning does not take fast mode',
+      },
+    },
+    {
+      type: 'session.configured',
+      payload: {
+        commandId: randomUUID(),
+        model: 'fake-reasoning',
+        effort: 'xhigh',
+        approvalMode: session.approvalMode,
+        agentOptions: { ultracode: true, autoCompactWindow: '500k' },
+      },
+    },
+    { type: 'session.ready', payload: { workdir: '/w', runnerVersion: 'test', driver: 'fake' } },
+  ]);
+  const after = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+  expect(after).toMatchObject({ model: 'fake-reasoning', effort: 'xhigh' });
+  expect(after.agentOptions).toEqual({ ultracode: true, autoCompactWindow: '500k' });
+  expect(after.status).not.toBe('failed');
+  const events = await api.json<EventsPage>('GET', `/api/sessions/${session.id}/events`);
+  expect(events.events.find(({ type }) => type === 'agent.error')).toMatchObject({
+    payload: { code: 'agent_option_refused', message: 'Fake Reasoning does not take fast mode' },
+  });
+});
+
+it('accepts what a catalog does not say, and refuses what it says the model lacks', async () => {
+  const create = (body: object) =>
+    api.request('POST', '/api/sessions', { name: 'unknown', driver: 'codex', ...body });
+  // A model the catalog does not list: only the driver is checked.
+  expect((await create({ model: 'unlisted-model', agentOptions: { fastMode: true } })).status).toBe(
+    201,
+  );
+  // Listed and known not to have it: refused before any sandbox starts.
+  const plain = await create({ model: 'plain-model', agentOptions: { fastMode: true } });
+  expect(plain.status).toBe(400);
+  // Never more than the driver applies.
+  const window = await create({
+    model: 'unlisted-model',
+    agentOptions: { autoCompactWindow: '1m' },
+  });
+  expect(window.status).toBe(400);
+  expect(await window.text()).toContain('Codex has no auto-compact window');
 });
 
 it('keeps options off a runner without agent options', async () => {

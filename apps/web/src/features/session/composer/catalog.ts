@@ -1,6 +1,8 @@
 import {
   AGENT_DRIVER_LABELS,
   AGENT_EFFORT_LABELS,
+  agentOptionsForModel,
+  completeModelOptions,
   DEFAULT_SETTING_LABEL,
   type AgentDriverId,
   type AgentEffort,
@@ -115,20 +117,22 @@ export function modelListFor(
         origin: info.modelsSource,
         currentModelId: report.currentModelId,
         models: info.models.map((model) =>
-          model.supportedEfforts.length > 0
-            ? model
-            : {
-                ...model,
-                supportedEfforts:
-                  report.models.find(({ id }) => id === model.id)?.supportedEfforts ?? [],
-              },
+          completedModel(
+            model,
+            report.models.find(({ id }) => id === model.id),
+          ),
         ),
       };
     }
     return {
       state: 'known',
       models: [
-        ...report.models,
+        ...report.models.map((model) =>
+          completedModel(
+            model,
+            info?.models.find(({ id }) => id === model.id),
+          ),
+        ),
         ...(info?.models.filter(
           (model) => model.featured === false && !report.models.some(({ id }) => id === model.id),
         ) ?? []),
@@ -140,6 +144,31 @@ export function modelListFor(
   if (catalog.drivers === undefined) return { state: catalog.failed ? 'error' : 'loading' };
   if (info === undefined || info.models.length === 0) return { state: 'unknown' };
   return { state: 'known', models: info.models, origin: info.modelsSource, currentModelId: null };
+}
+
+/**
+ * A model's entry, completed by another entry of the same model: the efforts
+ * and the agent options the first does not name are the second's.
+ *
+ * @remarks
+ * A running session reports the fast mode and Ultracode of the models it
+ * selected only; the account's catalog (its refresh probe) knows
+ * every model. Together they give a running session the options the form
+ * that created it showed.
+ *
+ * @param model - The entry that wins.
+ * @param other - The other list's entry of the same model, if it has one.
+ * @returns The completed entry.
+ */
+function completedModel(model: AgentModel, other: AgentModel | undefined): AgentModel {
+  if (other === undefined) return model;
+  const supportedOptions = completeModelOptions(model.supportedOptions, other.supportedOptions);
+  return {
+    ...model,
+    supportedEfforts:
+      model.supportedEfforts.length > 0 ? model.supportedEfforts : other.supportedEfforts,
+    ...(supportedOptions === undefined ? {} : { supportedOptions }),
+  };
 }
 
 /** An agent of the picker's agent row. */
@@ -337,26 +366,31 @@ export function effortFor(
 }
 
 /**
- * Keeps only the agent options a model takes, so a model change never
- * carries an option the new model refuses (like {@link effortFor}).
+ * The agent options a form that creates a session holds, kept to what the
+ * catalog offers now for its model.
  *
- * @param options - Options in effect.
- * @param model - The new model, if known.
- * @returns The options the model takes.
+ * @remarks
+ * A draft outlives the catalog it was made from: a model refresh, or another
+ * account, can say that the model lacks an option the user had turned on. The
+ * picker then no longer shows its control, so the option could neither be
+ * turned off nor sent (the server refuses it). Every form reads its options
+ * through this, at each render: what it shows and what it sends follow the
+ * catalog.
+ *
+ * @param agents - The agent row, from the current catalog.
+ * @param driver - The form's agent.
+ * @param model - The form's model; null: the driver's default.
+ * @param options - The options the form holds.
+ * @returns Those the model still takes.
  */
-export function agentOptionsFor(
-  options: AgentOptions,
-  model: AgentModel | undefined,
+export function draftAgentOptions(
+  agents: readonly AgentChoice[],
+  driver: AgentDriverId,
+  model: string | null,
+  options: AgentOptions | undefined,
 ): AgentOptions {
-  const supported = model?.supportedOptions;
-  const kept: AgentOptions = {};
-  if (options.fastMode === true && supported?.fastMode === true) kept.fastMode = true;
-  if (options.ultracode === true && supported?.ultracode === true) kept.ultracode = true;
-  const window = options.autoCompactWindow;
-  if (window !== undefined && (supported?.autoCompactWindows ?? []).includes(window)) {
-    kept.autoCompactWindow = window;
-  }
-  return kept;
+  const list = agents.find((agent) => agent.id === driver)?.models ?? { state: 'unknown' };
+  return agentOptionsForModel(driver, resolveModel(list, model).model, options);
 }
 
 /** A model row of the picker, with the agent it belongs to. */

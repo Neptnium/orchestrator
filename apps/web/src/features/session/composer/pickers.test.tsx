@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { STARTER_AGENT_MODELS, type ApprovalMode, type DriverInfo } from '@app/protocol';
+import {
+  DriverInfoSchema,
+  STARTER_AGENT_MODELS,
+  type ApprovalMode,
+  type DriverInfo,
+} from '@app/protocol';
 import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { typeInto } from '../../../../test/app';
@@ -12,7 +17,12 @@ import {
   queryByRole,
   render,
 } from '../../../../test/dom';
-import { composerSessionBySlug, drivers } from '../../../../test/fixtures/v2';
+import {
+  composerSessionBySlug,
+  drivers,
+  neverProbedDrivers,
+  olderCatalogDrivers,
+} from '../../../../test/fixtures/v2';
 import { ApprovalMenu } from './ApprovalMenu';
 import {
   agentChoices,
@@ -61,6 +71,16 @@ function Picker({ initial, choices, onChange, onRetry }: PickerProps) {
 
 /** A loaded catalog (the fixtures' drivers). */
 const loaded = { drivers, failed: false };
+
+/**
+ * The auto-compact choices the open picker shows.
+ * @returns Their labels, in order.
+ */
+function radioLabels(): string[] {
+  return [...document.querySelectorAll('[role="radiogroup"] [role="radio"]')].map(
+    (radio) => radio.textContent,
+  );
+}
 
 /** Claude Code on its default model and effort. */
 const CLAUDE_DEFAULT: ModelSelection = { driver: 'claude-code', model: null, effort: null };
@@ -410,7 +430,128 @@ describe('model picker', () => {
     expect(queryByRole('radiogroup')?.getAttribute('aria-disabled')).toBe('true');
   });
 
-  it('shows no options where they do not apply: a form, or Codex without fast mode', () => {
+  it('offers a form the same options as a running session, from the same catalog', () => {
+    // No session and no sandbox: only the catalog of `GET /api/drivers`.
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={{ driver: 'claude-code', model: null, effort: null, agentOptions: {} }}
+        choices={{ catalog: loaded }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    // Opus 5.5, the default: fast mode, every window, Ultracode.
+    const fast = byName<HTMLButtonElement>('button', 'Fast mode');
+    expect(fast.getAttribute('aria-pressed')).toBe('false');
+    expect(radioLabels()).toEqual(['Auto', '200k', '500k', '1M']);
+    click(fast);
+    click(byName('[role="radio"]', '500k'));
+    click(byName<HTMLButtonElement>('button', 'Effort: Default'));
+    click(queryByRole('menuitemcheckbox')!);
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'claude-code',
+      model: null,
+      effort: null,
+      agentOptions: { fastMode: true, autoCompactWindow: '500k', ultracode: true },
+    });
+    press(focused()!, 'Escape');
+    // Another model drops what it does not take, as in a running session.
+    click(byName('[role="option"]', 'Fable 5.2'));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentOptions: { autoCompactWindow: '500k', ultracode: true } }),
+    );
+  });
+
+  it("offers the agent's own table for a model nothing was read about yet", () => {
+    // An account that was never probed: no model list at all.
+    render(
+      <Picker
+        initial={{ driver: 'claude-code', model: null, effort: null, agentOptions: {} }}
+        choices={{ catalog: { drivers: neverProbedDrivers, failed: false } }}
+      />,
+    );
+    click(pill());
+    expect(byName('button', 'Fast mode')).toBeDefined();
+    expect(radioLabels()).toEqual(['Auto', '200k', '500k', '1M']);
+    // No effort level is known, and the submenu still opens for Ultracode.
+    click(byName<HTMLButtonElement>('button', 'Effort: Default'));
+    expect(queryByRole('menuitemcheckbox')?.textContent).toBe('Ultracode');
+    cleanup();
+
+    // A catalog stored before the probe read the options: its rows name the
+    // windows only, and both switches are offered until the next refresh.
+    render(
+      <Picker
+        initial={{ driver: 'claude-code', model: 'sonnet-5.5', effort: null, agentOptions: {} }}
+        choices={{ catalog: { drivers: olderCatalogDrivers, failed: false } }}
+      />,
+    );
+    click(pill());
+    expect(byName('button', 'Fast mode')).toBeDefined();
+    click(byName<HTMLButtonElement>('button', 'Effort: Default'));
+    expect(queryByRole('menuitemcheckbox')?.textContent).toBe('Ultracode');
+    cleanup();
+
+    // Never more than the agent applies: Codex has fast mode only.
+    render(
+      <Picker
+        initial={{ driver: 'codex', model: 'unlisted-model', effort: null, agentOptions: {} }}
+        choices={{ catalog: loaded }}
+      />,
+    );
+    click(pill());
+    expect(byName('button', 'Fast mode')).toBeDefined();
+    expect(queryByRole('radiogroup')).toBeNull();
+  });
+
+  it('offers no window for Haiku and Opus 4.5 listed without their options (an API-key catalog)', () => {
+    // As a vendor's API lists them: ids and names, nothing read from the agent.
+    const listed = DriverInfoSchema.array().parse(
+      drivers.map((driver) =>
+        driver.id !== 'claude-code'
+          ? driver
+          : {
+              ...driver,
+              modelsSource: 'reported',
+              models: [
+                { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', isDefault: true },
+                { id: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5' },
+                { id: 'claude-opus-4-5-20251101', label: 'Claude Opus 4.5' },
+              ],
+            },
+      ),
+    );
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={{
+          driver: 'claude-code',
+          model: 'claude-opus-4-8',
+          effort: null,
+          agentOptions: { fastMode: true, autoCompactWindow: '500k' },
+        }}
+        choices={{ catalog: { drivers: listed, failed: false } }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    expect(radioLabels()).toEqual(['Auto', '200k', '500k', '1M']);
+    // Their window is Claude Code's own: the choice is dropped with the model
+    // change, and only a disabled "Auto" shows. Fast mode is still not known.
+    click(byName('[role="option"]', 'Claude Haiku 4.5'));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentOptions: { fastMode: true } }),
+    );
+    click(pill());
+    expect(queryByRole('radiogroup')?.getAttribute('aria-disabled')).toBe('true');
+    expect(byName('button', 'Fast mode')).toBeDefined();
+    click(byName('[role="option"]', 'Claude Opus 4.5'));
+    click(pill());
+    expect(queryByRole('radiogroup')?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('shows no options where they do not apply: a handoff, or Codex without fast mode', () => {
     render(
       <Picker
         initial={{ driver: 'claude-code', model: 'opus-5.5', effort: null }}

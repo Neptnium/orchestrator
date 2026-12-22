@@ -20,7 +20,8 @@ import {
   CLAUDE_ACP_COMMAND,
   CLAUDE_CONTAINER_ENV,
   claudeModelName,
-  initialClaudeModels,
+  CLAUDE_ROW_EFFORTS_CAPABILITY,
+  probeClaudeModels,
   secondaryClaudeModel,
 } from '../drivers/claude-code-driver.js';
 import { CODEX_COMMAND, listCodexModels } from '../drivers/codex-driver.js';
@@ -133,10 +134,28 @@ async function claudeEmail(
   return status.success ? status.data.email : undefined;
 }
 
+/**
+ * Reads Claude Code's models from a new, empty ACP session.
+ *
+ * @remarks
+ * A refresh (`everyRow`) then selects each row in that session, for its fast
+ * mode and Ultracode, within the same time: past it the rows read so far are
+ * returned, and the catalog keeps what it knew of the others. A sign-in never
+ * does: its success is reported on the time it always took, the account stays
+ * due for a refresh, and the picker offers the driver's table meanwhile.
+ *
+ * @param argv - The adapter's command.
+ * @param env - Environment of the CLI, with the account home.
+ * @param signal - The sign-in or probe deadline.
+ * @param everyRow - Select every row for its options (a refresh).
+ * @returns The rows, empty when the adapter gave none.
+ * @throws When the session does not open in time.
+ */
 async function claudeModels(
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
+  everyRow: boolean,
 ): Promise<AgentModel[]> {
   const [command, ...args] = argv;
   if (command === undefined || signal.aborted) return [];
@@ -153,6 +172,8 @@ async function claudeModels(
       });
       await peer.agent.request(acp.methods.agent.initialize, {
         protocolVersion: acp.PROTOCOL_VERSION,
+        // Each model row then names its effort levels.
+        clientCapabilities: { _meta: CLAUDE_ROW_EFFORTS_CAPABILITY },
         clientInfo: CLIENT_INFO,
       });
       // Open an empty ACP session to read its options. No prompt or project is attached.
@@ -160,7 +181,19 @@ async function claudeModels(
         acp.methods.agent.session.new,
         { cwd, mcpServers: [] },
       );
-      return initialClaudeModels(session.configOptions ?? []);
+      // The deadline closes the connection: a selection on its way is then
+      // refused, and the rows read before it are what the probe reports.
+      return await probeClaudeModels(
+        session.configOptions ?? [],
+        async (configId, value) =>
+          (
+            await peer.agent.request<acp.SetSessionConfigOptionResponse>(
+              acp.methods.agent.session.setConfigOption,
+              { sessionId: session.sessionId, configId, value },
+            )
+          ).configOptions,
+        everyRow ? deadline : AbortSignal.abort(),
+      );
     } finally {
       peer.close();
       await process.stop();
@@ -452,7 +485,8 @@ export async function readLoginMetadata(
       cliEnv,
       signal,
     ).catch(() => undefined),
-    claudeModels(adapterCommand, cliEnv, signal).catch(() => []),
+    // Without each row's options: a sign-in never waits for optional work.
+    claudeModels(adapterCommand, cliEnv, signal, false).catch(() => []),
   ]);
   const nativeCommand = config.fullModelCommand ?? (useRealCli ? CLAUDE_LIST_COMMAND : undefined);
   const listed =
@@ -516,7 +550,7 @@ export async function readProbeModels(
   const signedIn = z.object({ loggedIn: z.boolean() }).parse(JSON.parse(status.stdout));
   if (!signedIn.loggedIn) throw new ProbeSignedOut();
   const adapterCommand = config.modelCommand ?? [CLAUDE_ACP_COMMAND];
-  const primary = await claudeModels(adapterCommand, cliEnv, signal).catch(() => []);
+  const primary = await claudeModels(adapterCommand, cliEnv, signal, true).catch(() => []);
   const listed = await listNativeClaudeModels(
     config.fullModelCommand ?? CLAUDE_LIST_COMMAND,
     config.agentHome,

@@ -69,6 +69,20 @@ export function settingsOfSession(
 }
 
 /**
+ * The `agentOptions` field of a request that creates a session.
+ *
+ * @param options - The options a form's picker holds.
+ * @returns `{ agentOptions }` when an option is on, else nothing: a session
+ *   without options is created as before.
+ */
+export function agentOptionsField(options: AgentOptions | null | undefined): {
+  agentOptions?: AgentOptions;
+} {
+  const agentOptions = normalizeAgentOptions(options);
+  return Object.keys(agentOptions).length === 0 ? {} : { agentOptions };
+}
+
+/**
  * Applies a change to settings.
  *
  * @param settings - Current settings.

@@ -6,6 +6,7 @@ import {
   approvalModeRank,
   LEGACY_APPROVAL_MODE,
   ModelIdSchema,
+  AgentOptionsSchema,
 } from './agent.js';
 import { type SessionSummary, SessionSummarySchema, SessionTitleSchema } from './api.js';
 import { type ApprovalOutcome, decideApproval } from './approval.js';
@@ -1295,6 +1296,13 @@ export const EnsureOrchestratorRequestSchema = z.object({
    * `CreateSessionRequestSchema`.
    */
   approvalMode: ApprovalModeSchema.default(LEGACY_APPROVAL_MODE),
+  /**
+   * Agent options that are on (fast mode, Ultracode, auto-compact window),
+   * as for a new session: applied when the agent starts, before the first
+   * turn, and refused (400) when the driver or the model does not take one.
+   * Absent: none. Like the agent settings, only for the first start.
+   */
+  agentOptions: AgentOptionsSchema.optional(),
 });
 
 /** Body of `POST /api/projects/:id/orchestrator`. */

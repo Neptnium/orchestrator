@@ -40,6 +40,7 @@ import type { BrowserSessionPort } from '../browser/session-browser.js';
 import { DEFAULT_AGENT_DEADLINES, type AgentDeadlines } from '../config.js';
 import {
   DRIVER_EVENT_TYPES,
+  AgentOptionsRefusedError,
   FatalDriverError,
   type AgentSession,
   type AgentSettings,
@@ -2345,10 +2346,46 @@ export class SessionRuntime {
         ),
       );
       const { agentOptions: _requested, ...selection } = settings;
-      const effective =
+      let effective: AgentSettings =
         Object.keys(agentOptions).length === 0 ? selection : { ...selection, agentOptions };
-      await agent.configure(effective);
+      // An option the started agent does not take is dropped, with a notice
+      // naming it, and the rest of the selection still applies: the model and
+      // the effort of a new session, or of a model change, are not lost to it.
+      let refused = false;
+      for (;;) {
+        try {
+          await agent.configure(effective);
+          break;
+        } catch (error) {
+          if (this.agent !== agent) return false;
+          const without =
+            error instanceof AgentOptionsRefusedError
+              ? withoutAgentOptions(effective, error.names)
+              : null;
+          if (without === null) throw error;
+          signal.throwIfAborted();
+          await this.emit({
+            type: 'agent.error',
+            payload: {
+              turnId,
+              message: truncate(errorMessage(error)),
+              code: 'agent_option_refused',
+              fatal: false,
+            },
+          });
+          effective = without;
+          refused = true;
+        }
+      }
       this.appliedSettings = effective;
+      // Publish what applies after a refusal, unless a newer command changed
+      // the settings meanwhile: it stays, and the next turn applies it.
+      if (refused && this.agent === agent && isDeepStrictEqual(this.settings, settings)) {
+        await this.revertSettings(effective);
+        this.attemptedSettings = effective;
+        if (this.modelReportsEnabled) await this.reportModels();
+        return this.agent === agent;
+      }
     } catch (error) {
       if (this.agent !== agent) return false;
       if (error instanceof FatalDriverError) throw error;
@@ -3496,6 +3533,26 @@ export class SessionRuntime {
  * @param message - Message.
  * @returns The message, redacted, truncated with an ellipsis when too long.
  */
+/**
+ * A selection without some of its agent options.
+ *
+ * @param settings - The selection.
+ * @param names - Options to leave out.
+ * @returns The selection without them, or null when it has none of them:
+ *   leaving them out would change nothing.
+ */
+function withoutAgentOptions(
+  settings: AgentSettings,
+  names: readonly AgentOptionName[],
+): AgentSettings | null {
+  const { agentOptions = {}, ...selection } = settings;
+  const kept = Object.fromEntries(
+    Object.entries(agentOptions).filter(([name]) => !(names as readonly string[]).includes(name)),
+  );
+  if (Object.keys(kept).length === Object.keys(agentOptions).length) return null;
+  return Object.keys(kept).length === 0 ? selection : { ...selection, agentOptions: kept };
+}
+
 function truncate(message: string): string {
   const redacted = secrets.redact(message);
   return redacted.length > MAX_ERROR_MESSAGE_LENGTH

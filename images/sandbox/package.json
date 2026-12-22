@@ -1,9 +1,9 @@
 {
   "private": true,
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.117.0",
+    "@agentclientprotocol/claude-agent-acp": "0.119.2",
     "@google/gemini-cli": "0.73.0",
-    "@openai/codex": "0.176.0",
+    "@openai/codex": "0.179.0",
     "opencode-ai": "1.19.6"
   }
 }

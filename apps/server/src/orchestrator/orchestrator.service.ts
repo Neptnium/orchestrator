@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import {
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   SESSION_ROLE_LABELS,
+  type AgentOptions,
   type OrchestratorArchive,
   type OrchestratorHome,
   type SessionAgentChoice,
@@ -66,6 +67,7 @@ export class OrchestratorService {
    * @param projectId - Project id.
    * @param choice - Agent fields explicitly chosen for the first start.
    * @param expectedId - Conversation the client wants to start, when known.
+   * @param agentOptions - Agent options chosen for the first start; absent: none.
    * @returns The home and whether a conversation was created.
    */
   async ensure(
@@ -73,6 +75,7 @@ export class OrchestratorService {
     projectId: string,
     choice: SessionAgentChoice,
     expectedId?: string,
+    agentOptions?: AgentOptions,
   ): Promise<EnsuredOrchestrator> {
     await this.sessions.requireScope(actor, projectId);
     const { home, created, started } = await this.db.transaction().execute(async (tx) => {
@@ -94,12 +97,19 @@ export class OrchestratorService {
             role: 'orchestrator',
             title: null,
             parentSessionId: null,
+            ...(agentOptions === undefined ? {} : { agentOptions }),
           },
           choice,
         );
         return { home: await this.currentHome(tx, actor, projectId), created: true, started };
       }
-      const sandboxId = await this.sessions.startOrchestratorIn(tx, actor, current, choice);
+      const sandboxId = await this.sessions.startOrchestratorIn(
+        tx,
+        actor,
+        current,
+        choice,
+        agentOptions,
+      );
       return {
         home: await this.currentHome(tx, actor, projectId),
         created: false,

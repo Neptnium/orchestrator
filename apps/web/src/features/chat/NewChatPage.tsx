@@ -6,6 +6,7 @@ import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   APP_DISPLAY_NAME,
   MAX_SESSION_NAME_LENGTH,
+  normalizeAgentOptions,
   PromptRequestSchema,
   type PromptRequest,
   type SessionDetail,
@@ -26,7 +27,9 @@ import { draftsReady } from '../session/composer/attachments';
 import { agentChoices } from '../session/composer/catalog';
 import { Composer } from '../session/composer/Composer';
 import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
+import { agentOptionsField } from '../session/composer/settings';
 import { useAttachmentDrafts } from '../session/composer/use-attachment-drafts';
+import { useDraftAgentOptions } from '../session/composer/use-draft-agent-options';
 import { driversQuery, sessionKeys } from '../session/queries';
 
 /**
@@ -71,14 +74,27 @@ function NewChatDraft({ exampleTask }: { exampleTask: string }) {
   const drivers = useQuery(driversQuery());
   const offered = drivers.data?.filter((driver) => driver.available) ?? [];
   const selectedDriver = offered.find((driver) => driver.id === choice?.driver) ?? offered[0];
-  const selection =
+  const agents = agentChoices({ catalog: { drivers: drivers.data, failed: drivers.isError } });
+  const draft: ModelSelection | undefined =
+    selectedDriver === undefined
+      ? undefined
+      : choice?.driver === selectedDriver.id
+        ? choice
+        : { driver: selectedDriver.id, model: null, effort: null };
+  // With its agent options (`{}`: none on), so the picker offers them here as
+  // in a running session; they are sent at creation and apply before the
+  // first turn. A draft keeps only what the catalog offers now for its model,
+  // and the page says when one was removed.
+  const drafted = useDraftAgentOptions(agents, created === undefined ? draft : undefined);
+  const selection: ModelSelection | undefined =
     created !== undefined
-      ? { driver: created.driver, model: created.model, effort: created.effort }
-      : selectedDriver === undefined
-        ? undefined
-        : choice?.driver === selectedDriver.id
-          ? choice
-          : { driver: selectedDriver.id, model: null, effort: null };
+      ? {
+          driver: created.driver,
+          model: created.model,
+          effort: created.effort,
+          agentOptions: normalizeAgentOptions(created.agentOptions),
+        }
+      : draft && { ...draft, agentOptions: drafted.agentOptions };
   const needsModel =
     created === undefined &&
     selectedDriver?.explicitModelRequired === true &&
@@ -96,9 +112,12 @@ function NewChatDraft({ exampleTask }: { exampleTask: string }) {
       if (session === undefined && selection !== undefined) {
         const [firstLine = text] = text.split('\n', 1);
         const name = firstLine.slice(0, MAX_SESSION_NAME_LENGTH).trim();
+        const { agentOptions, ...agent } = selection;
         session = await createSession({
           name,
-          ...selection,
+          ...agent,
+          // Chosen here, stored with the session, applied before its first turn.
+          ...agentOptionsField(agentOptions),
           ...(selection.driver === 'aider' ? { approvalMode: 'auto_approve' } : {}),
         });
         setCreated(session);
@@ -184,9 +203,7 @@ function NewChatDraft({ exampleTask }: { exampleTask: string }) {
               modelControl={
                 selection !== undefined && (
                   <ModelPicker
-                    agents={agentChoices({
-                      catalog: { drivers: drivers.data, failed: drivers.isError },
-                    })}
+                    agents={agents}
                     value={selection}
                     onChange={setChoice}
                     disabled={send.isPending || created !== undefined}
@@ -198,6 +215,11 @@ function NewChatDraft({ exampleTask }: { exampleTask: string }) {
                 send.error === null ? drafts.notices : [...drafts.notices, errorMessage(send.error)]
               }
             />
+            {drafted.removedNote !== null && (
+              <p role="status" className="mt-3 mb-0 text-center text-secondary text-ink-3">
+                {drafted.removedNote}
+              </p>
+            )}
             {needsModel && (
               <p role="status" className="mt-3 mb-0 text-center text-secondary text-ink-3">
                 Choose a model to send your message.

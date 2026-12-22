@@ -203,6 +203,15 @@ const NEW_MODEL_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 /**
  * Stores a successful account catalog and records arrivals relative to the previous list.
  * The conflict update serializes writers and preserves arrival dates for models still present.
+ *
+ * @remarks
+ * What the stored list knew of a model's agent options is kept where the new
+ * list does not say (`supportedOptions`, field by field; a field the new
+ * list names wins). A running session names the fast mode and Ultracode of
+ * the models it selected only, and a probe of those it could select: neither
+ * may erase what the other read, or the picker of a new session would lose
+ * options each time a session reports.
+ *
  * @param db - Connection or transaction.
  * @param accountId - Account whose agent reported the models.
  * @param models - Validated models from the CLI or provider.
@@ -228,7 +237,24 @@ export async function storeAccountCatalog(
     select id, ${JSON.stringify(models)}::jsonb, now(), case when ${refresh === 'dated'} then now() end
     from agent_accounts where id = ${accountId} and not removing
     on conflict (account_id) do update set
-      models = excluded.models || case when ${complete} then '[]'::jsonb else coalesce((
+      models = coalesce((
+        select jsonb_agg(
+          case when previous.options is null then current.model
+          else current.model || jsonb_build_object(
+            'supportedOptions',
+            previous.options || coalesce(current.model->'supportedOptions', '{}'::jsonb)
+          ) end
+          order by current.position
+        )
+        from jsonb_array_elements(excluded.models) with ordinality as current(model, position)
+        left join lateral (
+          select old->'supportedOptions' as options
+          from jsonb_array_elements(catalog.models) as old
+          where old->>'id' = current.model->>'id'
+            and jsonb_typeof(old->'supportedOptions') = 'object'
+          limit 1
+        ) previous on true
+      ), '[]'::jsonb) || case when ${complete} then '[]'::jsonb else coalesce((
         select jsonb_agg(other.model order by other.position)
         from (
           select previous.model, previous.position
