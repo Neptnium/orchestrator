@@ -2236,18 +2236,32 @@ provenance and require a fresh request.
 
 ### Organization and members
 
-| Method and path                                | Body                        | Response                                                                        |
-| ---------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------- |
-| `GET /api/organizations`                       |                             | `OrganizationList` containing the deployment organization and the caller's role |
-| `GET /api/organizations/:id`                   |                             | `OrganizationSummary`                                                           |
-| `PATCH /api/organizations/:id`                 | `UpdateOrganizationRequest` | `OrganizationSummary` with the updated display name                             |
-| `GET /api/organizations/:id/members`           |                             | `OrganizationMemberView` list with teams, agents, last active; owners first     |
-| `PATCH /api/organizations/:id/members/:userId` | `UpdateMemberRequest`       | `OrganizationMember`; 403 `role_required`, 409 `last_owner`                     |
-| `GET /api/organizations/:id/members/:userId`   |                             | `MemberDetail`: projects, sessions, agent accounts, activity; 404 `not_found`   |
-| `GET /api/organizations/:id/directory-status`  |                             | `DirectoryStatus`: SSO and SCIM set up, time of the last SCIM write             |
-| `GET /api/organizations/:id/policies`          |                             | `PolicySettings`, including inherited defaults and affected projects            |
-| `PUT /api/organizations/:id/policies`          | `OrganizationPolicy`        | Updated `PolicySettings`                                                        |
-| `PUT /api/organizations/:id/merge-rules`       | `MergeRules`                | Updated `PolicySettings`                                                        |
+| Method and path                                    | Body                        | Response                                                                        |
+| -------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------- |
+| `GET /api/organizations`                           |                             | `OrganizationList` containing the deployment organization and the caller's role |
+| `GET /api/organizations/:id`                       |                             | `OrganizationSummary`                                                           |
+| `PATCH /api/organizations/:id`                     | `UpdateOrganizationRequest` | `OrganizationSummary` with the updated display name                             |
+| `GET /api/organizations/:id/members`               |                             | `OrganizationMemberView` list with teams, agents, last active; owners first     |
+| `PATCH /api/organizations/:id/members/:userId`     | `UpdateMemberRequest`       | `OrganizationMember`; 403 `role_required`, 409 `last_owner`                     |
+| `GET /api/organizations/:id/members/:userId`       |                             | `MemberDetail`: projects, sessions, agent accounts, activity; 404 `not_found`   |
+| `GET /api/organizations/:id/directory-status`      |                             | `DirectoryStatus`: SSO and SCIM set up, time of the last SCIM write             |
+| `GET /api/organizations/:id/policies`              |                             | `PolicySettings`, including inherited defaults and affected projects            |
+| `PUT /api/organizations/:id/policies`              | `OrganizationPolicy`        | Updated `PolicySettings`                                                        |
+| `PUT /api/organizations/:id/merge-rules`           | `MergeRules`                | Updated `PolicySettings`                                                        |
+| `PUT /api/organizations/:id/policies/agents`       | `AgentRules`                | Updated `PolicySettings`                                                        |
+| `PUT /api/organizations/:id/policies/public-links` | `PublicLinks`               | Updated `PolicySettings`; 403 `anonymous_artifact_policy_owner_required`        |
+
+The merge rules, `…/policies/agents` (what may run: `allowedAgents`,
+`allowedModels`, `maxApprovalMode`, Settings › Agents and models) and
+`…/policies/public-links` (`allowAnonymousArtifactLinks`, Settings › Data)
+each replace their own fields of the stored policy, in the transaction that
+reads it, and keep every other field: a field left out of the body is
+removed. Validation is the policy's; the stored policy is the one the full
+`PUT …/policies` stores for the same fields. Each save writes the audit event
+`organization.policy_update` with `metadata.policyFields` naming the subject's
+fields. As on the full route, only an organization owner changes
+`allowAnonymousArtifactLinks`; left out by someone else, it keeps its stored
+value. The whole policy is read with `GET …/policies`.
 
 `DELETE /api/organizations/:id/members/:userId` removes a member
 (`members.manage`; only an owner or an instance administrator removes an
@@ -2826,46 +2840,48 @@ webhooks are not in it: their own credential decides. The existing routes:
 
 The new routes:
 
-| Method and path                                           | Resolver           | Action                         |
-| --------------------------------------------------------- | ------------------ | ------------------------------ |
-| `GET /api/organizations`                                  | `personal`         | (own membership or token)      |
-| `GET /api/organizations/:id`                              | `organization`     | `organization.read`            |
-| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`          |
-| `GET /api/organizations/:id/policies`                     | `organization`     | `organization.read`            |
-| `PUT /api/organizations/:id/policies`                     | `organization`     | `organization.policies.manage` |
-| `PUT /api/organizations/:id/merge-rules`                  | `organization`     | `organization.policies.manage` |
-| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`            |
-| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`               |
-| `GET /api/organizations/:id/members/:userId`              | `organization`     | `audit_log.read`               |
-| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`               |
-| `GET /api/organizations/:id/directory-status`             | `organization`     | `organization.read`            |
-| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`             |
-| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`           |
-| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`           |
-| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)      |
-| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)      |
-| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)      |
-| `GET /api/organizations/:id/provisioning`                 | `organization`     | `provisioning.read`            |
-| `POST /api/organizations/:id/provisioning/credential`     | `organization`     | `provisioning.manage`          |
-| `DELETE /api/organizations/:id/provisioning/credential`   | `organization`     | `provisioning.manage`          |
-| `PUT /api/organizations/:id/provisioning/role-mappings`   | `organization`     | `provisioning.manage`          |
-| `PUT /api/organizations/:id/provisioning/allowed-domains` | `instance`         | `instance.sso.manage`          |
-| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`       |
-| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`     |
-| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`     |
-| `GET /api/auth/me/data`                                   | `personal`         | (own data)                     |
-| `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                     |
-| `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                     |
-| `POST /api/auth/me/data/exports`                          | `personal`         | (own data)                     |
-| `POST /api/auth/me/data/exports/:exportId/link`           | `personal`         | (own data)                     |
-| `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link)    |
-| `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`       |
-| `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`     |
-| `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`     |
-| `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`     |
-| `GET /api/organizations/:id/secrets`                      | `organization`     | `organization.secrets.read`    |
-| `PUT /api/organizations/:id/secrets/:name`                | `organization`     | `organization.secrets.manage`  |
-| `DELETE /api/organizations/:id/secrets/:name`             | `organization`     | `organization.secrets.manage`  |
+| Method and path                                           | Resolver           | Action                                              |
+| --------------------------------------------------------- | ------------------ | --------------------------------------------------- |
+| `GET /api/organizations`                                  | `personal`         | (own membership or token)                           |
+| `GET /api/organizations/:id`                              | `organization`     | `organization.read`                                 |
+| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`                               |
+| `GET /api/organizations/:id/policies`                     | `organization`     | `organization.read`                                 |
+| `PUT /api/organizations/:id/policies`                     | `organization`     | `organization.policies.manage`                      |
+| `PUT /api/organizations/:id/merge-rules`                  | `organization`     | `organization.policies.manage`                      |
+| `PUT /api/organizations/:id/policies/agents`              | `organization`     | `organization.policies.manage`                      |
+| `PUT /api/organizations/:id/policies/public-links`        | `organization`     | `organization.policies.manage` (owner to change it) |
+| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`                                 |
+| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`                                    |
+| `GET /api/organizations/:id/members/:userId`              | `organization`     | `audit_log.read`                                    |
+| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`                                    |
+| `GET /api/organizations/:id/directory-status`             | `organization`     | `organization.read`                                 |
+| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`                                  |
+| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`                                |
+| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`                                |
+| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)                           |
+| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)                           |
+| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)                           |
+| `GET /api/organizations/:id/provisioning`                 | `organization`     | `provisioning.read`                                 |
+| `POST /api/organizations/:id/provisioning/credential`     | `organization`     | `provisioning.manage`                               |
+| `DELETE /api/organizations/:id/provisioning/credential`   | `organization`     | `provisioning.manage`                               |
+| `PUT /api/organizations/:id/provisioning/role-mappings`   | `organization`     | `provisioning.manage`                               |
+| `PUT /api/organizations/:id/provisioning/allowed-domains` | `instance`         | `instance.sso.manage`                               |
+| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`                            |
+| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`                          |
+| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`                          |
+| `GET /api/auth/me/data`                                   | `personal`         | (own data)                                          |
+| `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                                          |
+| `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                                          |
+| `POST /api/auth/me/data/exports`                          | `personal`         | (own data)                                          |
+| `POST /api/auth/me/data/exports/:exportId/link`           | `personal`         | (own data)                                          |
+| `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link)                         |
+| `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`                            |
+| `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`                          |
+| `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`                          |
+| `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`                          |
+| `GET /api/organizations/:id/secrets`                      | `organization`     | `organization.secrets.read`                         |
+| `PUT /api/organizations/:id/secrets/:name`                | `organization`     | `organization.secrets.manage`                       |
+| `DELETE /api/organizations/:id/secrets/:name`             | `organization`     | `organization.secrets.manage`                       |
 
 `(callback)` marks a `GET` a provider redirects the browser to and that
 changes state (`RouteAccess.callback`): it is checked as a write.
