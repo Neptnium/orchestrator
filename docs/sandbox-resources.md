@@ -20,8 +20,7 @@ reports matching limits already granted within the current policy bounds.
 ## Ceilings and approval
 
 CPU and memory have three tiers, edited on **Settings → Sandboxes** (the
-organization's policy; also shown on **Settings → Policies**) and, lowered
-only, in the project settings:
+organization's policy; also shown on **Settings → Policies**):
 
 - `default`: what a new sandbox starts with;
 - `autoApproveMax`: a request up to this is granted with no human;
@@ -33,13 +32,31 @@ The organization's policy sets each tier up to the installation ceiling. An
 unset default is the installation's starting size (**Settings → Sandboxes**,
 "Server limits"). An unset automatic maximum is the larger of that
 starting value and the default. An unset approval maximum is the ceiling.
-Project values only lower a tier, and each tier is capped by the one above it.
-The server refuses a policy value above the ceiling: with a ceiling of 4 vCPU,
+Each tier is capped by the one above it. The server refuses a policy value above the ceiling: with a ceiling of 4 vCPU,
 an automatic maximum of 4 vCPU is accepted whatever the starting value is. An
 approval maximum below 0.1 vCPU or 64 MiB is refused, since a resized sandbox
 could not wake. Changes apply to new requests at once; granted limits are kept.
 Disk and processes have one cap each, since no provider resizes them on a
 running sandbox.
+
+## A project's starting size
+
+A project sets one thing about the size: the CPU and memory its new
+sandboxes start with (project settings, Sandbox tab, "Size"). An empty field
+inherits the workspace's starting size. A value may be lower or higher than
+the workspace's, up to the workspace's automatic approval maximum, which is
+never above the server's largest sandbox. A higher value is refused with a
+message naming that maximum and **Settings → Sandboxes → Size**, where it is
+set. When the workspace later lowers its automatic maximum below a project's
+saved value, the project's sandboxes start at the maximum: nothing fails, and
+the Sandbox tab says which size applies. The project's saved value is kept,
+and saving another field keeps it too.
+
+The automatic and approval maximums, the disk and process caps are the
+workspace's only: a project no longer sets its own (see "Projects set only
+their starting size" in [Upgrading](upgrade.md)). An agent's request in a
+session and its approval use the workspace tiers, whatever the project's
+starting size.
 
 The tiers used to be set in an instance policy that an organization could only
 lower, so a value above the instance's was refused even under the ceiling.

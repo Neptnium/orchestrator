@@ -36,11 +36,7 @@ import {
 
 const GIB = 1024 ** 3;
 const ORGANIZATION_LIMITS = { cpus: 4, memoryBytes: 6 * GIB };
-const PROJECT_LIMITS = {
-  default: { cpus: 3, memoryBytes: 5 * GIB },
-  autoApproveMax: { cpus: 3, memoryBytes: 5 * GIB },
-};
-// Effective tiers: default 2 vCPU · 2 GiB (environment), automatic 3 · 5 (project),
+// Effective tiers: default 2 vCPU · 2 GiB (environment), automatic 3 · 5 and
 // approval 4 · 6 (organization), installation ceiling 6 · 8.
 const TIERS = {
   autoApproveMax: { cpus: 3, memoryBytes: 5 * GIB },
@@ -48,14 +44,14 @@ const TIERS = {
 };
 
 // The organization's policy holds the tiers: an automatic maximum of at most
-// 5 vCPU · 7 GiB (what the 0922 migration writes for the former single
-// values), capped by the approval maximum as tiers of one scope must be.
+// 3 vCPU · 5 GiB, capped by the approval maximum as tiers of one scope must
+// be. A project sets only its starting size, which this file leaves alone.
 function organizationPolicy(approvalMax: { cpus: number; memoryBytes: number }) {
   return {
     sandboxResources: {
       autoApproveMax: {
-        cpus: Math.min(5, approvalMax.cpus),
-        memoryBytes: Math.min(7 * GIB, approvalMax.memoryBytes),
+        cpus: Math.min(3, approvalMax.cpus),
+        memoryBytes: Math.min(5 * GIB, approvalMax.memoryBytes),
       },
       approvalMax,
     },
@@ -106,9 +102,6 @@ beforeAll(async () => {
     name: 'Resize policy',
     repoUrl: 'https://example.com/acme/app.git',
     defaultBranch: 'main',
-  });
-  await api.json('PATCH', `/api/projects/${project.id}`, {
-    settings: { sandboxResources: PROJECT_LIMITS },
   });
 });
 
@@ -703,31 +696,19 @@ it('grants up to the automatic maximum, asks up to the approval maximum, refuses
   expect(sessionView.resourceRequests?.find(({ id }) => id === atAuto.id)?.tiers).toEqual(TIERS);
 });
 
-it('applies organization tier and project tier changes to new requests without a restart', async () => {
+it('applies organization tier changes to new requests without a restart, never project ones', async () => {
   const session = await attach('Tier changes');
   const path = `/api/projects/${project.id}`;
   try {
-    await api.json('PATCH', path, {
-      settings: {
-        sandboxResources: { ...PROJECT_LIMITS, approvalMax: { cpus: 3.5, memoryBytes: 6 * GIB } },
-      },
+    // A project no longer sets its own maximums.
+    const refused = await api.request('PATCH', path, {
+      settings: { sandboxResources: { approvalMax: { cpus: 3.5, memoryBytes: 6 * GIB } } },
     });
-    const lowered = (await submit(session, { id: randomUUID(), ...ORGANIZATION_LIMITS })).request;
-    expect(lowered).toMatchObject({
-      state: 'denied',
-      message:
-        'The request exceeds the approval maximum of 3.5 vCPU · 6 GiB, set by the project settings.',
-      tiers: { approvalMax: { cpus: 3.5, memoryBytes: 6 * GIB } },
-    });
+    expect(refused.status).toBe(400);
 
-    // A project value above the inherited tier is clamped, never raised.
+    // Its starting size, at the automatic maximum, leaves the tiers of requests alone.
     await api.json('PATCH', path, {
-      settings: {
-        sandboxResources: {
-          default: { cpus: 3, memoryBytes: 5 * GIB },
-          autoApproveMax: { cpus: 6, memoryBytes: 8 * GIB },
-        },
-      },
+      settings: { sandboxResources: { default: { cpus: 3, memoryBytes: 5 * GIB } } },
     });
     await api.json('PUT', organizationPolicyPath, {
       sandboxResources: {
@@ -737,14 +718,17 @@ it('applies organization tier and project tier changes to new requests without a
     });
     const input = { id: randomUUID(), cpus: 3.5, memoryBytes: 5 * GIB };
     const automatic = (await submit(session, input)).request;
-    expect(automatic?.tiers?.autoApproveMax).toEqual({ cpus: 3.5, memoryBytes: 5 * GIB });
+    expect(automatic?.tiers).toEqual({
+      autoApproveMax: { cpus: 3.5, memoryBytes: 5 * GIB },
+      approvalMax: ORGANIZATION_LIMITS,
+    });
     expect(automatic?.state).not.toBe('pending');
     expect((await settled(session, input.id)).request?.state).toBe('approved');
     const above = { id: randomUUID(), cpus: 3.6, memoryBytes: 5 * GIB };
     expect((await submit(session, above)).request?.state).toBe('pending');
     await replica.json('POST', answerPath(session.sessionId, above.id), { decision: 'deny' });
   } finally {
-    await api.json('PATCH', path, { settings: { sandboxResources: PROJECT_LIMITS } });
+    await api.json('PATCH', path, { settings: { sandboxResources: null } });
     await api.json('PUT', organizationPolicyPath, organizationPolicy(ORGANIZATION_LIMITS));
   }
 });

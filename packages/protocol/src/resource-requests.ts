@@ -112,6 +112,25 @@ export function formatSandboxMemory(bytes: number): string {
 }
 
 /**
+ * Formats a memory amount in GiB exactly: the shortest text that a GiB field
+ * rounding to whole bytes saves as this very byte count. Ten decimals always
+ * suffice (a byte is about 9.3e-10 GiB). {@link formatSandboxMemory} rounds
+ * to two decimals and switches to MiB, so a limit of 1.236 GiB would read
+ * "1.24 GiB" and 1 MiB could not be typed in a GiB field; use this where a
+ * person compares or types the amount.
+ * @param bytes - The amount, in bytes.
+ * @returns Text such as `1.236 GiB` or `0.0009765625 GiB`.
+ */
+export function formatSandboxMemoryGiB(bytes: number): string {
+  const exact = bytes / GIB;
+  for (let digits = 0; digits < 10; digits++) {
+    const text = Number(exact.toFixed(digits));
+    if (Math.round(text * GIB) === bytes) return `${String(text)} GiB`;
+  }
+  return `${String(Number(exact.toFixed(10)))} GiB`;
+}
+
+/**
  * Formats CPU and memory the same way in server messages and the interface.
  * @param limits - Cores and bytes.
  * @returns Text such as `4 vCPU · 8 GiB`.

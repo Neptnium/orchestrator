@@ -3,26 +3,22 @@ import { describe, expect, it } from 'vitest';
 import { inheritedSandboxSize } from './inherited';
 
 /**
- * An organization's policy response over instance tiers of 4/4/8 vCPU and
- * 4/4/8 GiB under a 16 vCPU, 32 GiB ceiling.
+ * An organization's policy response over an installation starting at 4 vCPU
+ * and 4 GiB under a 16 vCPU, 32 GiB server limit.
  *
  * @param policy - The organization's sandbox limits.
- * @param instance - The instance defaults' sandbox limits.
  * @returns The response.
  */
-function settings(
-  policy: Record<string, unknown>,
-  instance: Record<string, unknown> = {},
-): PolicySettings {
+function settings(policy: Record<string, unknown>): PolicySettings {
   return PolicySettingsSchema.parse({
     policy: { sandboxResources: policy },
-    instanceDefaults: { sandboxResources: instance },
+    instanceDefaults: {},
     sandboxResourceBounds: {
       ceiling: { cpus: 16, memoryBytes: 32 * GIB },
       inherited: {
         default: { cpus: 4, memoryBytes: 4 * GIB },
         autoApproveMax: { cpus: 4, memoryBytes: 4 * GIB },
-        approvalMax: { cpus: 8, memoryBytes: 8 * GIB },
+        approvalMax: { cpus: 16, memoryBytes: 32 * GIB },
       },
     },
     affectedProjects: [],
@@ -30,36 +26,45 @@ function settings(
 }
 
 describe('inheritedSandboxSize', () => {
+  it("gives the installation's tiers when the policy sets none", () => {
+    expect(inheritedSandboxSize(settings({})).tiers).toEqual({
+      default: { cpus: 4, memoryBytes: 4 * GIB },
+      autoApproveMax: { cpus: 4, memoryBytes: 4 * GIB },
+      approvalMax: { cpus: 16, memoryBytes: 32 * GIB },
+    });
+  });
+
   it('caps each tier by the one above, as the server resolves them', () => {
     // The organization lowers only the automatic maximum: the starting size
     // the server applies follows it down.
     expect(inheritedSandboxSize(settings({ autoApproveMax: { cpus: 2 } })).tiers).toEqual({
       default: { cpus: 2, memoryBytes: 4 * GIB },
       autoApproveMax: { cpus: 2, memoryBytes: 4 * GIB },
-      approvalMax: { cpus: 8, memoryBytes: 8 * GIB },
+      approvalMax: { cpus: 16, memoryBytes: 32 * GIB },
     });
     // Lowering the approval maximum carries down through both tiers below.
     expect(inheritedSandboxSize(settings({ approvalMax: { memoryBytes: 2 * GIB } })).tiers).toEqual(
       {
         default: { cpus: 4, memoryBytes: 2 * GIB },
         autoApproveMax: { cpus: 4, memoryBytes: 2 * GIB },
-        approvalMax: { cpus: 8, memoryBytes: 2 * GIB },
+        approvalMax: { cpus: 16, memoryBytes: 2 * GIB },
       },
     );
   });
 
-  it('never shows an organization tier above the instance tier it inherits', () => {
-    expect(inheritedSandboxSize(settings({ default: { cpus: 6 } })).tiers.default.cpus).toBe(4);
-  });
-
-  it('takes the smallest disk and process caps of the two policies', () => {
-    const size = inheritedSandboxSize(
-      settings({ diskBytes: 40 * GIB, pidsLimit: 1024 }, { diskBytes: 20 * GIB, pidsLimit: 4096 }),
-    );
-    expect(size.diskBytes).toBe(20 * GIB);
-    expect(size.pidsLimit).toBe(1024);
-    expect(inheritedSandboxSize(settings({}, { pidsLimit: 512 })).pidsLimit).toBe(512);
-    expect(inheritedSandboxSize(settings({})).diskBytes).toBeUndefined();
+  it("raises the tiers above the installation's when the policy does, up to the server limit", () => {
+    expect(inheritedSandboxSize(settings({ default: { cpus: 6 } })).tiers).toEqual({
+      default: { cpus: 6, memoryBytes: 4 * GIB },
+      autoApproveMax: { cpus: 6, memoryBytes: 4 * GIB },
+      approvalMax: { cpus: 16, memoryBytes: 32 * GIB },
+    });
+    expect(
+      inheritedSandboxSize(settings({ autoApproveMax: { cpus: 8 }, approvalMax: { cpus: 32 } }))
+        .tiers.autoApproveMax.cpus,
+    ).toBe(8);
+    expect(
+      inheritedSandboxSize(settings({ approvalMax: { cpus: 32 } })).tiers.approvalMax.cpus,
+    ).toBe(16);
   });
 
   it('knows nothing without a policy, and only the organization values without bounds', () => {
