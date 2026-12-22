@@ -7,6 +7,8 @@ import {
   gitLabAuthorizePath,
   INSTANCE_REPOSITORY_GRANTS_PATH,
   instanceRepositoryGrantPath,
+  MergeRulesSchema,
+  organizationMergeRulesPath,
   organizationRepositoryGrantsPath,
   SOURCE_CONTROL_CALLBACK_ERROR_CODES,
   SOURCE_CONTROL_CONNECTIONS_PATH,
@@ -18,6 +20,7 @@ import {
   sourceControlRepositoriesPath,
   sourceControlSettingsUrl,
   type SourceControlConnection,
+  withMergeRules,
 } from '@app/protocol';
 import { defaultScheduler, focusManager, notifyManager } from '@tanstack/react-query';
 import { act } from 'react';
@@ -35,6 +38,7 @@ import {
 } from '../../../test/app';
 import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { account } from '../../../test/fixtures/v2/auth/account.ts';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data.ts';
 import { missingKeySteps } from '../../../test/fixtures/v2/project-settings/dom.ts';
 import type { MockRequest, MockResponse } from '../../../test/fixtures/v2/contracts.ts';
 import { json, noContent } from '../../../test/fixtures/v2/responses.ts';
@@ -238,6 +242,23 @@ describe('the entry point', () => {
     await waitFor(() => router.state.location.pathname === '/settings');
     expect(named('nav[aria-label="Settings sections"] a', 'Source control')).toBeNull();
   });
+
+  it('shows it to an organization admin, for the merge rules, and not to a member', async () => {
+    for (const [role, shown] of [
+      ['admin', true],
+      ['member', false],
+    ] as const) {
+      const { router } = await renderApp({
+        route: '/',
+        mock: { organizationAccount: organizationAccount(role) },
+      });
+      click(named<HTMLButtonElement>('nav button', 'Settings')!);
+      await waitFor(() => router.state.location.pathname === '/settings');
+      expect(named('nav[aria-label="Settings sections"] a', 'Source control') !== null).toBe(shown);
+      cleanup();
+    }
+  });
+
   it('is in the phone drawer, which closes on the way to the page', async () => {
     const app = await renderApp({ route: '/', mobile: true });
     click(named<HTMLButtonElement>('button', 'Open navigation')!);
@@ -430,6 +451,109 @@ describe('the page states', () => {
       ),
     ).toEqual(['Clone and fetch']);
     expect(row.querySelector('ul[aria-label="Installations"]')).toBeNull();
+  });
+});
+
+describe('the merge rules', () => {
+  const path = `/api/organizations/${team.id}/policies`;
+  const rulesPath = organizationMergeRulesPath(team.id);
+
+  /**
+   * Opens the page with an organization policy the server keeps.
+   *
+   * @param policy - The saved policy.
+   * @param me - The signed-in account.
+   * @param changedElsewhere - What another page saved since this one read the policy.
+   * @returns The app.
+   */
+  function withPolicy(
+    policy: Record<string, unknown>,
+    me = organizationAccount('owner', true),
+    changedElsewhere: Record<string, unknown> = {},
+  ): Promise<RenderedApp> {
+    let stored = policy;
+    return openPage({
+      mock: { organizationAccount: me },
+      respond: ({ pathname, method, body }) => {
+        if (pathname === rulesPath && method === 'PUT') {
+          // As the server does: the merge fields replaced, the rest as stored.
+          stored = withMergeRules({ ...stored, ...changedElsewhere }, MergeRulesSchema.parse(body));
+        } else if (pathname !== path) return undefined;
+        return json(200, { policy: stored, instanceDefaults: {}, affectedProjects: [] });
+      },
+    });
+  }
+
+  const review = () =>
+    document.querySelector<HTMLInputElement>('input[name="requireReview"]') ?? undefined;
+
+  it('shows the saved rules under the connections', async () => {
+    await withPolicy({ requirePullRequestReview: true, approvalsToMerge: 1 });
+    const approvals = await waitFor(() => field<HTMLInputElement>('Approvals to merge'));
+    expect(approvals.value).toBe('1');
+    expect(review()?.checked).toBe(true);
+    const groups = Array.from(document.querySelectorAll('main section[aria-labelledby] > h3')).map(
+      (title) => title.textContent,
+    );
+    expect(groups.indexOf('Connections')).toBe(0);
+    expect(groups.at(-1)).toBe('Merge rules');
+  });
+
+  it('saves the three merge fields only, never the rest of the policy', async () => {
+    const app = await withPolicy({
+      allowedAgents: ['claude-code'],
+      requirePullRequestReview: true,
+      approvalsToMerge: 1,
+    });
+    typeInto(await waitFor(() => field<HTMLInputElement>('Approvals to merge')), '2');
+    click(review()!);
+    click(button('Save merge rules'));
+    await waitFor(() => hasText('Merge rules saved.'));
+    expect(app.requests.filter(({ method }) => method === 'PUT')).toEqual([
+      { method: 'PUT', path: rulesPath, body: { approvalsToMerge: 2 } },
+    ]);
+    expect(field<HTMLInputElement>('Approvals to merge')?.value).toBe('2');
+  });
+
+  it('does not write back the policy it read when another page saved since', async () => {
+    const app = await withPolicy(
+      { approvalsToMerge: 1, allowedAgents: ['claude-code'] },
+      undefined,
+      {
+        maxApprovalMode: 'auto',
+      },
+    );
+    typeInto(await waitFor(() => field<HTMLInputElement>('Approvals to merge')), '3');
+    click(button('Save merge rules'));
+    await waitFor(() => hasText('Merge rules saved.'));
+    // Only its own fields leave the browser: nothing it read is sent again.
+    expect(app.requests.filter(({ method }) => method === 'PUT')).toEqual([
+      { method: 'PUT', path: rulesPath, body: { approvalsToMerge: 3 } },
+    ]);
+    expect(field<HTMLInputElement>('Approvals to merge')?.value).toBe('3');
+  });
+
+  it('refuses a number of approvals above the most a policy takes, and says which field', async () => {
+    await withPolicy({});
+    typeInto(await waitFor(() => field<HTMLInputElement>('Approvals to merge')), '11');
+    const form = document.querySelector<HTMLFormElement>('form:has(input[name="requireReview"])');
+    form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => hasText('Check approvalsToMerge.'));
+    expect(hasText('Merge rules saved.')).toBe(false);
+  });
+
+  it('offers the rules to an organization admin who does not manage the connections', async () => {
+    await withPolicy({ approvalsToMerge: 2 }, organizationAccount('admin'));
+    expect((await waitFor(() => field<HTMLInputElement>('Approvals to merge'))).value).toBe('2');
+    expect(hasText(ADMIN_REQUIRED_TEXT)).toBe(true);
+    expect(named('button', 'Connect GitHub')).toBeNull();
+  });
+
+  it('shows no merge rules to a member', async () => {
+    const app = await withPolicy({ approvalsToMerge: 2 }, organizationAccount('member'));
+    await waitFor(() => hasText(ADMIN_REQUIRED_TEXT));
+    expect(field('Approvals to merge')).toBeNull();
+    expect(app.requests.some((request) => request.path === path)).toBe(false);
   });
 });
 

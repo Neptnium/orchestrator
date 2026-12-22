@@ -24,6 +24,7 @@ import {
   verifyWebhookSignature,
 } from '../github/github-webhook-signature.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { environmentConnectionImported } from '../source-control/environment-connection.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { SourceControlSecrets } from '../source-control/source-control-secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
@@ -110,8 +111,15 @@ export class GitHubWebhookController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<GitHubWebhookAccepted> {
-    const secret =
-      this.config.gitHost.provider === 'github' ? this.config.gitHost.github.webhookSecret : null;
+    // Once the environment's App is imported as a stored connection, its
+    // deliveries are verified with the stored secret: the address GitHub was
+    // given keeps working after the variables are removed, and stops with
+    // the connection.
+    const secret = (await environmentConnectionImported(this.db))
+      ? await this.importedSecret()
+      : this.config.gitHost.provider === 'github'
+        ? this.config.gitHost.github.webhookSecret
+        : null;
     if (secret === null) {
       throw new NotImplementedException('GitHub webhooks are not configured on this server');
     }
@@ -150,6 +158,18 @@ export class GitHubWebhookController {
       throw new NotImplementedException('This GitHub App has no webhook secret on this server');
     }
     return this.accept(request, response, secret, record.id);
+  }
+
+  /**
+   * Reads the webhook secret of the environment's App once it is a stored
+   * connection.
+   *
+   * @returns The secret, or null when the connection was removed or has none.
+   */
+  private async importedSecret(): Promise<string | null> {
+    const record = await this.registry.connection(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID);
+    if (record?.provider !== 'github') return null;
+    return this.secrets.get(this.db, record.id, GITHUB_WEBHOOK_SECRET);
   }
 
   /**

@@ -27,6 +27,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { hashToken } from '../common/crypto.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { environmentConnectionImported } from '../source-control/environment-connection.js';
 import { Metrics } from '../observability/metrics.js';
 import { grantRefusal, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 import {
@@ -996,8 +997,13 @@ async function settleIn(
 ): Promise<IssuanceSettlement> {
   let handed: IssuanceSettlement = 'handed';
   if (result.outcome === 'issued') {
+    // The environment's App has no row until it is imported as a stored
+    // connection; from then on its row decides, like any other. The marker
+    // is read first: read after the row, an import finishing in between
+    // would show no row and then the marker, and refuse a good token.
     const live =
-      result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID ||
+      (result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID &&
+        !(await environmentConnectionImported(tx))) ||
       (await tx
         .selectFrom('source_control_connections')
         .select('id')

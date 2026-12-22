@@ -157,7 +157,7 @@ describe('the settings navigation', () => {
     expect(entries('Organization')).toEqual(['Context']);
   });
 
-  it('shows an organization owner no instance section but provisioning', async () => {
+  it('shows an organization owner source control, for its merge rules, and provisioning', async () => {
     await renderApp({
       route: '/settings',
       mock: { organizationAccount: organizationAccount('owner') },
@@ -165,7 +165,9 @@ describe('the settings navigation', () => {
     expect(entries('Organization')).toEqual(
       ORGANIZATION.filter((label) => !INSTANCE_ADMIN_ONLY.has(label)),
     );
-    expect(entries('Instance')).toEqual(['Provisioning']);
+    // The connections themselves stay with the instance admins: the page
+    // shows this owner the merge rules of the organization's policy.
+    expect(entries('Instance')).toEqual(['Source control', 'Provisioning']);
   });
 
   it('opens every section in the settings layout, without changing it, and Back returns to the entry page', async () => {

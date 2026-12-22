@@ -9,6 +9,7 @@ import {
 import { sql } from 'kysely';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { AgentAccountRow, SessionRow } from '../db/schema.js';
+import { isEnvironmentAgentAccount, preferredEnvironmentAccount } from './environment-accounts.js';
 
 /** Identity and organization under which a session may use an account. */
 export interface AgentAccountScope {
@@ -161,6 +162,9 @@ export async function usableAgentAccounts(
   ).filter(
     (row) =>
       row.user_id === userId ||
+      // An account imported from the server's environment serves every
+      // member, as the variable did, whatever the sharing switch says.
+      isEnvironmentAgentAccount(row.id) ||
       mayShareAgentAccount(row, membership?.allow_sandbox_account_sharing === true),
   );
   const ids = new Set(available.map(({ id }) => id));
@@ -169,12 +173,27 @@ export async function usableAgentAccounts(
       .filter((row) => row.user_id === userId && (row.kind !== 'cli_login' || row.signed_in))
       .map((row) => [row.preferred_account_id, row.id]),
   );
-  return available.map(({ preferred_account_id: preferred, ...row }) => ({
+  const accounts = available.map(({ preferred_account_id: preferred, ...row }) => ({
     ...row,
     is_default:
       preferred === row.id ||
       (preferred !== null && !ids.has(preferred) && fallback.get(preferred) === row.id),
   }));
+  // A read of one account says nothing about the member's default.
+  if (filter !== undefined && 'id' in filter) return accounts;
+  // The accounts imported from the server's environment are the default of a
+  // member who has none of their own, for each agent and vendor: what the
+  // environment's credential was for a session without an account.
+  for (const account of accounts) {
+    if (!isEnvironmentAgentAccount(account.id)) continue;
+    const same = accounts.filter(
+      ({ agent, provider }) => agent === account.agent && provider === account.provider,
+    );
+    if (same.some(({ is_default }) => is_default)) continue;
+    const preferred = preferredEnvironmentAccount(same);
+    if (preferred !== undefined) preferred.is_default = true;
+  }
+  return accounts;
 }
 
 /**
@@ -204,6 +223,28 @@ export async function resolveAgentAccount(
       account.agent === driver &&
       (provider === undefined || account.provider === provider) &&
       (accountId !== undefined || account.is_default),
+  );
+}
+
+/**
+ * Finds the account that stands in for the server's environment credential:
+ * what a session whose owner chose "no account" used before the import.
+ * @param db - Connection or transaction.
+ * @param scope - Organization and member of the session.
+ * @param driver - The session's driver.
+ * @param provider - Vendor of a driver that chooses one per session; null otherwise.
+ * @returns The imported account, or undefined when none serves this driver.
+ */
+async function environmentAgentAccount(
+  db: DbOrTx,
+  scope: AgentAccountScope,
+  driver: string,
+  provider: AgentKeyProvider | null,
+): Promise<AgentAccountRow | undefined> {
+  if (!isAgentAccountAgent(driver)) return undefined;
+  const accounts = await usableAgentAccounts(db, scope, { defaultFor: driver });
+  return preferredEnvironmentAccount(
+    accounts.filter((account) => account.agent === driver && account.provider === provider),
   );
 }
 
@@ -249,7 +290,7 @@ export async function resolveSessionAgentAccount(
     return {
       account:
         id === null
-          ? undefined
+          ? await environmentAgentAccount(db, scope, session.driver, provider)
           : await resolveAgentAccount(db, scope, session.driver, id, provider),
       selected: id !== null,
       scope,
