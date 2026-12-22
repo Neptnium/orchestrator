@@ -158,14 +158,6 @@ export type SandboxResourceBounds = z.infer<typeof SandboxResourceBoundsSchema>;
 /** Most approvals a policy layer can require before a pull request merges. */
 export const MAX_APPROVALS_TO_MERGE = 10;
 
-/**
- * Most rules in `allowedExtraHosts`. Far above what an administrator
- * writes: folding the former instance defaults into an organization's
- * policy keeps what a rule of one list and a rule of the other both allow,
- * which can be as many rules as the product of two lists of 100.
- */
-export const MAX_POLICY_EXTRA_HOST_RULES = 10_000;
-
 /** Most teams an organization policy can name in `teamApprovalsToMerge`. */
 export const MAX_TEAM_APPROVAL_POLICIES = 200;
 
@@ -189,7 +181,7 @@ export const OrganizationPolicySchema = z.strictObject({
   maxApprovalMode: ApprovalModeSchema.optional(),
   requireRestrictedEgress: z.boolean().optional(),
   requireHardenedSandbox: z.boolean().optional(),
-  allowedExtraHosts: z.array(EgressRuleTextSchema).max(MAX_POLICY_EXTRA_HOST_RULES).optional(),
+  allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
   sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),

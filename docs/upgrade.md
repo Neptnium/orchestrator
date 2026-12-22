@@ -104,6 +104,14 @@ What changes:
   release, as aliases of the organization's policy routes. Scripts should move
   to `/api/organizations/:id/policies`.
 
+The migration stops, and the new version does not start, in one case: both
+layers limit the extra egress hosts, and what the two lists both allow takes
+more than the 100 rules a policy holds (a wildcard of one list can cover many
+hosts of the other). The error names the number of rules. Start the previous
+version, shorten one of the two lists in Settings, then upgrade again. A list
+of more than 100 rules is not written because a server of the previous
+version, still running during a rolling update, could not read the policy.
+
 During a rolling update, save policy changes once every server runs the new
 version: a server of the previous version still writes the instance defaults,
 which the new version no longer reads. A rollback keeps working: the previous

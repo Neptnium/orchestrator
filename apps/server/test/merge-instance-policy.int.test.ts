@@ -112,6 +112,34 @@ describe('the migration', () => {
     expect((await stored())[0]).toMatchObject({ allowedAgents: ['codex'], approvalsToMerge: 1 });
   });
 
+  it('stops with instructions when the two host lists share more rules than a policy holds', async () => {
+    await before();
+    // Each list has a wildcard that covers the 99 hosts of the other: 198 shared rules.
+    const hosts = (domain: string) =>
+      Array.from({ length: 99 }, (_, i) => `h${String(i)}.${domain}`);
+    const organization = { allowedExtraHosts: ['*.b.test', ...hosts('a.test')] };
+    await seed({ allowedExtraHosts: ['*.a.test', ...hosts('b.test')] }, organization);
+    // A server of the previous version reads at most 100 rules: writing 198
+    // would break its policy reads during a rolling update.
+    await expect(migration.up(db)).rejects.toThrow(
+      'The instance and organization extra-host allowlists share 198 rules, and a policy holds 100. ' +
+        'Start the previous version, shorten one of the two lists in Settings, then upgrade again.',
+    );
+    expect(await stored()).toEqual([organization]);
+  });
+
+  it('folds two host lists that share exactly as many rules as a policy holds', async () => {
+    await before();
+    const hosts = Array.from({ length: 99 }, (_, i) => `h${String(i)}.b.test`);
+    await seed(
+      { allowedExtraHosts: ['*.a.test', ...hosts] },
+      { allowedExtraHosts: ['*.b.test', 'x.a.test'] },
+    );
+    await migration.up(db);
+    const [policy] = (await stored()) as { allowedExtraHosts: string[] }[];
+    expect(policy?.allowedExtraHosts).toHaveLength(100);
+  });
+
   it('leaves an organization alone when the instance has no defaults', async () => {
     await before();
     const organization = { allowedAgents: ['codex'], laterField: { kept: true } };
@@ -201,19 +229,21 @@ describe('one policy layer', () => {
       approvalsToMerge: 1,
       teamApprovalsToMerge: { [team]: 2 },
     });
-    expect((await test.api.json<PolicySettings>('GET', ALIAS)).policy).toEqual({
-      approvalsToMerge: 1,
-      teamApprovalsToMerge: { [team]: 2 },
+    // The alias never carried the team approvals: it does not send what its
+    // own PUT refuses, so a script can read, change one field and write back.
+    const read = await test.api.json<PolicySettings>('GET', ALIAS);
+    expect(read.policy).toEqual({ approvalsToMerge: 1 });
+    const written = await test.api.json<PolicySettings>('PUT', ALIAS, {
+      ...read.policy,
+      maxApprovalMode: 'auto',
     });
-
-    // A write through the alias replaces the organization's policy; the
-    // team approvals, which that route never carried, stay.
-    const written = await test.api.json<PolicySettings>('PUT', ALIAS, { maxApprovalMode: 'auto' });
-    expect(written.policy).toEqual({
+    expect(written.policy).toEqual({ approvalsToMerge: 1, maxApprovalMode: 'auto' });
+    // The write replaced the organization's policy and kept its team approvals.
+    expect((await test.api.json<PolicySettings>('GET', policies())).policy).toEqual({
+      approvalsToMerge: 1,
       maxApprovalMode: 'auto',
       teamApprovalsToMerge: { [team]: 2 },
     });
-    expect((await test.api.json<PolicySettings>('GET', policies())).policy).toEqual(written.policy);
     expect(
       (await test.api.request('PUT', ALIAS, { teamApprovalsToMerge: { [team]: 3 } })).status,
     ).toBe(400);
@@ -225,6 +255,53 @@ describe('one policy layer', () => {
         .rows,
     ).toEqual([{ policy: {} }]);
     await test.db.deleteFrom('teams').where('id', '=', team).execute();
+  });
+
+  it('keeps the anonymous artifact links setting for an organization owner, through the alias too', async () => {
+    await test.api.json('PUT', policies(), { allowAnonymousArtifactLinks: false });
+    // An instance administrator who is an admin of the organization, not an owner.
+    const other = await test.db
+      .selectFrom('users')
+      .select('id')
+      .where('email', '=', 'other@example.com')
+      .executeTakeFirstOrThrow();
+    const membership = await test.db
+      .selectFrom('organization_members')
+      .select('role')
+      .where('user_id', '=', other.id)
+      .executeTakeFirstOrThrow();
+    const become = async (role: typeof membership.role, instanceAdmin: boolean) => {
+      await test.db
+        .updateTable('organization_members')
+        .set({ role })
+        .where('user_id', '=', other.id)
+        .execute();
+      await test.db
+        .updateTable('users')
+        .set({ instance_admin: instanceAdmin })
+        .where('id', '=', other.id)
+        .execute();
+    };
+    await become('admin', true);
+    try {
+      const reopened = await test.other.request('PUT', ALIAS, {
+        allowAnonymousArtifactLinks: true,
+      });
+      expect(reopened.status).toBe(403);
+      expect(await reopened.json()).toMatchObject({
+        code: 'anonymous_artifact_policy_owner_required',
+      });
+      // Leaving the field out keeps the owner's choice instead of clearing it.
+      const kept = await test.other.json<PolicySettings>('PUT', ALIAS, { maxApprovalMode: 'auto' });
+      expect(kept.policy).toEqual({ maxApprovalMode: 'auto', allowAnonymousArtifactLinks: false });
+      // An owner changes it through either route.
+      const owner = await test.api.json<PolicySettings>('PUT', ALIAS, {
+        allowAnonymousArtifactLinks: true,
+      });
+      expect(owner.policy).toEqual({ allowAnonymousArtifactLinks: true });
+    } finally {
+      await become(membership.role, false);
+    }
   });
 
   it('applies the policy to a session without a project', async () => {

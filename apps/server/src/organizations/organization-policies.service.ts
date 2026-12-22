@@ -95,7 +95,8 @@ export class OrganizationPoliciesService {
    * With `organizationId` null the call comes from the former instance
    * defaults route, kept as an alias for one release: an instance
    * administrator replaces the organization's policy, whose team approvals
-   * (which that route never carried) are kept.
+   * (which that route never carried) are kept. Only an organization owner
+   * changes the anonymous artifact links setting, through either route.
    * @param user - Authenticated editor.
    * @param organizationId - Organization to change, or null for the alias.
    * @param policy - Full replacement.
@@ -130,12 +131,11 @@ export class OrganizationPoliciesService {
       }
       await lockPolicyScope(tx, id, false);
       await lockOrganization(tx, id);
-      let owner = true;
-      if (!alias) {
-        const actor = await organizationActor(tx, id, user);
-        requireAction(actor, 'organization.policies.manage');
-        owner = actor.role === 'owner';
-      }
+      const actor = await organizationActor(tx, id, user);
+      if (!alias) requireAction(actor, 'organization.policies.manage');
+      // The anonymous artifact links setting is the organization owner's,
+      // whichever route is used: an instance administrator is not one by right.
+      const owner = actor.role === 'owner';
       const row = await tx
         .selectFrom('organizations')
         .select('policy')
@@ -220,7 +220,9 @@ export class OrganizationPoliciesService {
 
   /**
    * Reports incompatible projects from a consistent database snapshot.
-   * @param organizationId - Organization to inspect, or null for the installation's organization.
+   * @param organizationId - Organization to inspect, or null for the former
+   *   instance route, which answers with the installation's organization
+   *   without its team approvals.
    * @returns The saved policy, the bounds of its sandbox tiers and settings violations.
    */
   async settings(organizationId: string | null): Promise<PolicySettings> {
@@ -248,8 +250,13 @@ export class OrganizationPoliciesService {
           );
           return violations.length === 0 ? [] : [{ id: projectId, name, violations }];
         });
+        const policy = layers[0]?.policy ?? {};
+        // The former instance route never carried team approvals and refuses
+        // them on a write: it does not send them either, so what it returns
+        // can be sent back.
+        const { teamApprovalsToMerge: _teams, ...withoutTeams } = policy;
         return {
-          policy: layers[0]?.policy ?? {},
+          policy: organizationId === null ? withoutTeams : policy,
           instanceDefaults: {},
           sandboxResourceBounds: this.bounds(),
           affectedProjects,

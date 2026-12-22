@@ -2368,9 +2368,12 @@ values (the entries both allowlists hold, a requirement either had, the lower
 cap, the higher number of approvals). What remains of it for one release:
 
 - `GET` and `PUT /api/settings/policy-defaults` are aliases of the
-  organization's routes for an instance admin. A `PUT` replaces the
-  organization's policy and keeps its `teamApprovalsToMerge`, which that route
-  never carried; it is recorded as `instance.policy_defaults_update`.
+  organization's routes for an instance admin. They leave out
+  `teamApprovalsToMerge`, which that route never carried: `GET` does not send
+  it, `PUT` refuses it (400 `team_policy_at_instance`) and keeps the stored
+  value. `allowAnonymousArtifactLinks` stays an organization owner's to
+  change, through this route too. A `PUT` is recorded as
+  `instance.policy_defaults_update`.
 - `PolicySettings.instanceDefaults` is still sent, always `{}`.
 - The table `instance_policy_defaults` is kept, and neither read nor written.
 

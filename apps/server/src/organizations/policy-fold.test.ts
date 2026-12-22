@@ -605,6 +605,16 @@ describe('the fold', () => {
     expect(fold(instance, once)).toEqual(once);
   });
 
+  it('is read with the limit of the previous version, whose servers still run during an upgrade', () => {
+    const rules = (count: number) => Array.from({ length: count }, (_, i) => `h${String(i)}.test`);
+    expect(OrganizationPolicySchema.safeParse({ allowedExtraHosts: rules(100) }).success).toBe(
+      true,
+    );
+    expect(OrganizationPolicySchema.safeParse({ allowedExtraHosts: rules(101) }).success).toBe(
+      false,
+    );
+  });
+
   it('keeps fields a later version added to the organization policy', () => {
     expect(
       foldInstancePolicy({ approvalsToMerge: 1 }, { futureField: ['x'], approvalsToMerge: 0 }),

@@ -19,6 +19,13 @@ import type { Db } from '../database.js';
  */
 export type StoredPolicy = Record<string, unknown>;
 
+/**
+ * Most extra-host rules a policy holds: the limit of the policy schema when
+ * this migration was written. A server of the previous version, which may
+ * still run during a rolling update, refuses to read a longer list.
+ */
+const MAX_HOST_RULES = 100;
+
 type Tier = { cpus?: number; memoryBytes?: number };
 const TIER_RESOURCES = ['cpus', 'memoryBytes'] as const;
 
@@ -329,7 +336,13 @@ export function foldInstancePolicy(
  * a rolling update, or after a rollback, applies it on top of the folded
  * policy, which changes nothing: the fold already holds the stricter value
  * of each field. The table goes in a later release.
+ *
+ * What two extra-host allowlists both allow can take more rules than either
+ * list (a wildcard of one covering many hosts of the other). A folded list
+ * that would not fit a policy is not written: the previous version could
+ * not read it. The migration stops and says what to do.
  * @param db - Database in the migration transaction.
+ * @throws Error when the folded extra-host allowlist exceeds what a policy holds.
  */
 export async function up(db: Db): Promise<void> {
   const { rows: defaults } = await sql<{ policy: unknown }>`
@@ -342,6 +355,13 @@ export async function up(db: Db): Promise<void> {
   `.execute(db);
   for (const { id, policy } of organizations) {
     const folded = foldInstancePolicy(instance, record(policy) ?? {});
+    const hosts = list(folded.allowedExtraHosts)?.length ?? 0;
+    if (hosts > MAX_HOST_RULES) {
+      throw new Error(
+        `The instance and organization extra-host allowlists share ${String(hosts)} rules, and a policy holds ${String(MAX_HOST_RULES)}. ` +
+          'Start the previous version, shorten one of the two lists in Settings, then upgrade again.',
+      );
+    }
     await sql`
       update organizations set policy = ${JSON.stringify(folded)}::jsonb where id = ${id}
     `.execute(db);
