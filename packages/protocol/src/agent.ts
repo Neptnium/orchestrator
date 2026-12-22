@@ -367,6 +367,41 @@ export const AGENT_DRIVER_OPTIONS: Readonly<Record<AgentDriverId, readonly Agent
 };
 
 /**
+ * Claude models whose auto-compact window cannot be chosen: Haiku and Opus
+ * 4.5 (the reference picker's rule; their window is Claude Code's own).
+ */
+const CLAUDE_FIXED_WINDOW_MODEL = /haiku|opus[-\s.]?4[-.]5/i;
+
+/**
+ * Tells whether a model's auto-compact window is the agent's own, whatever a
+ * catalog says or does not say.
+ *
+ * @remarks
+ * A rule of the driver, known from the model's id or name alone, so it holds
+ * for an entry nothing was read about (a vendor's list, an account that was
+ * never refreshed) and for a model no catalog lists: the picker offers such a
+ * model only "Auto", the server refuses a window for it and the runner never
+ * opens it with one.
+ *
+ * @param driver - The driver.
+ * @param model - The model's id and name, as far as they are known.
+ * @returns True when no window can be chosen for it.
+ */
+export function hasFixedAutoCompactWindow(
+  driver: AgentDriverId,
+  model: { id?: string | null; label?: string | null } | undefined,
+): boolean {
+  if (driver !== 'claude-code') return false;
+  return [model?.id, model?.label].some(
+    (name) => name != null && CLAUDE_FIXED_WINDOW_MODEL.test(name),
+  );
+}
+
+/** What {@link modelOptions} reads of a catalog entry. */
+export type ModelOptionsSource = Pick<AgentModel, 'supportedOptions'> &
+  Partial<Pick<AgentModel, 'id' | 'label'>>;
+
+/**
  * The agent options to offer for a model: what its catalog entry says, and
  * the driver's table for what the entry does not say.
  *
@@ -378,7 +413,9 @@ export const AGENT_DRIVER_OPTIONS: Readonly<Record<AgentDriverId, readonly Agent
  * whether the model takes each option. Where it does not say (an account
  * that was never probed, a list read from a vendor's API, a model no probe
  * could select), the option is offered: the runner then drops what the
- * started agent refuses, with a notice naming it.
+ * started agent refuses, with a notice naming it. One exception needs no
+ * reading: a model whose window is fixed ({@link hasFixedAutoCompactWindow})
+ * is offered no window.
  *
  * @param driver - The driver.
  * @param model - The model's catalog entry, when the catalog lists it.
@@ -386,16 +423,17 @@ export const AGENT_DRIVER_OPTIONS: Readonly<Record<AgentDriverId, readonly Agent
  */
 export function modelOptions(
   driver: AgentDriverId,
-  model: Pick<AgentModel, 'supportedOptions'> | undefined,
+  model: ModelOptionsSource | undefined,
 ): OfferedModelOptions {
   const applies = AGENT_DRIVER_OPTIONS[driver];
   const known = model?.supportedOptions ?? {};
+  const windows =
+    known.autoCompactWindows ??
+    (hasFixedAutoCompactWindow(driver, model) ? [] : AUTO_COMPACT_WINDOWS);
   return {
     fastMode: applies.includes('fastMode') && known.fastMode !== false,
     ultracode: applies.includes('ultracode') && known.ultracode !== false,
-    autoCompactWindows: applies.includes('autoCompactWindow')
-      ? [...(known.autoCompactWindows ?? AUTO_COMPACT_WINDOWS)]
-      : [],
+    autoCompactWindows: applies.includes('autoCompactWindow') ? [...windows] : [],
   };
 }
 
@@ -432,7 +470,7 @@ export function completeModelOptions(
  */
 export function agentOptionsForModel(
   driver: AgentDriverId,
-  model: Pick<AgentModel, 'supportedOptions'> | undefined,
+  model: ModelOptionsSource | undefined,
   options: AgentOptions | null | undefined,
 ): AgentOptions {
   const offered = modelOptions(driver, model);

@@ -1369,6 +1369,127 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     }
   });
 
+  it('refuses a window on Haiku by name and goes back to its own, whatever the catalog offered', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true, reasoningLabel: 'Haiku 4.5' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    // Created from a catalog that did not say what the model takes: the
+    // session opens with the window before the model is known by its row.
+    const settings = {
+      model: 'reasoning',
+      effort: null,
+      agentOptions: { autoCompactWindow: '500k' as const },
+    };
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      settings,
+    });
+    try {
+      const refusal = await session.configure?.(settings).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(refusal).toBeInstanceOf(AgentOptionsRefusedError);
+      expect(refusal).toMatchObject({
+        names: ['autoCompactWindow'],
+        message: 'Claude Code does not change the auto-compact window of Haiku 4.5',
+      });
+      // What the runtime then applies: the model, on Claude Code's own window.
+      await session.configure?.({ model: 'reasoning', effort: null });
+      expect(agent.seen.resumed).toEqual([undefined]);
+      expect(session.modelCatalog?.()?.currentModelId).toBe('reasoning');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('drops the window on a model change to Haiku: refused by name, then the model without it', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true, reasoningLabel: 'Haiku 4.5' });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const window = { autoCompactWindow: '1m' as const };
+    // Running on the default model with a window of 1M.
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      settings: { model: null, effort: null, agentOptions: window },
+    });
+    try {
+      await session.configure?.({ model: null, effort: null, agentOptions: window });
+      agent.seen.settings.length = 0;
+      // The change carries the window (a catalog that did not know the model).
+      await expect(
+        session.configure?.({ model: 'reasoning', effort: null, agentOptions: window }),
+      ).rejects.toMatchObject({
+        names: ['autoCompactWindow'],
+        message: 'Claude Code does not change the auto-compact window of Haiku 4.5',
+      });
+      // Refused before anything changed: nothing to restore.
+      expect(agent.seen.settings).toEqual([]);
+      expect(agent.seen.resumed).toEqual([]);
+      // The runtime then applies the change without it: Haiku, on its own window.
+      await session.configure?.({ model: 'reasoning', effort: null });
+      expect(agent.seen.resumed).toEqual([undefined]);
+      expect(agent.seen.settings).toEqual(['model=reasoning']);
+      expect(session.modelCatalog?.()?.currentModelId).toBe('reasoning');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('refuses Ultracode and fast mode by name on a model without them, and then keeps the model', async () => {
+    // No `agentOptions`: the adapter offers this model neither option.
+    const agent = scriptedAgent({ modelSettings: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      for (const [agentOptions, names, message] of [
+        [{ ultracode: true }, ['ultracode'], 'Claude Code does not offer Ultracode for Reasoning'],
+        [{ fastMode: true }, ['fastMode'], 'Claude Code does not offer fast mode for Reasoning'],
+      ] as const) {
+        await expect(
+          session.configure?.({ model: 'reasoning', effort: 'high', agentOptions }),
+        ).rejects.toMatchObject({ names, message });
+        // The driver put back what it ran before the refusal.
+        expect(session.modelCatalog?.()?.currentModelId).toBe('default');
+      }
+      // What the runtime applies next: the same selection without the option.
+      await session.configure?.({ model: 'reasoning', effort: 'high' });
+      expect(session.modelCatalog?.()?.currentModelId).toBe('reasoning');
+      expect(session.modelCatalog?.()?.models[1]?.supportedOptions).toMatchObject({
+        fastMode: false,
+        ultracode: false,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('opens without a window a session on a model whose id names a fixed one', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      settings: {
+        model: 'claude-haiku-4-5-20251001',
+        effort: null,
+        agentOptions: { autoCompactWindow: '1m' },
+      },
+    });
+    try {
+      expect(agent.seen.newMeta).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('offers no window choice on Opus 4.5 and Haiku', async () => {
     const agent = scriptedAgent({ modelSettings: true, reasoningLabel: 'Opus 4.5' });
     const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });

@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { STARTER_AGENT_MODELS, type ApprovalMode, type DriverInfo } from '@app/protocol';
+import {
+  DriverInfoSchema,
+  STARTER_AGENT_MODELS,
+  type ApprovalMode,
+  type DriverInfo,
+} from '@app/protocol';
 import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { typeInto } from '../../../../test/app';
@@ -498,6 +503,52 @@ describe('model picker', () => {
     click(pill());
     expect(byName('button', 'Fast mode')).toBeDefined();
     expect(queryByRole('radiogroup')).toBeNull();
+  });
+
+  it('offers no window for Haiku and Opus 4.5 listed without their options (an API-key catalog)', () => {
+    // As a vendor's API lists them: ids and names, nothing read from the agent.
+    const listed = DriverInfoSchema.array().parse(
+      drivers.map((driver) =>
+        driver.id !== 'claude-code'
+          ? driver
+          : {
+              ...driver,
+              modelsSource: 'reported',
+              models: [
+                { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', isDefault: true },
+                { id: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5' },
+                { id: 'claude-opus-4-5-20251101', label: 'Claude Opus 4.5' },
+              ],
+            },
+      ),
+    );
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={{
+          driver: 'claude-code',
+          model: 'claude-opus-4-8',
+          effort: null,
+          agentOptions: { fastMode: true, autoCompactWindow: '500k' },
+        }}
+        choices={{ catalog: { drivers: listed, failed: false } }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    expect(radioLabels()).toEqual(['Auto', '200k', '500k', '1M']);
+    // Their window is Claude Code's own: the choice is dropped with the model
+    // change, and only a disabled "Auto" shows. Fast mode is still not known.
+    click(byName('[role="option"]', 'Claude Haiku 4.5'));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentOptions: { fastMode: true } }),
+    );
+    click(pill());
+    expect(queryByRole('radiogroup')?.getAttribute('aria-disabled')).toBe('true');
+    expect(byName('button', 'Fast mode')).toBeDefined();
+    click(byName('[role="option"]', 'Claude Opus 4.5'));
+    click(pill());
+    expect(queryByRole('radiogroup')?.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('shows no options where they do not apply: a handoff, or Codex without fast mode', () => {

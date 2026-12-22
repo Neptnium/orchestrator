@@ -7,6 +7,7 @@ import {
   agentOptionsForModel,
   agentOptionsProblem,
   completeModelOptions,
+  hasFixedAutoCompactWindow,
   modelOptions,
   refusedAgentOptions,
   AgentOptionsPatchSchema,
@@ -341,6 +342,43 @@ describe('agent options', () => {
       ultracode: false,
       autoCompactWindows: [],
     });
+  });
+
+  it('keeps the fixed auto-compact window of Haiku and Opus 4.5 when nothing was read about them', () => {
+    // As a vendor's API lists them for an API-key account: no `supportedOptions`.
+    const listed = [
+      AgentModelSchema.parse({ id: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5' }),
+      AgentModelSchema.parse({ id: 'claude-opus-4-5-20251101', label: 'Claude Opus 4.5' }),
+      // Named by its label only (the picker's row `haiku`).
+      AgentModelSchema.parse({ id: 'haiku', label: 'Haiku 5.5' }),
+    ];
+    for (const model of listed) {
+      // The window is Claude Code's own; the two switches are still not known.
+      expect(modelOptions('claude-code', model)).toEqual({
+        fastMode: true,
+        ultracode: true,
+        autoCompactWindows: [],
+      });
+      expect(agentOptionsProblem('claude-code', model, { autoCompactWindow: '500k' })).toBe(
+        `${model.label} does not take auto-compact window 500k`,
+      );
+      expect(agentOptionsForModel('claude-code', model, { autoCompactWindow: '500k' })).toEqual({});
+    }
+    expect(
+      hasFixedAutoCompactWindow('claude-code', { id: 'claude-opus-4-8', label: 'Opus 4.8' }),
+    ).toBe(false);
+    // Another driver's rule is its own: the fake driver takes every window.
+    expect(modelOptions('fake', { id: 'haiku', label: 'Haiku' }).autoCompactWindows).toHaveLength(
+      3,
+    );
+    // What an agent said wins over the rule.
+    expect(
+      modelOptions('claude-code', {
+        id: 'haiku',
+        label: 'Haiku 5.5',
+        supportedOptions: { autoCompactWindows: ['200k'] },
+      }).autoCompactWindows,
+    ).toEqual(['200k']);
   });
 
   it('drops on a model change the options the new model does not take, and names them', () => {

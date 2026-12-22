@@ -18,6 +18,7 @@ import {
   choosePermissionOption,
   DEFAULT_PLAN_ID,
   DEFAULT_SETTING_LABEL,
+  hasFixedAutoCompactWindow,
   MAX_PLAN_ENTRIES,
   LocalIdSchema,
   MAX_TOOL_PATHS,
@@ -549,7 +550,11 @@ class ClaudeCodeSession implements AgentSession {
             headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
           },
     );
-    this.openWindow = this.ctx.settings?.agentOptions?.autoCompactWindow;
+    // Never with a window on a model whose id names a fixed one; a model
+    // known by its row only is refused it in `configure`.
+    this.openWindow = hasFixedAutoCompactWindow('claude-code', { id: this.ctx.settings?.model })
+      ? undefined
+      : this.ctx.settings?.agentOptions?.autoCompactWindow;
     this.canResume = initialized.agentCapabilities?.sessionCapabilities?.resume != null;
     const request: acp.NewSessionRequest = {
       ...claudeSettingsMeta(this.openWindow),
@@ -668,6 +673,7 @@ class ClaudeCodeSession implements AgentSession {
       ultracode: this.toggleOption('ultracode')?.currentValue,
     };
     const targetModel = model ?? this.defaultModel;
+    this.refuseFixedWindow(targetModel, agentOptions);
     const previousWindow = this.openWindow;
     // A model change in auto mode on a model without it makes the adapter
     // switch to Accept edits: change the model in Manual. The next turn asks
@@ -717,6 +723,33 @@ class ClaudeCodeSession implements AgentSession {
     } finally {
       this.configuring = false;
     }
+  }
+
+  /**
+   * Refuses an auto-compact window for a model whose window is Claude Code's
+   * own (Haiku, Opus 4.5), before anything changes.
+   *
+   * @remarks
+   * A catalog that says nothing of the model, or does not list it, cannot
+   * refuse it: the session may even have opened with the window. The runtime
+   * then applies the selection without it, which resumes the session on
+   * Claude Code's own window.
+   *
+   * @param model - The model the selection asks for; null: none is known.
+   * @param agentOptions - The options asked for.
+   * @throws AgentOptionsRefusedError naming the option.
+   */
+  private refuseFixedWindow(model: string | null, agentOptions: AgentOptions): void {
+    if (agentOptions.autoCompactWindow === undefined || model === null) return;
+    const rows = selectRows(this.modelOption('model'));
+    const row = rows.find(({ value }) => value === model);
+    const label =
+      row === undefined ? model : row.value === 'default' ? defaultRowName(row, rows) : row.name;
+    if (!hasFixedAutoCompactWindow('claude-code', { id: model, label })) return;
+    throw new AgentOptionsRefusedError(
+      ['autoCompactWindow'],
+      `Claude Code does not change the auto-compact window of ${label}`,
+    );
   }
 
   /**
@@ -1729,12 +1762,6 @@ export class ClaudeModelKnowledge {
 }
 
 /**
- * Models whose auto-compact window cannot be chosen: Haiku and Opus 4.5 (the
- * reference picker's rule; their window is Claude Code's own).
- */
-const FIXED_WINDOW_MODEL = /haiku|opus[-\s.]?4[-.]5/i;
-
-/**
  * The `_meta` that gives Claude Code an auto-compact window.
  *
  * @param window - The window; undefined: Claude Code's own, no `_meta`.
@@ -1763,7 +1790,8 @@ function claudeSettingsMeta(window: AutoCompactWindow | undefined): {
  *
  * @remarks
  * The auto-compact window is the driver's own rule, known for every model
- * ({@link FIXED_WINDOW_MODEL}). Fast mode and Ultracode are named only once
+ * (`hasFixedAutoCompactWindow` of the protocol). Fast mode and Ultracode are
+ * named only once
  * the adapter said (`true` or `false`); left out, the catalog keeps what it
  * knew of them, else the driver's table applies (`modelOptions` of the
  * protocol).
@@ -1780,10 +1808,9 @@ function claudeModelOptions(
 ): AgentModelOptions {
   return {
     ...(toggles === undefined ? {} : { fastMode: toggles.fastMode, ultracode: toggles.ultracode }),
-    autoCompactWindows:
-      FIXED_WINDOW_MODEL.test(id) || FIXED_WINDOW_MODEL.test(label)
-        ? []
-        : [...AUTO_COMPACT_WINDOWS],
+    autoCompactWindows: hasFixedAutoCompactWindow('claude-code', { id, label })
+      ? []
+      : [...AUTO_COMPACT_WINDOWS],
   };
 }
 

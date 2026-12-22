@@ -3322,7 +3322,13 @@ driver can apply at all. One rule decides what a picker offers and what the
 server accepts, before and after a sandbox starts (`modelOptions`): a driver
 never offers what it cannot apply; for the rest, what the entry says, and
 the option is offered where the entry does not say (or the catalog does not
-list the model).
+list the model). One thing needs no reading: Haiku and Opus 4.5 keep Claude
+Code's own auto-compact window (`hasFixedAutoCompactWindow`, from the
+model's id or name), so they are offered no window even when nothing was
+read about them, the server refuses one for such a catalog entry, and the
+Claude driver never opens or configures such a model with one (a window
+asked for a model no catalog lists is dropped by the runner, with the
+`agent_option_refused` notice).
 
 Who knows what, without a running session:
 

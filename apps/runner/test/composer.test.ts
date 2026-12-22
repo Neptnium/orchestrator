@@ -491,6 +491,37 @@ it('drops an option the started agent refuses, says which and why, and keeps the
   expect(h.storage.ofType(sessionId, 'agent.error')).toHaveLength(1);
 });
 
+it.each([
+  [{ fastMode: true }, 'Fake Default does not take fast mode'],
+  [{ ultracode: true }, 'Fake Default does not take ultracode'],
+  [{ autoCompactWindow: '500k' as const }, 'Fake Default does not take auto-compact window 500k'],
+])(
+  'drops %j at agent start with a note naming it, and keeps the chosen effort',
+  async (agentOptions, message) => {
+    const h = await Harness.create();
+    harness = h;
+    await h.startRunner();
+    const sessionId = randomUUID();
+    h.server.sendCommand({ ...attachCommand(sessionId), model: null, effort: 'low', agentOptions });
+    expect((await h.nth(sessionId, 'agent.error')).payload).toEqual({
+      turnId: null,
+      fatal: false,
+      code: 'agent_option_refused',
+      message,
+    });
+    const configured = (await h.nth(sessionId, 'session.configured')).payload;
+    expect(configured).toMatchObject({ model: null, effort: 'low' });
+    expect(configured).not.toHaveProperty('agentOptions');
+    h.server.sendCommand({ ...promptCommand(sessionId), text: FAKE_OPTIONS_PROMPT });
+    await h.nth(sessionId, 'turn.completed');
+    expect(JSON.parse((await h.nth(sessionId, 'assistant.delta')).payload.text)).toEqual({
+      model: 'fake-default',
+      effort: 'low',
+      agentOptions: {},
+    });
+  },
+);
+
 it('records a fast mode the agent turned off on its own, so a new driver does not turn it back on', async () => {
   const h = await Harness.create();
   harness = h;
