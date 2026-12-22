@@ -3986,7 +3986,19 @@ answers the issue the session was started from (`session_issues`) as a
 `MAX_ISSUE_DOCUMENT_COMMENTS` comments) and
 `GET /api/sessions/:id/pull-request/document` the description and changed
 files of its pull request (`PullRequestDocument`; `files` is null when the
-connection cannot list them). Both require `session.read`. With
+connection cannot list them). Both require `session.read`. Next to each
+Markdown body of a GitHub document (the issue's, each comment's, the pull
+request's) comes an optional `rendered` (`RenderedMarkdown`,
+`rendered-markdown.ts`): what GitHub's own rendering resolved in it, read
+from `body_html` (the `application/vnd.github.full+json` media type, asked
+anew each time). `images` pairs each image address written in the body with
+the address GitHub serves it from (its image proxy, or a signed address of
+a private upload that lasts five minutes), kept only when
+`isProviderImageUrl` accepts it; `links` lists the references GitHub linked
+(`#12`, `owner/repo#12`, a commit, a mention) with their page. The web app
+loads an image only through that list and links a reference only from it;
+without `rendered` (other providers, older servers) it links `#12` by rule
+and loads no image. See [markdown.md](markdown.md). With
 `?number=<positive integer>` the pull request route can read another PR or
 merge request from the session's repository and includes its live `detail`.
 With `?ref=<number or tracker key>` the issue route can read a GitHub issue

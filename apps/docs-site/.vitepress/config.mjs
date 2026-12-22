@@ -160,6 +160,7 @@ export default defineConfig({
           { text: 'Organization context', link: '/docs/context.html' },
           { text: 'Project memory', link: '/docs/memory.html' },
           { text: 'Issue trackers', link: '/docs/issue-trackers.html' },
+          { text: 'Markdown rendering', link: '/docs/markdown.html' },
           { text: 'Task Sync', link: '/docs/task-sync.html' },
           { text: 'Chat notifications', link: '/docs/chat-notifications.html' },
         ],

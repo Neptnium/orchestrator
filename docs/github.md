@@ -519,6 +519,15 @@ request".
   bounded in-memory cache and revalidated with `If-None-Match`. GitHub does
   not count a 304 against the rate limit, so polling unchanged data is free.
   GitHub is asked every time; the cache never answers on its own.
+- **GitHub's own rendering, for the document views.** The reads behind the
+  issue and pull request views (issue, its comments, pull request) ask for
+  `application/vnd.github.full+json` and read `body_html`: where GitHub
+  serves each image of the body from (its image proxy, or a signed address
+  of a private upload that lasts five minutes) and which texts it linked
+  (`github-rendered-markdown.ts`; see [markdown.md](markdown.md)). These
+  answers are never confirmed from the cache, since a signed address
+  expires, and a media type has its own cache entry. Every other read keeps
+  the default media type.
 - **Pagination.** `Link: rel="next"` is followed, 100 items per page, at most
   50 pages. A longer list is an error, never a silently truncated result. A
   next page outside the configured API is refused: a token is never sent to

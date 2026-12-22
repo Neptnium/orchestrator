@@ -403,6 +403,28 @@ describe('GitHub-flavoured Markdown: the acceptance fixture', () => {
     expect(last?.ariaPressed).toBe('true');
   });
 
+  it('diagrams: each one goes to its own sandboxed frame, its source readable until it is drawn', async () => {
+    const blocks = section(draw(), 'Mermaid');
+    // Nothing is drawn in the test DOM: the three sources stay on screen.
+    expect(all<HTMLElement>(blocks, 'pre').map((pre) => pre.textContent.split('\n')[0])).toEqual([
+      'flowchart LR',
+      'sequenceDiagram',
+      'pie title Répartition',
+    ]);
+    const frames = await waitFor(() => {
+      const found = all<HTMLIFrameElement>(blocks, 'iframe');
+      return found.length === 3 ? found : null;
+    });
+    for (const frame of frames) {
+      expect(frame.getAttribute('src')).toBe('/diagram-frame.html');
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      // No room, and nothing of the diagram in the page itself.
+      expect(frame.style.height).toBe('0px');
+    }
+    expect(all(blocks, 'svg:not([data-icon])')).toHaveLength(0);
+    expect(all(blocks, '[data-rich="loading"]')).toHaveLength(3);
+  });
+
   it('map: the geometry is drawn by the application, over tiles from the one named provider', async () => {
     const blocks = section(draw(), 'Carte GeoJSON');
     await waitFor(() => all(blocks, '[data-rich="ready"]').length === 1);

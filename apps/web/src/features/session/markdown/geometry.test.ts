@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { MAP_TILE_ORIGIN } from '@app/protocol';
 import { MAX_GEO_FEATURES, MAX_GEO_POSITIONS, parseGeoJson } from './geo/geojson';
+import { mapTileUrl } from './geo/tiles';
 import { MAX_STL_TRIANGLES, parseAsciiStl } from './stl/stl';
 
 const PARIS = {
@@ -188,5 +190,33 @@ describe('ASCII STL reader', () => {
     expect(parseAsciiStl(`solid x\n${`vertex${' '.repeat(2000)}\n`.repeat(2000)}`)).toBeNull();
     expect(parseAsciiStl(`solid x\n${'vertex 1 '.repeat(200_000)}`)).toBeNull();
     expect(performance.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe('map tiles', () => {
+  it('come from the one tile host, by three numbers and nothing else', () => {
+    expect(MAP_TILE_ORIGIN).toBe('https://tile.openstreetmap.org');
+    expect(mapTileUrl(13, 4149, 2817)).toBe('https://tile.openstreetmap.org/13/4149/2817.png');
+    // Around the world: the column wraps.
+    expect(mapTileUrl(2, 5, 1)).toBe('https://tile.openstreetmap.org/2/1/1.png');
+    expect(mapTileUrl(2, -1, 1)).toBe('https://tile.openstreetmap.org/2/3/1.png');
+  });
+
+  it('gives no address for what is not a tile of the world', () => {
+    for (const [zoom, column, row] of [
+      [2, 0, 4],
+      [2, 0, -1],
+      [20, 0, 0],
+      [-1, 0, 0],
+      [1.5, 0, 0],
+      [2, 0.5, 0],
+      [2, Number.NaN, 0],
+      [2, 0, Number.POSITIVE_INFINITY],
+    ] as const) {
+      expect(
+        mapTileUrl(zoom, column, row),
+        `${String(zoom)}/${String(column)}/${String(row)}`,
+      ).toBeNull();
+    }
   });
 });

@@ -45,6 +45,13 @@ async function openPage(viewport, mobile = false) {
   page.on('pageerror', (error) => {
     consoleLines.push(`[${currentStep}] pageerror: ${error.stack ?? error}`);
   });
+  // Every refusal of the Content-Security-Policy the server sends, per page load.
+  await page.addInitScript(() => {
+    window.__policyViolations = [];
+    document.addEventListener('securitypolicyviolation', (event) => {
+      window.__policyViolations.push(`${event.effectiveDirective} ${event.blockedURI}`);
+    });
+  });
   await page.goto(baseUrl);
   return page;
 }
@@ -81,6 +88,121 @@ function permission(main) {
 
 function sessionLink(scope, title) {
   return scope.getByRole('link', { name: new RegExp(`^${title}\\b`) });
+}
+
+/**
+ * Sends a message with an alert, a formula, a diagram and an image, and
+ * checks what the deployed Content-Security-Policy does with each: this is
+ * the real server's header, which no other test of the renderer runs under.
+ *
+ * @param main - The session page's main region.
+ * @param row - The session's row in the sidebar.
+ */
+async function richContentUnderThePolicy(main, row) {
+  step('a message with an alert, a formula, a diagram and an image draws under the policy');
+  const leak = 'https://diagram-leak.invalid/shape.png';
+  const blocked = [];
+  const reached = [];
+  const onFailed = (request) => {
+    if (request.url() === leak) blocked.push(request.failure()?.errorText ?? '');
+  };
+  const onResponse = (response) => {
+    if (response.url() === leak) reached.push(response.status());
+  };
+  page.on('requestfailed', onFailed);
+  page.on('response', onResponse);
+  const before = await page.evaluate(() => window.__policyViolations.length);
+  const message = [
+    'Draw this under the policy',
+    '',
+    '> [!NOTE]',
+    '> Checked by the end-to-end test.',
+    '',
+    'Formula: $E = mc^2$',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    `  A[Start] --> B@{ img: "${leak}", label: "shape", w: 40, h: 40 }`,
+    '```',
+    '',
+    '![Picture](https://example.invalid/picture.png)',
+  ].join('\n');
+  await prompt(main, message);
+  const bubble = main.getByRole('article', { name: 'Your message', exact: true }).last();
+  await expect(bubble.getByRole('note', { name: 'Note' })).toContainText(
+    'Checked by the end-to-end test.',
+  );
+  // The formula library is a lazy chunk with its own style sheet and fonts.
+  await expect(bubble.locator('.katex').first()).toBeVisible({ timeout: 30_000 });
+  // The diagram is drawn in its frame: a page without origin or network.
+  const frame = bubble.locator('iframe[title="Diagram"]');
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(bubble.frameLocator('iframe[title="Diagram"]').locator('#diagram svg')).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(bubble.getByRole('button', { name: 'Show source', exact: true })).toBeVisible();
+  const frameBox = await frame.boundingBox();
+  if (frameBox === null || frameBox.height < 20) throw new Error('The diagram has no height');
+  // In a message an image is never loaded: it is a link.
+  await expect(bubble.getByRole('link', { name: 'Picture', exact: true })).toBeVisible();
+  await expect(bubble.locator('img')).toHaveCount(0);
+
+  // The diagram asked for an image: its frame's policy refused, nothing was sent.
+  await expect.poll(() => blocked.length, { timeout: 15_000 }).toBeGreaterThan(0);
+  if (blocked.some((reason) => reason !== 'csp') || reached.length !== 0) {
+    throw new Error(
+      `The diagram's request was not stopped by the frame's policy: ${JSON.stringify({ blocked, reached })}`,
+    );
+  }
+  page.off('requestfailed', onFailed);
+  page.off('response', onResponse);
+
+  // Nothing the application drew was refused by its own policy.
+  const refused = await page.evaluate((from) => window.__policyViolations.slice(from), before);
+  if (refused.length !== 0) {
+    throw new Error(`Content-Security-Policy violations: ${refused.join(' | ')}`);
+  }
+
+  // The policy is in force, and lets an image of a provider document through
+  // (GitHub's image proxy) while refusing any other host. Answered here: no
+  // request leaves the machine.
+  const proxied = 'https://camo.githubusercontent.com/e2e/68747470733a2f2f6578616d706c65';
+  await page.route(proxied, (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>',
+    }),
+  );
+  const images = await page.evaluate(
+    async ([allowed, other]) => {
+      const load = (src) =>
+        new Promise((resolve) => {
+          const image = new Image();
+          image.onload = () => resolve('loaded');
+          image.onerror = () => resolve('refused');
+          image.referrerPolicy = 'no-referrer';
+          image.src = src;
+        });
+      const count = window.__policyViolations.length;
+      const results = [await load(allowed), await load(other)];
+      return { results, violations: window.__policyViolations.slice(count) };
+    },
+    [proxied, 'https://example.invalid/blocked.png'],
+  );
+  await page.unroute(proxied);
+  if (
+    images.results[0] !== 'loaded' ||
+    images.results[1] !== 'refused' ||
+    images.violations.length !== 1 ||
+    !images.violations[0].startsWith('img-src https://example.invalid')
+  ) {
+    throw new Error(`The image policy is not the expected one: ${JSON.stringify(images)}`);
+  }
+
+  // The turn ends as the others do.
+  await button(permission(main), 'Allow').click();
+  await expect(main.getByText(summary)).toHaveCount(5);
+  await expect(row).toHaveAccessibleName(/\bIdle\b/);
 }
 
 async function desktop() {
@@ -202,6 +324,8 @@ async function desktop() {
   await button(permission(main), 'Allow').click();
   await expect(main.getByText(summary)).toHaveCount(4);
   await expect(row).toHaveAccessibleName(/\bIdle\b/);
+
+  await richContentUnderThePolicy(main, row);
 
   step('open Info, stop and delete the session without reloading');
   const infoSwitch = button(page.getByRole('group', { name: 'Side panel view' }), 'Info');

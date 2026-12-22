@@ -22,7 +22,7 @@ not finished: the pending look, no spinner, no current step, "Not finished"
 for screen readers. The header keeps the protocol's count.
 
 The chat blocks include user bubble with a copy
-button, chat Markdown (including tables, fenced code and workspace file chips), collapsed tool lines labelled from the tool kind, command
+button, chat Markdown (the shared renderer of `../markdown`, in its `chat` profile: GitHub-flavoured, with workspace file chips, and never an image or anything else fetched from an address the text chose), collapsed tool lines labelled from the tool kind, command
 and paths ("Ran sp", "Wrote r5.md +11") that expand to the command block
 (long output cut to 12 lines, the link to a truncated output's full text,
 exit code and duration), permission card, plan card, files changed card
@@ -38,4 +38,4 @@ block instead of the user's bubble (the orchestrator's messages), rows a
 block derives from the events are merged among the items by seq (the
 orchestrator's "Spawned N agents") and keep their identity while their
 data does not change, and a block may label the tool calls it knows.
-`AgentText` takes a `lead` drawn before the first paragraph (an author).
+`AgentText` is that renderer's `chat` profile; it takes a `lead` drawn before the first paragraph (an author).

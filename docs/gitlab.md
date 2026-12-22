@@ -375,3 +375,21 @@ rules both hosts share: only the expected head, never retried).
   "Credentials for sandboxes").
 - Group or instance-wide "trusted" applications that skip the authorization
   page work as any application; nothing uses that.
+
+## Markdown of issues and merge requests
+
+GitLab bodies are drawn by the same renderer as GitHub's
+([markdown.md](markdown.md)). What a GitLab body loses:
+
+- **Images stay links.** The application loads images from GitHub's image
+  hosts only (its Content-Security-Policy lists them and is not built from
+  configuration), and a GitLab upload (`/uploads/...`) needs the reader's
+  GitLab session anyway.
+- **References are linked by rule**, not from GitLab's own rendering: `#12`
+  to the issue, `!12` to the merge request, `group/project#12` and
+  `group/project!12` likewise. Commits, `@mentions`, labels (`~bug`),
+  milestones (`%1`), snippets (`$1`) and epics (`&1`) stay text.
+- **GitLab's own syntax** is not drawn: `[[_TOC_]]`, `{+ +}` and `{- -}`
+  inline diffs, multi-line block quotes (`>>>`), front matter, PlantUML and
+  Kroki diagrams, and `:::` alerts. Mermaid, maths, footnotes, task lists,
+  tables and emoji are common to both and are drawn.
