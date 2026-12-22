@@ -65,6 +65,21 @@ describe('newSessionApprovalMode', () => {
     expect(newSessionApprovalMode({}, permissive, { policyMax: 'auto' })).toBe('auto_approve');
   });
 
+  it("never hands Aider's Never ask down from a session in a lower mode", () => {
+    // Aider runs only in Never ask: under an Auto parent it gets Auto, and
+    // the server then refuses to start it.
+    expect(newSessionApprovalMode({ driver: 'aider' }, unset, { sourceMode: 'auto' })).toBe('auto');
+    expect(
+      newSessionApprovalMode({ driver: 'aider' }, unset, { sourceMode: 'approve_for_me' }),
+    ).toBe('approve_for_me');
+    expect(
+      newSessionApprovalMode({ driver: 'aider' }, unset, { sourceMode: 'auto_approve' }),
+    ).toBeUndefined();
+    expect(resolveSessionAgent({ driver: 'aider', approvalMode: 'auto' }, unset).approvalMode).toBe(
+      'auto',
+    );
+  });
+
   it('never gives a continuation more than the session it comes from', () => {
     expect(newSessionApprovalMode({}, unset, { sourceMode: 'approve_for_me' })).toBe(
       'approve_for_me',

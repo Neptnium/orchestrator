@@ -14,6 +14,7 @@ import {
   type AgentModel,
   type ApprovalMode,
   ApprovalModeSchema,
+  approvalModeRank,
   clampApprovalMode,
   LEGACY_APPROVAL_MODE,
   ModelIdSchema,
@@ -451,7 +452,9 @@ export function offeredRoleAgent(settings: ProjectSettings | null, role: Session
  * @remarks
  * - a chosen mode is kept (a mode above the workspace's maximum is still
  *   refused at start, as before);
- * - an Aider session keeps `auto_approve`, the only mode it runs in;
+ * - an Aider session keeps `auto_approve`, the only mode it runs in, unless
+ *   its source or parent runs in a lower mode: it then gets that mode, and
+ *   its start is refused (Aider needs Never ask);
  * - a role the project set keeps its stored mode;
  * - a role it never set, and a session without project, get
  *   {@link NEW_SESSION_APPROVAL_MODE} lowered to the workspace's maximum.
@@ -471,7 +474,14 @@ export function newSessionApprovalMode(
   limits: { policyMax?: ApprovalMode | undefined; sourceMode?: ApprovalMode | undefined },
 ): ApprovalMode | undefined {
   if (choice.approvalMode !== undefined) return undefined;
-  if ((choice.driver ?? roleAgent.driver) === 'aider') return undefined;
+  if ((choice.driver ?? roleAgent.driver) === 'aider') {
+    // Aider runs only in Never ask: a source or parent below it cannot hand
+    // it that mode; its own mode then makes the start refused.
+    return limits.sourceMode !== undefined &&
+      approvalModeRank('auto_approve') > approvalModeRank(limits.sourceMode)
+      ? limits.sourceMode
+      : undefined;
+  }
   const mode = isUnsetRoleAgent(roleAgent)
     ? clampApprovalMode(NEW_SESSION_APPROVAL_MODE, limits.policyMax)
     : roleAgent.approvalMode;

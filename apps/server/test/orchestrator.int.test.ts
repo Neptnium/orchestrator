@@ -1074,6 +1074,10 @@ describe('orchestrator tools', () => {
     const capped = await spawn(lead, { approvalMode: 'auto' });
     expect(capped.approvalMode).toBe('approve_for_me');
     expect((await detailOf(capped.sessionId)).approvalMode).toBe('approve_for_me');
+    // Without a requested mode, the worker role's stored Never ask is capped
+    // by the Ask me orchestrator too.
+    const unasked = await spawn(lead, { approvalMode: null });
+    expect((await detailOf(unasked.sessionId)).approvalMode).toBe('approve_for_me');
   });
 
   it('answers driver_unavailable for a driver the server cannot start', async () => {
