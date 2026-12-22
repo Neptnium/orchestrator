@@ -14,10 +14,12 @@ import {
   NETWORK_SETTINGS_PATH,
   NetworkSettingsSchema,
 } from '@app/protocol';
+import { type KyselyPlugin, TableNode } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EgressService, type ResolveAddresses } from '../src/egress/egress.service.js';
+import { readInstallationEgressRules } from '../src/egress/installation-egress-rules.js';
 import {
   readStoredInstallationSettings,
   resetInstallationSetting,
@@ -228,6 +230,91 @@ describe("the installation's allowed hosts (Settings › Network)", () => {
         },
         user.id,
       );
+    }
+  });
+
+  it('read the setting and the import mark in one snapshot', async () => {
+    // A server reads while another completes the first import between the
+    // two reads: the reader must not see the mark without the value.
+    const rows = await db()
+      .selectFrom('installation_settings')
+      .selectAll()
+      .where('key', '=', 'network.allowedHosts')
+      .execute();
+    const marks = await db()
+      .selectFrom('installation_settings_imports')
+      .selectAll()
+      .where('area', '=', 'network')
+      .execute();
+    const settingsReads = new WeakSet<object>();
+    let imported = false;
+    const importBetween: KyselyPlugin = {
+      transformQuery: ({ node, queryId }) => {
+        const from = node.kind === 'SelectQueryNode' ? node.from?.froms[0] : undefined;
+        if (
+          from !== undefined &&
+          TableNode.is(from) &&
+          from.table.identifier.name === 'installation_settings'
+        ) {
+          settingsReads.add(queryId);
+        }
+        return node;
+      },
+      transformResult: async ({ queryId, result }) => {
+        if (settingsReads.has(queryId) && !imported) {
+          imported = true;
+          // Another server, on another connection: its import commits now.
+          await db()
+            .insertInto('installation_settings')
+            .values({
+              key: 'network.allowedHosts',
+              value: JSON.stringify({ builtIn: false, rules: [] }),
+              source: 'imported',
+              updated_by: null,
+            })
+            .execute();
+          await db()
+            .insertInto('installation_settings_imports')
+            .values({ area: 'network' })
+            .execute();
+        }
+        return result;
+      },
+    };
+    try {
+      await db()
+        .deleteFrom('installation_settings_imports')
+        .where('area', '=', 'network')
+        .execute();
+      await db()
+        .deleteFrom('installation_settings')
+        .where('key', '=', 'network.allowedHosts')
+        .execute();
+      test.config.egress.allowlist = [{ host: 'env-only.example', wildcard: false, port: null }];
+      const rules = await readInstallationEgressRules(db().withPlugin(importBetween), test.config);
+      expect(imported).toBe(true);
+      // The state before the import (the environment), or after it (no
+      // rule): never the built-in list.
+      expect(egressAllowed(rules, 'registry.npmjs.org', 443)).toBe(false);
+    } finally {
+      test.config.egress.allowlist = allowlist;
+      await db()
+        .deleteFrom('installation_settings_imports')
+        .where('area', '=', 'network')
+        .execute();
+      await db()
+        .deleteFrom('installation_settings')
+        .where('key', '=', 'network.allowedHosts')
+        .execute();
+      if (rows.length > 0) {
+        await db()
+          .insertInto('installation_settings')
+          .values(rows.map((row) => ({ ...row, value: JSON.stringify(row.value) })))
+          .execute();
+      }
+      if (marks.length > 0) {
+        await db().insertInto('installation_settings_imports').values(marks).execute();
+      }
     }
   });
 

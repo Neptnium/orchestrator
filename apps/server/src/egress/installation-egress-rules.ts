@@ -1,4 +1,4 @@
-import type { EgressRule, InstallationAllowedHosts } from '@app/protocol';
+import type { EgressRule, InstallationAllowedHosts, InstallationSettingArea } from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 import type { DbOrTx } from '../db/database.js';
 import {
@@ -56,6 +56,38 @@ export function storeDecidesAllowedHosts(
   return importedAreas.has('network') || (row !== undefined && row.source !== 'environment');
 }
 
+/** The settings and the import marks, as one snapshot of the database gives them. */
+export interface AllowedHostsState {
+  /** The installation settings. */
+  snapshot: InstallationSettingsSnapshot;
+  /** The areas marked as imported. */
+  importedAreas: Set<InstallationSettingArea>;
+}
+
+/**
+ * Reads the settings and the import marks from one snapshot.
+ *
+ * @remarks
+ * Two reads in separate snapshots can mix two states: another server's
+ * import committing between them would show the mark without the imported
+ * value, and the default (the built-in list) would decide in its place.
+ * Without a caller's transaction, both reads run in one `repeatable read`
+ * transaction. A caller's transaction must give the same guarantee: be
+ * `repeatable read`, or hold the settings lock (`lockInstallationSettings`),
+ * which the import takes too.
+ *
+ * @param db - Database, or a transaction as described above.
+ * @returns The settings and the marks.
+ */
+export async function readAllowedHostsState(db: DbOrTx): Promise<AllowedHostsState> {
+  const read = async (tx: DbOrTx): Promise<AllowedHostsState> => ({
+    snapshot: await readInstallationSettings(tx),
+    importedAreas: await readImportedAreas(tx),
+  });
+  if (db.isTransaction) return read(db);
+  return db.transaction().setIsolationLevel('repeatable read').execute(read);
+}
+
 /**
  * Reads the installation's egress rules: the allowed hosts of Settings ›
  * Network, from Postgres at each call.
@@ -66,7 +98,7 @@ export function storeDecidesAllowedHosts(
  * {@link storeDecidesAllowedHosts}), the configuration's
  * `ORCH_EGRESS_ALLOWLIST` does.
  *
- * @param db - Database or transaction for the read.
+ * @param db - Database, or a transaction as {@link readAllowedHostsState} requires.
  * @param config - The configuration, for the environment's allowlist.
  * @returns The rules every restricted sandbox may reach.
  */
@@ -74,8 +106,7 @@ export async function readInstallationEgressRules(
   db: DbOrTx,
   config: Pick<AppConfig, 'egress'>,
 ): Promise<EgressRule[]> {
-  const snapshot = await readInstallationSettings(db);
-  const importedAreas = await readImportedAreas(db);
+  const { snapshot, importedAreas } = await readAllowedHostsState(db);
   if (!storeDecidesAllowedHosts(snapshot, importedAreas)) return [...config.egress.allowlist];
   return allowedHostRules(snapshot.values[ALLOWED_HOSTS_KEY]);
 }

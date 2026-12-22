@@ -19,13 +19,11 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { networkArea } from '../settings/areas/network.js';
 import {
-  readImportedAreas,
-  readInstallationSettings,
   sameSettingValue,
   writeInstallationSetting,
 } from '../settings/installation-settings-store.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-allowlist.js';
-import { storeDecidesAllowedHosts } from './installation-egress-rules.js';
+import { readAllowedHostsState, storeDecidesAllowedHosts } from './installation-egress-rules.js';
 
 const KEY = 'network.allowedHosts';
 
@@ -107,8 +105,9 @@ export class NetworkSettingsController {
   }
 
   private async read(db: DbOrTx): Promise<NetworkSettings> {
-    const snapshot = await readInstallationSettings(db);
-    const imported = await readImportedAreas(db);
+    // One snapshot (see `readAllowedHostsState`); the save's transaction
+    // holds the settings lock.
+    const { snapshot, importedAreas: imported } = await readAllowedHostsState(db);
     const definition = installationSettingDefinition(KEY);
     let hosts: InstallationAllowedHosts;
     let source: NetworkSettings['source'];
