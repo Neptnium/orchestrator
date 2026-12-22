@@ -15,8 +15,10 @@ import {
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  AGENT_ACCOUNTS_IMPORT_LOCK_TIMEOUT_MS,
   ENVIRONMENT_AGENT_ACCOUNT_IDS,
   ENVIRONMENT_AGENT_ACCOUNTS_AREA,
 } from '../src/agent-accounts/environment-accounts.js';
@@ -244,6 +246,72 @@ describe('with an encryption key', () => {
     );
     expect((await claude(test))?.available).toBe(false);
   });
+
+  it('serves nothing from the variable on a server that did not run the import itself', async () => {
+    const test = await start(env);
+    const organization = (await test.api.json<Me>('GET', '/api/auth/me')).currentOrganization?.id;
+    // As on a second server of the installation, started before the import:
+    // the variable is still in its configuration, the marker is in Postgres.
+    test.config.agentCredentials.claudeCodeOauthToken = TOKEN;
+    const session = await createSession(test.api, { driver: 'claude-code' });
+    expect((await credentialOf(test, session)).variables).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN },
+    ]);
+    const deliveries = await test.db
+      .selectFrom('agent_account_deliveries')
+      .select('account_id')
+      .where('session_id', '=', session.id)
+      .execute();
+    expect(deliveries).toEqual([{ account_id: ENVIRONMENT_AGENT_ACCOUNT_IDS.claudeToken }]);
+
+    // The administrator removes the account: the variable does not stand in for it.
+    const removed = await test.api.request(
+      'DELETE',
+      `/api/organizations/${organization ?? ''}/agent-accounts/${ENVIRONMENT_AGENT_ACCOUNT_IDS.claudeToken}?owner=organization`,
+    );
+    expect(removed.status).toBeLessThan(300);
+    const next = await createSession(test.api, { driver: 'claude-code' });
+    const refused = await credentialOf(test, next);
+    expect(refused.status).not.toBe(200);
+    expect(JSON.stringify(refused)).not.toContain(TOKEN);
+  });
+
+  it('starts on the variables when the import cannot take its lock, and imports at the next start', async () => {
+    let test = await start(env);
+    // Start again as before the import, while another session keeps its lock.
+    await sql`delete from agent_accounts`.execute(test.db);
+    await sql`delete from installation_settings_imports where area = ${ENVIRONMENT_AGENT_ACCOUNTS_AREA}`.execute(
+      test.db,
+    );
+    const holder = new pg.Client({ connectionString: test.database.url });
+    await holder.connect();
+    try {
+      await holder.query('begin');
+      await holder.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        ENVIRONMENT_AGENT_ACCOUNTS_AREA,
+      ]);
+      const before = Date.now();
+      test = await start(env, test);
+      // The start did not wait for the lock beyond the import's own timeout.
+      expect(Date.now() - before).toBeLessThan(AGENT_ACCOUNTS_IMPORT_LOCK_TIMEOUT_MS + 20_000);
+      expect(await imported(test)).toBe(false);
+      expect(
+        test.logger.lines.filter(({ message }) =>
+          message.startsWith('agent credentials of the environment could not be imported'),
+        ),
+      ).toHaveLength(1);
+      // The variable keeps serving sessions.
+      const session = await createSession(test.api, { driver: 'claude-code' });
+      expect((await credentialOf(test, session)).variables).toEqual([
+        { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN },
+      ]);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      await holder.end();
+    }
+    test = await start(env, test);
+    expect(await imported(test)).toBe(true);
+  }, 60_000);
 
   it('is used by every member whatever the sandbox sharing switch says, after their own default', async () => {
     const test = await start(env);

@@ -5,7 +5,8 @@ import {
   type AgentCredentialSubject,
   AgentCredentialNotConfigured,
 } from '../agent-credentials/agent-credential-provider.js';
-import type { Db } from '../db/database.js';
+import { EnvAgentCredentialProvider } from '../agent-credentials/env-agent-credential-provider.js';
+import type { Db, DbOrTx } from '../db/database.js';
 import { SealedValueError } from '../environment/environment-cipher.js';
 import {
   lockAccountPolicy,
@@ -13,6 +14,14 @@ import {
   resolveSessionAgentAccount,
 } from './agent-account-access.js';
 import type { AgentAccountsService } from './agent-accounts.service.js';
+import { environmentAgentAccountsImported } from './environment-accounts.js';
+
+/** What the environment serves once its credentials are accounts: nothing. */
+const NO_ENVIRONMENT_CREDENTIALS = new EnvAgentCredentialProvider({
+  claudeCodeOauthToken: null,
+  anthropicApiKey: null,
+  openaiApiKey: null,
+});
 
 /** Resolves a session's selected account afresh for credential and gateway requests. */
 export class DatabaseAgentCredentialProvider implements AgentCredentialProvider {
@@ -23,23 +32,45 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
   ) {}
 
   /**
+   * Picks what stands in for a session without an account: the credentials
+   * of the environment until they are imported as organization accounts,
+   * nothing from then on.
+   *
+   * @remarks
+   * Decided from Postgres, and before the session's account is read. On a
+   * server that did not run the import itself the variables are still in
+   * its configuration; and read after the accounts, an import finishing in
+   * between would show no account and then the marker, and refuse a session
+   * the variable or the account serves.
+   *
+   * @param db - Connection or transaction of the request.
+   * @returns The provider to fall back to.
+   */
+  private async environment(db: DbOrTx): Promise<AgentCredentialProvider> {
+    return (await environmentAgentAccountsImported(db))
+      ? NO_ENVIRONMENT_CREDENTIALS
+      : this.fallback;
+  }
+
+  /**
    * Serves a subscription credential or confirms the selected account's home mount.
    * @param subject - Session and driver.
    * @returns Variables for the agent process, or an empty list for a mounted account.
    */
   async credentialFor(subject: AgentCredentialSubject): Promise<AgentCredentialVariable[]> {
     return this.db.transaction().execute(async (tx) => {
+      const environment = await this.environment(tx);
       const session = await tx
         .selectFrom('sessions')
         .selectAll()
         .where('id', '=', subject.sessionId)
         .executeTakeFirst();
-      if (session === undefined) return this.fallback.credentialFor(subject);
+      if (session === undefined) return environment.credentialFor(subject);
       await lockAccountPolicy(tx, session.agent_account_organization_id);
       const { account, selected } = await resolveSessionAgentAccount(tx, session);
       if (account === undefined) {
         if (selected) throw this.unavailable(subject);
-        return this.fallback.credentialFor(subject);
+        return environment.credentialFor(subject);
       }
       if (session.sandbox_id === null) throw this.unavailable(subject);
       if (account.kind === 'cli_login' && !account.signed_in)
@@ -100,16 +131,17 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
    * @returns The selected key, or a fallback when no credential was selected.
    */
   async apiKeyFor(subject: AgentCredentialSubject): Promise<AgentApiKey | null> {
+    const environment = await this.environment(this.db);
     const session = await this.db
       .selectFrom('sessions')
       .selectAll()
       .where('id', '=', subject.sessionId)
       .executeTakeFirst();
-    if (session === undefined) return this.fallback.apiKeyFor(subject);
+    if (session === undefined) return environment.apiKeyFor(subject);
     const { account, selected } = await resolveSessionAgentAccount(this.db, session);
     if (account === undefined) {
       if (selected) throw this.unavailable(subject);
-      return this.fallback.apiKeyFor(subject);
+      return environment.apiKeyFor(subject);
     }
     const vendor = account.provider ?? MODEL_GATEWAY_API_OF_DRIVER[subject.driver];
     if (

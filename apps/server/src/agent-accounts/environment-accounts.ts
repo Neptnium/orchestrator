@@ -12,6 +12,15 @@ import type { Db, DbOrTx } from '../db/database.js';
 import type { SealedValue } from '../environment/environment-cipher.js';
 
 /**
+ * Longest wait for a lock of the import, in milliseconds: another server's
+ * import takes milliseconds. The same bounds as the import of the settings.
+ */
+export const AGENT_ACCOUNTS_IMPORT_LOCK_TIMEOUT_MS = 5000;
+
+/** Longest run of one statement of the import, in milliseconds. */
+export const AGENT_ACCOUNTS_IMPORT_STATEMENT_TIMEOUT_MS = 10_000;
+
+/**
  * Name under which `installation_settings_imports` records that the agent
  * credentials of the environment were imported: from then on the variables
  * are ignored, whether or not the accounts still exist.
@@ -140,7 +149,18 @@ function forget(credentials: Credentials): void {
   credentials.openaiApiKey = null;
 }
 
-async function alreadyImported(db: DbOrTx): Promise<boolean> {
+/**
+ * Tells whether the agent credentials of the environment were imported as
+ * organization accounts ({@link ENVIRONMENT_AGENT_ACCOUNTS_AREA}).
+ *
+ * @remarks
+ * Read from Postgres, so a server that did not run the import itself stops
+ * serving the variables at the same moment as the one that did.
+ *
+ * @param db - Connection or transaction.
+ * @returns True once the import ran.
+ */
+export async function environmentAgentAccountsImported(db: DbOrTx): Promise<boolean> {
   const row = await db
     .selectFrom('installation_settings_imports')
     .select('area')
@@ -172,14 +192,19 @@ async function alreadyImported(db: DbOrTx): Promise<boolean> {
  * Messages and audit events name variables and accounts, never a value.
  * @param input - Database, configuration (its agent credentials are cleared
  *   once imported), logger, and the sealing of an account's secret.
- * @throws Error when the database refuses a statement; nothing is written
- *   then, and the variables keep working.
+ * @throws Error when the database refuses a statement or a lock is not
+ *   granted in time (the transaction sets its own lock and statement
+ *   timeouts); nothing is written then, and the variables keep working.
  */
 export async function importEnvironmentAgentAccounts(input: {
   db: Db;
   config: AppConfig;
   logger: Pick<JsonLogger, 'info' | 'warn'>;
   seal: (accountId: string, value: string) => SealedValue;
+  /** Longest wait for a lock, in milliseconds; `AGENT_ACCOUNTS_IMPORT_LOCK_TIMEOUT_MS` by default. */
+  lockTimeoutMs?: number;
+  /** Longest run of one statement, in milliseconds; `AGENT_ACCOUNTS_IMPORT_STATEMENT_TIMEOUT_MS` by default. */
+  statementTimeoutMs?: number;
 }): Promise<void> {
   const { db, config, logger } = input;
   const credentials = config.agentCredentials;
@@ -188,7 +213,7 @@ export async function importEnvironmentAgentAccounts(input: {
     return value === null ? [] : [{ ...account, secret: value }];
   });
   const variables = [...new Set(present.map(({ variable }) => variable))];
-  if (await alreadyImported(db)) {
+  if (await environmentAgentAccountsImported(db)) {
     if (variables.length > 0) {
       logger.warn(
         'agent credentials of the environment are ignored: they were imported, Settings › Agent accounts holds them now, and these variables can be removed',
@@ -207,10 +232,16 @@ export async function importEnvironmentAgentAccounts(input: {
     return;
   }
   const outcome = await db.transaction().execute(async (tx) => {
+    // The pool sets no timeout, and this runs before the server listens:
+    // fail rather than wait for a session that keeps the lock.
+    await sql`
+      select set_config('lock_timeout', ${String(input.lockTimeoutMs ?? AGENT_ACCOUNTS_IMPORT_LOCK_TIMEOUT_MS)}, true),
+        set_config('statement_timeout', ${String(input.statementTimeoutMs ?? AGENT_ACCOUNTS_IMPORT_STATEMENT_TIMEOUT_MS)}, true)
+    `.execute(tx);
     await sql`
       select pg_advisory_xact_lock(hashtextextended(${ENVIRONMENT_AGENT_ACCOUNTS_AREA}, 0))
     `.execute(tx);
-    if (await alreadyImported(tx)) return 'imported' as const;
+    if (await environmentAgentAccountsImported(tx)) return 'imported' as const;
     const organization = await tx
       .selectFrom('organizations')
       .select('id')
