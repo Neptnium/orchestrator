@@ -2,6 +2,12 @@ import type { ChatProvider, NotificationType, SetChatDestination } from '@app/pr
 import type { ColumnType, Generated } from 'kysely';
 import type { GeneratedTimestamp, NullableTimestamp } from '../db/schema.js';
 
+/**
+ * Key that sealed the stored VAPID private key: the retired
+ * `ORCH_PUSH_ENCRYPTION_KEY`, or the key derived from `ORCH_ENVIRONMENT_KEY`.
+ */
+export type VapidSealingKey = 'push_encryption_key' | 'environment_key';
+
 /** Database tables owned by the notifications feature. */
 export interface NotificationTables {
   chat_notification_destinations: {
@@ -61,5 +67,7 @@ export interface NotificationTables {
     id: number;
     public_key: string;
     private_key_ciphertext: Buffer;
+    /** Which key sealed `private_key_ciphertext` (migration 0999-push-key-derivation). */
+    sealed_with: ColumnType<VapidSealingKey, VapidSealingKey | undefined, VapidSealingKey>;
   };
 }

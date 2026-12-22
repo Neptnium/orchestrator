@@ -15,7 +15,8 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
  * connections (docs/protocol.md, "Secrets at rest"), agent accounts
  * ("Agent accounts"), issue trackers ("Issue tracker intake") and the
  * secrets of single sign-on (the identity providers' client secrets and the
- * PKCE verifiers of sign-ins in progress), each through a key derived with its
+ * PKCE verifiers of sign-ins in progress) and the Web Push VAPID private key,
+ * each through a key derived with its
  * own HKDF info string. The purposes never share an AES key, so a value of one
  * cannot be opened as a value of another.
  */
@@ -59,6 +60,9 @@ const ISSUE_TRACKER_SECRETS_INFO = 'issue-tracker-secrets-v1';
 /** HKDF info string for webhook destinations and signing secrets. */
 const OUTGOING_WEBHOOKS_INFO = 'outgoing-webhooks-v1';
 const RUNNER_CA_INFO = 'runner-ca-v1';
+
+/** HKDF info string of the key that seals the installation's Web Push (VAPID) private key. */
+const WEB_PUSH_INFO = 'web-push-vapid-v1';
 
 /**
  * What a sealed value is for: each purpose has its own derived key.
@@ -107,6 +111,8 @@ export interface EnvironmentKey {
   readonly outgoingWebhooksKey: Buffer;
   /** The AES-256 key for the internal runner CA signing key. */
   readonly runnerCaKey: Buffer;
+  /** The AES-256 key of the Web Push (VAPID) private key, derived from the configured one. */
+  readonly webPushKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -155,6 +161,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
   const ssoKey = derive(SSO_SECRETS_INFO);
   const outgoingWebhooksKey = derive(OUTGOING_WEBHOOKS_INFO);
   const runnerCaKey = derive(RUNNER_CA_INFO);
+  const webPushKey = derive(WEB_PUSH_INFO);
   raw.fill(0);
   return {
     id,
@@ -167,6 +174,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
     ssoKey,
     outgoingWebhooksKey,
     runnerCaKey,
+    webPushKey,
   };
 }
 

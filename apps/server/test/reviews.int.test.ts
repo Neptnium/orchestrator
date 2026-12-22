@@ -83,7 +83,7 @@ let project: Project;
 beforeAll(async () => {
   database = await createTestDatabase();
   config = testConfig(database.url, {
-    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
   });
   server = await startServer(config, provider, new JsonLogger(config.logLevel), inputs);
   api = new ApiClient(server.url);

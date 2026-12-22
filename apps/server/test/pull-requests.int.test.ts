@@ -413,7 +413,7 @@ beforeAll(async () => {
     // The host of the repositories: only a connection on it serves them.
     ORCH_GITHUB_HOST: 'github.example',
     ORCH_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
   });
   sandboxes = new StubSandboxProvider();
   stack = await boot();

@@ -17,6 +17,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { hashToken } from '../common/crypto.js';
+import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
@@ -29,6 +30,7 @@ import {
   sealVapid,
   type VapidIdentity,
 } from './push-crypto.js';
+import { decodeRetiredPushKey, type PushConfig, retiredPushKeyWarning } from './push-config.js';
 import { prunePushSubscriptions } from './push-subscriptions.js';
 import { PushEndpointRejected, PushTransport } from './push-transport.js';
 
@@ -36,7 +38,9 @@ import { PushEndpointRejected, PushTransport } from './push-transport.js';
 @Injectable()
 export class PushService {
   private readonly encryptionKey: Buffer | null;
+  private readonly keys: PushConfig;
   private readonly maxSubscriptions: number;
+  private readonly logger: JsonLogger;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -45,17 +49,24 @@ export class PushService {
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(PushTransport) private readonly transport: PushTransport,
     @Inject(Metrics) private readonly metrics: Metrics,
+    @Inject(LOGGER) logger: JsonLogger,
   ) {
-    this.encryptionKey =
-      config.push.encryptionKey === null
-        ? null
-        : Buffer.from(config.push.encryptionKey, 'base64url');
+    this.keys = config.push;
+    this.encryptionKey = config.push.sealingKey;
+    this.logger = logger.child('web-push');
     this.maxSubscriptions = config.push.maxSubscriptionsPerUser;
   }
 
-  /** Registers the delivery worker when an encryption key is configured. */
+  /**
+   * Warns about the retired variable, moves a stored VAPID key to the derived
+   * sealing key, and registers the delivery worker when `ORCH_ENVIRONMENT_KEY`
+   * is set.
+   */
   async start(): Promise<void> {
+    const warning = retiredPushKeyWarning(this.keys);
+    if (warning !== null) this.logger.warn(warning);
     if (this.encryptionKey === null) return;
+    await this.reseal(this.encryptionKey);
     await this.jobs.work('notifications.push', async (data, job) => {
       const signal = await this.jobs.attemptSignal(this.db, job);
       await this.deliver(data, signal);
@@ -162,6 +173,7 @@ export class PushService {
           id: 1,
           public_key: identity.publicKey,
           private_key_ciphertext: sealVapid(identity, key),
+          sealed_with: 'environment_key',
         })
         .onConflict((conflict) => conflict.column('id').doNothing())
         .returning('id')
@@ -173,6 +185,90 @@ export class PushService {
       return openVapid(row.public_key, row.private_key_ciphertext, key);
     } catch {
       throw new ServiceUnavailableException('Web Push could not open the installation key');
+    }
+  }
+
+  /**
+   * Moves the stored VAPID key to the current sealing key, once per change.
+   *
+   * @remarks
+   * A row sealed with a former `ORCH_ENVIRONMENT_KEY` (rotation) or with the
+   * retired `ORCH_PUSH_ENCRYPTION_KEY` (upgrade) is resealed with the current
+   * derived key. A row from before the derivation that the retired key cannot
+   * open (variable removed or wrong) gets a new VAPID pair: browser
+   * subscriptions are bound to the old public key, so they are removed and
+   * each user turns Web Push on again. A row sealed with a derived key that
+   * no configured key opens is left untouched (a wrong `ORCH_ENVIRONMENT_KEY`
+   * must not destroy it); Web Push answers 503 until the right key is back.
+   * The row lock serializes servers starting together.
+   * @param key - Current sealing key.
+   */
+  private async reseal(key: Buffer): Promise<void> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom('push_vapid_keys')
+        .selectAll()
+        .where('id', '=', 1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (row === undefined) return { kind: 'none' as const };
+      const retired = decodeRetiredPushKey(this.keys.retiredKey);
+      const candidates =
+        row.sealed_with === 'environment_key'
+          ? [key, ...this.keys.formerKeys]
+          : retired === null
+            ? []
+            : [retired];
+      for (const candidate of candidates) {
+        let identity: VapidIdentity;
+        try {
+          identity = openVapid(row.public_key, row.private_key_ciphertext, candidate);
+        } catch {
+          continue;
+        }
+        if (candidate === key) return { kind: 'current' as const };
+        await tx
+          .updateTable('push_vapid_keys')
+          .set({
+            private_key_ciphertext: sealVapid(identity, key),
+            sealed_with: 'environment_key',
+          })
+          .where('id', '=', 1)
+          .execute();
+        return { kind: 'resealed' as const, from: row.sealed_with };
+      }
+      if (row.sealed_with === 'environment_key') return { kind: 'unreadable' as const };
+      const identity = generateVapid();
+      await tx
+        .updateTable('push_vapid_keys')
+        .set({
+          public_key: identity.publicKey,
+          private_key_ciphertext: sealVapid(identity, key),
+          sealed_with: 'environment_key',
+        })
+        .where('id', '=', 1)
+        .execute();
+      const removed = await tx.deleteFrom('push_subscriptions').executeTakeFirst();
+      return { kind: 'replaced' as const, subscriptions: Number(removed.numDeletedRows) };
+    });
+    if (outcome.kind === 'resealed') {
+      this.logger.info(
+        outcome.from === 'environment_key'
+          ? 'Web Push key resealed with the current ORCH_ENVIRONMENT_KEY'
+          : 'Web Push key resealed with the key derived from ORCH_ENVIRONMENT_KEY',
+      );
+    } else if (outcome.kind === 'replaced') {
+      this.logger.warn(
+        'Web Push: the stored VAPID key was sealed with ORCH_PUSH_ENCRYPTION_KEY, which is unset ' +
+          'or cannot open it. A new VAPID key replaces it and the existing browser subscriptions ' +
+          'were removed: each user turns push notifications off and on again in Settings.',
+        { removedSubscriptions: outcome.subscriptions },
+      );
+    } else if (outcome.kind === 'unreadable') {
+      this.logger.warn(
+        'Web Push: no configured ORCH_ENVIRONMENT_KEY (current or previous) opens the stored ' +
+          'VAPID key; Web Push is unavailable until the key that sealed it is set again.',
+      );
     }
   }
 

@@ -6531,9 +6531,17 @@ frames include the same counts when the inbox spans more than one page.
 
 - `GET /api/push/public-key` answers `{ "publicKey": "B…" }`: the server's
   VAPID public key (the 65 bytes of the P-256 point in base64url), which the
-  browser passes as `applicationServerKey`. `null` when Web Push is not
-  configured: the app then offers no push. The private key never leaves the
-  server.
+  browser passes as `applicationServerKey`. `null` when the server has no
+  `ORCH_ENVIRONMENT_KEY`: the app then offers no push. The private key never
+  leaves the server: it is stored sealed (AES-256-GCM) with a key derived from
+  `ORCH_ENVIRONMENT_KEY` (HKDF-SHA-256, info `web-push-vapid-v1`), and
+  `push_vapid_keys.sealed_with` records which key sealed it. At start-up the
+  server reseals a key stored under a former `ORCH_ENVIRONMENT_PREVIOUS_KEYS`
+  entry or under the retired `ORCH_PUSH_ENCRYPTION_KEY`; a key from before
+  the derivation that the retired variable no longer opens is replaced by a
+  new VAPID pair, and the existing subscriptions are removed (their browsers
+  subscribed to the old public key). A derived-key row that no configured key
+  opens is kept, and the route answers 503 until the right key is back.
 - `POST /api/push/subscriptions` registers the browser's subscription for
   the user. The body is what `PushSubscription.toJSON()` returns:
 

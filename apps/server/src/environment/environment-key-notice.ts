@@ -7,8 +7,8 @@ import { ENVIRONMENT_KEY_VARIABLE, type EnvironmentKeys } from './environment-ci
  * and where the key goes. With Docker Compose the server only gets the
  * variables the compose file lists and the secrets file: a key written in
  * `deploy/compose/.env` never reaches it, and `docker compose restart` does
- * not read env files again. Web Push has its own key
- * (`ORCH_PUSH_ENCRYPTION_KEY`) and is not affected.
+ * not read env files again. Web Push seals its key with a key derived from
+ * it, so it is off too.
  */
 
 /**
@@ -21,7 +21,7 @@ import { ENVIRONMENT_KEY_VARIABLE, type EnvironmentKeys } from './environment-ci
  */
 export const MISSING_ENVIRONMENT_KEY_WARNING =
   `no ${ENVIRONMENT_KEY_VARIABLE}: project environment values and source control connections ` +
-  '(GitHub, GitLab) cannot be stored. On an installation that stored them before, set the key ' +
+  '(GitHub, GitLab) cannot be stored, and Web Push is off. On an installation that stored them before, set the key ' +
   'it used: a new key cannot open them. For a first setup, set it to the output of ' +
   '"openssl rand -base64 32". With Docker Compose, put it in the secrets file (ORCH_SECRETS_FILE, ' +
   'default .env.secrets at the repository root; deploy/compose/.env does not reach the server), ' +

@@ -1,6 +1,7 @@
 import { createECDH, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { loadPushConfig } from './push-config.js';
+import { NO_ENVIRONMENT_KEYS, readEnvironmentKeys } from '../environment/environment-cipher.js';
+import { decodeRetiredPushKey, loadPushConfig, retiredPushKeyWarning } from './push-config.js';
 import {
   encryptPushRecord,
   generateVapid,
@@ -88,11 +89,45 @@ describe('Web Push cryptography', () => {
     expect(decoded).not.toHaveProperty('sub');
   });
 
-  it('disables push without a wrapping key and rejects malformed keys', () => {
-    expect(loadPushConfig(undefined)).toEqual({ encryptionKey: null });
-    expect(() => loadPushConfig(randomBytes(31).toString('base64url'))).toThrow(
-      'ORCH_PUSH_ENCRYPTION_KEY',
+  it('derives the sealing key from ORCH_ENVIRONMENT_KEY and keeps former keys for a rotation', () => {
+    expect(loadPushConfig(NO_ENVIRONMENT_KEYS, undefined)).toEqual({
+      sealingKey: null,
+      formerKeys: [],
+      retiredKey: null,
+    });
+    const current = randomBytes(32).toString('base64');
+    const former = randomBytes(32).toString('base64');
+    const config = loadPushConfig(readEnvironmentKeys(current, former), undefined);
+    const again = loadPushConfig(readEnvironmentKeys(current, undefined), undefined);
+    expect(config.sealingKey).toHaveLength(32);
+    expect(config.sealingKey).toEqual(again.sealingKey);
+    expect(config.formerKeys).toEqual([
+      loadPushConfig(readEnvironmentKeys(former, undefined), undefined).sealingKey,
+    ]);
+    // A labelled derivation: never the configured key, nor the key of another purpose.
+    const keys = readEnvironmentKeys(current, undefined).current;
+    expect(config.sealingKey).not.toEqual(Buffer.from(current, 'base64'));
+    expect(config.sealingKey).not.toEqual(keys?.chatNotificationsKey);
+    expect(config.sealingKey).not.toEqual(keys?.aesKey);
+  });
+
+  it('keeps the retired variable only to reseal, with one warning and no validation', () => {
+    const retired = randomBytes(32).toString('base64url');
+    const keys = readEnvironmentKeys(randomBytes(32).toString('base64'), undefined);
+    const config = loadPushConfig(keys, ` ${retired} `);
+    expect(config.retiredKey).toBe(retired);
+    expect(decodeRetiredPushKey(config.retiredKey)).toEqual(Buffer.from(retired, 'base64url'));
+    expect(decodeRetiredPushKey('short')).toBeNull();
+    expect(decodeRetiredPushKey(null)).toBeNull();
+    expect(loadPushConfig(keys, '').retiredKey).toBeNull();
+    const warning = retiredPushKeyWarning(config);
+    expect(warning).toContain('ORCH_PUSH_ENCRYPTION_KEY is no longer used');
+    expect(warning).not.toContain(retired);
+    expect(warning).not.toContain('stays off');
+    expect(retiredPushKeyWarning(loadPushConfig(NO_ENVIRONMENT_KEYS, retired))).toContain(
+      'Web Push stays off until ORCH_ENVIRONMENT_KEY is set',
     );
+    expect(retiredPushKeyWarning(loadPushConfig(keys, undefined))).toBeNull();
   });
 });
 

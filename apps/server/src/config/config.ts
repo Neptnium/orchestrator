@@ -719,7 +719,7 @@ export interface AppConfig {
   gitHost: GitHostConfig;
   /** Seconds between refreshes of an open GitHub pull request without a webhook. */
   githubPollIntervalSeconds: number;
-  /** Optional Web Push encryption settings. */
+  /** Web Push keys (derived from `ORCH_ENVIRONMENT_KEY`) and subscription cap. */
   push: PushConfig & {
     /**
      * Push subscriptions kept per user, the newest: each one gets a push per
@@ -1026,7 +1026,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     gitHost,
     githubPollIntervalSeconds: c.ORCH_GITHUB_POLL_INTERVAL_SECONDS,
     push: {
-      ...loadPushConfig(env.ORCH_PUSH_ENCRYPTION_KEY),
+      ...loadPushConfig(environmentKeys, env.ORCH_PUSH_ENCRYPTION_KEY),
       maxSubscriptionsPerUser: c.ORCH_PUSH_SUBSCRIPTIONS_PER_USER,
     },
     environmentKeys,

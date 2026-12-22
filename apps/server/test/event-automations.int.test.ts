@@ -87,7 +87,7 @@ beforeAll(async () => {
     ORCH_GITHUB_API_URL: fake.url,
     ORCH_GITHUB_HOST: 'github.example',
     ORCH_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
   });
   server = await startTestServer(config, sandboxes, now);
   // The tests run each dispatcher pass themselves.

@@ -678,7 +678,7 @@ export class NotificationsService {
       )
       .execute();
     if (subject.type !== 'worker_finished') await this.chat.queue(tx, row);
-    if (this.config.push.encryptionKey !== null) {
+    if (this.config.push.sealingKey !== null) {
       // SEC-09: a user still above the cap (an upgrade, a lowered setting).
       await prunePushSubscriptions(tx, userId, this.config.push.maxSubscriptionsPerUser);
       const subscriptions = await tx

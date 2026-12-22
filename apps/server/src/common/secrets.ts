@@ -374,7 +374,7 @@ export function registerConfigSecrets(config: AppConfig): void {
   secrets.add(config.agentCredentials.anthropicApiKey);
   secrets.add(config.agentCredentials.openaiApiKey);
   secrets.add(config.admin?.password);
-  secrets.add(config.push.encryptionKey);
+  secrets.add(config.push.retiredKey);
   for (const key of config.environmentKeys.texts) secrets.add(key);
   const vault = config.externalSecrets.vault?.auth;
   if (typeof vault === 'string') secrets.add(vault);

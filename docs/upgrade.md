@@ -217,6 +217,22 @@ Before the upgrade, check the variables you leave unset:
   server must reach it to start, and logs which bus it uses. Unset an unused
   `ORCH_REDIS_URL` to stay in-process.
 
+## Web Push key
+
+Web Push no longer has its own key: the server seals its VAPID key with a
+key derived from `ORCH_ENVIRONMENT_KEY`, and push is on whenever that key is
+set. `ORCH_PUSH_ENCRYPTION_KEY` is ignored, with one warning at start-up.
+
+- Keep `ORCH_PUSH_ENCRYPTION_KEY` in the secrets file for the first start
+  after the upgrade: the server reseals the stored VAPID key with the derived
+  key, and browsers keep receiving notifications. Remove the variable then.
+- Without it (or with a different value), the server cannot open the stored
+  key. It generates a new VAPID pair and removes every browser subscription,
+  which were bound to the old public key. Each user turns push notifications
+  off and on again in Settings.
+- With several servers, upgrade them all before relying on Web Push: a
+  server of the previous version cannot open the resealed key.
+
 ## Sessions on older sandbox images
 
 Changing a configured image selects it for new sandboxes. Existing Docker
