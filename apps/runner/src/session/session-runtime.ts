@@ -3031,6 +3031,13 @@ export class SessionRuntime {
             title: request.title,
             description: request.description,
             options: request.options,
+            // The agent's own judgement asks: the person answers (and the
+            // server notifies), never the fixed rule.
+            ...(orchestrator === undefined &&
+            active.switchingTo === undefined &&
+            active.agentDecides === true
+              ? { agentDecides: true }
+              : {}),
           }),
         ),
         this.deps.eventPayloadBytes,

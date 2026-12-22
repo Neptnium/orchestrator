@@ -586,6 +586,8 @@ export class NotificationsService {
     event: Extract<SessionEvent, { type: 'permission.requested' }>,
   ): Promise<boolean> {
     const { turnId, toolCallId, options } = event.payload;
+    // The agent's own judgement asked: only the person answers.
+    if (event.payload.agentDecides === true) return false;
     if (!options.some((option) => option.kind === 'allow_once')) return false;
     // The session summary has a default mode even when the runner received
     // none. Only an explicit attach or a configuration already applied at

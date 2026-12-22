@@ -650,6 +650,12 @@ export const EventPayloadSchemas = {
     toolCallId: LocalIdSchema.nullable(),
     title: z.string(),
     description: z.string().nullable(),
+    /**
+     * True when the agent's own judgement (Claude Code's auto mode, in
+     * `auto`) asks: the person answers, the fixed rule never does, so the
+     * server notifies whatever the rule would allow. Absent otherwise.
+     */
+    agentDecides: z.literal(true).optional(),
     options: z
       .array(
         z.object({

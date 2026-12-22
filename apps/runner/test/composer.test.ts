@@ -811,6 +811,8 @@ it.each([
       (event) => event.type === 'permission.requested',
     );
     if (request === undefined) throw new Error('Missing permission request');
+    // The server notifies a request the agent's own judgement asks about.
+    expect(request.payload.agentDecides).toBe(decider === 'agent' ? true : undefined);
     if (source === 'user') {
       // A change of approval mode during the turn reaches the agent at once.
       await h.command({

@@ -1,7 +1,8 @@
 // In Auto, an action Claude Code's classifier refused (`action.refused`,
 // written by the runner): an audit event, a warning in the server log, and
 // one notification per short window that counts a burst.
-import type { Me } from '@app/protocol';
+import { randomUUID } from 'node:crypto';
+import type { EventBody, Me } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { JsonLogger } from '../src/common/logger.js';
 import {
@@ -42,7 +43,7 @@ it('audits, logs and notifies once for a burst of refusals', async () => {
     type: 'action.refused' as const,
     payload: { turnId: 'turn-1', toolCallId: `call-${String(n)}`, reason: 'Deletes the disk' },
   });
-  const batch = [
+  const batch: EventBody[] = [
     ...READY,
     { type: 'turn.started', payload: { turnId: 'turn-1' } },
     ...[1, 2, 3].flatMap((n) => [
@@ -107,4 +108,51 @@ it('audits, logs and notifies once for a burst of refusals', async () => {
       read_at: null,
     },
   ]);
+});
+
+it('notifies a request the agent asks about, even one the fixed Auto rule would allow', async () => {
+  const session = await createSession(test.api, { name: 'edits' });
+  expect(session.approvalMode).toBe('auto');
+  const { runner, command } = await attach(test, session, ['session.configure', 'approval_modes']);
+  const edit = (n: number): EventBody => ({
+    type: 'tool.call',
+    payload: {
+      turnId: 'turn-1',
+      toolCallId: `edit-${String(n)}`,
+      kind: 'edit',
+      name: 'Edit',
+      title: 'Edit README.md',
+      input: null,
+    },
+  });
+  const request = (n: number, agentDecides: boolean): EventBody => ({
+    type: 'permission.requested',
+    payload: {
+      turnId: 'turn-1',
+      requestId: randomUUID(),
+      toolCallId: `edit-${String(n)}`,
+      title: 'Edit README.md',
+      description: null,
+      options: [{ optionId: 'once', label: 'Allow once', kind: 'allow_once' }],
+      ...(agentDecides ? { agentDecides: true as const } : {}),
+    },
+  });
+  const needsInput = () =>
+    test.db
+      .selectFrom('notifications')
+      .select('id')
+      .where('session_id', '=', session.id)
+      .where('type', '=', 'needs_input')
+      .execute();
+  // Without the flag, the fixed rule allows an edit in Auto: no notification.
+  await runner.emit(session.id, command.nextSeq, [
+    ...READY,
+    { type: 'turn.started', payload: { turnId: 'turn-1' } },
+    edit(1),
+    request(1, false),
+  ]);
+  expect(await needsInput()).toEqual([]);
+  // With it, the person answers: notified.
+  await runner.emit(session.id, command.nextSeq + 5, [edit(2), request(2, true)]);
+  expect(await needsInput()).toHaveLength(1);
 });
