@@ -1310,10 +1310,9 @@ export class FakeGitHub {
   ): Reply {
     const { auth } = call;
     if (auth.kind === 'rejected') return { status: 401, body: { message: auth.message } };
-    if (auth.kind === 'none' && call.request.method === 'GET') {
-      // Like GitHub: anyone reads a public repository; a private one is a 404.
-      const open = this.findRepository(owner, name);
-      if (open === undefined || open.private) return notFound();
+    const open = auth.kind === 'none' ? this.findRepository(owner, name) : undefined;
+    if (open !== undefined && !open.private && call.request.method === 'GET') {
+      // Anyone reads a public repository; anything else still needs a token.
       this.anonymousReads += 1;
       return run(open, {
         token: '',
