@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  OrganizationPolicySchema,
   StoredOrganizationPolicySchema,
   sandboxApprovalMaxRefusals,
   ProjectSettingsSchema,
