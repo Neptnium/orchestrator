@@ -101,7 +101,14 @@ function OrganizationNetwork({ organizationId }: { organizationId: string }) {
   }
   return (
     <ProjectRulesForm
-      key={JSON.stringify(policies.data.policy)}
+      // Only a change of the fields it edits starts the form again: a refresh
+      // that changes other policy fields keeps an unsaved draft.
+      key={JSON.stringify([
+        organizationId,
+        policies.data.policy.requireRestrictedEgress,
+        policies.data.policy.allowedExtraHosts,
+        policies.data.policy.allowedMcpServers,
+      ])}
       organizationId={organizationId}
       settings={policies.data}
       feedback={feedback}

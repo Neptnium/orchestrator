@@ -5,6 +5,7 @@ import {
   organizationNetworkPolicyPath,
   PolicySettingsSchema,
 } from '@app/protocol';
+import { focusManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, renderApp, settle, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
@@ -18,6 +19,7 @@ import {
 import { invalidRulesMessage, parseRulesText } from './rules-text';
 
 afterEach(() => {
+  focusManager.setFocused(undefined);
   cleanup();
   localStorage.clear();
   vi.restoreAllMocks();
@@ -177,6 +179,36 @@ describe('the network settings page', () => {
         { name: 'tools', type: 'http', url: 'https://tools.example.com/mcp', headers: [] },
       ],
     });
+  });
+
+  it('keeps an unsaved draft when a refresh changes only other policy fields', async () => {
+    let reads = 0;
+    const app = await openPage({
+      mock: { authenticated: true, organizationAccount: footerAccount },
+      respond: (request) => {
+        if (request.pathname !== policiesPath || request.method !== 'GET') return undefined;
+        reads += 1;
+        // Another administrator changes the approvals between the two reads.
+        return json(
+          200,
+          PolicySettingsSchema.parse({
+            policy: { approvalsToMerge: reads, allowedMcpServers: [] },
+            instanceDefaults: {},
+            affectedProjects: [],
+          }),
+        );
+      },
+    });
+    const draft = '[{"name":"tools","type":"http","url":"https://tools.example.com/mcp"}]';
+    const mcp = await waitFor(() => field<HTMLTextAreaElement>('MCP servers allowed (JSON)'));
+    typeInto(mcp, draft);
+    await settle();
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await waitFor(() => reads >= 2);
+    await settle();
+    expect(field<HTMLTextAreaElement>('MCP servers allowed (JSON)')?.value).toBe(draft);
+    expect(app.requests.filter((request) => request.path === policiesPath)).toHaveLength(2);
   });
 
   it('is listed in the settings navigation under Organization', async () => {
