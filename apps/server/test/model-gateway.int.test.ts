@@ -41,6 +41,7 @@ import {
 import { FakeRegionalModelApi, roleCredentials } from './fake-regional-model-api.js';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
 import { ModelGatewayTokensService } from '../src/model-gateway/model-gateway-tokens.service.js';
+import { ENVIRONMENT_AGENT_ACCOUNT_IDS } from '../src/agent-accounts/environment-accounts.js';
 import { STALE_RUNNER_FOR_GATEWAY } from '../src/agent-credentials/agent-credentials.service.js';
 import { anthropicStream, FakeModelApi, openAiStream } from './fake-model-api.js';
 import { ApiClient, waitFor, waitForSandboxStart } from './harness.js';
@@ -141,22 +142,30 @@ afterAll(async () => {
 });
 
 /**
- * Runs `body` with the server's API key of one vendor removed, as when an
- * agent account changes: the provider reads the configuration it was given
- * at each call.
+ * Runs `body` with the server's API key of one vendor removed. The keys of
+ * the environment were imported as organization accounts when the server
+ * started: their rows are removed, as an administrator removes an account,
+ * and put back afterwards. The provider reads the accounts at each call.
  */
 async function withoutKey(
   vendor: 'anthropic' | 'openai',
   body: () => Promise<void>,
 ): Promise<void> {
-  const credentials = test.config.agentCredentials;
-  const field = vendor === 'anthropic' ? 'anthropicApiKey' : 'openaiApiKey';
-  const saved = credentials[field];
-  credentials[field] = null;
+  const ids = ENVIRONMENT_AGENT_ACCOUNT_IDS;
+  const removed =
+    vendor === 'anthropic'
+      ? [ids.anthropicClaude, ids.anthropicOpencode, ids.anthropicAider]
+      : [ids.openaiCodex, ids.openaiOpencode, ids.openaiAider];
+  const saved = await test.db
+    .deleteFrom('agent_accounts')
+    .where('id', 'in', removed)
+    .returningAll()
+    .execute();
+  expect(saved).toHaveLength(removed.length);
   try {
     await body();
   } finally {
-    credentials[field] = saved;
+    await test.db.insertInto('agent_accounts').values(saved).execute();
   }
 }
 
@@ -396,7 +405,7 @@ describe('relaying', () => {
     });
   });
 
-  it('checks project-less sessions without applying project-based budgets to them', async () => {
+  it('checks a project-less session against the organization whose key it bills, and no other', async () => {
     const me = await test.api.json<Me>('GET', '/api/auth/me');
     const usagePath = budgetUsagePath(me.currentOrganization?.id ?? '');
     const configured = await test.api.request('PUT', `${usagePath}/limits/member/${me.id}`, {
@@ -414,16 +423,35 @@ describe('relaying', () => {
       values ((now() at time zone 'UTC')::date, ${me.currentOrganization?.id ?? null}, null,
         ${me.id}, 10, 0, 1, 0)
     `.execute(test.db);
-    // No project and the server's key: no organization's limits apply.
-    const { token } = await gatewaySession('claude-code');
     const body = { model: 'solo', stream: true, max_tokens: 64, messages: [] };
+    let own: AgentAccount | undefined;
     try {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const accepted = await gateway('/anthropic/v1/messages', token, body);
-        expect(accepted.status).toBe(200);
-        await accepted.text();
-      }
+      // No project and the server's key. It was imported as a key of the
+      // organization: its limits apply, as they do for any other key of it.
+      const imported = await gatewaySession('claude-code');
+      await anthropicRefusal(
+        await gateway('/anthropic/v1/messages', imported.token, body),
+        429,
+        'budget_exhausted',
+      );
+      // No project and the member's own key: no organization's limits apply.
+      own = await test.api.json<AgentAccount>('POST', '/api/agent-accounts', {
+        agent: 'claude-code',
+        secret: ACCOUNT_KEY,
+      });
+      const { session, token } = await gatewaySession('claude-code');
+      expect(session.accountId).toBe(own.id);
+      // Not refused for a budget: the request reaches the vendor, whose
+      // fake knows the server's key only and answers 401 to this one.
+      const before = fake.requests.length;
+      const relayed = await gateway('/anthropic/v1/messages', token, body);
+      expect(relayed.status).toBe(401);
+      await relayed.text();
+      expect(fake.requests.length).toBeGreaterThan(before);
+      expect(fake.requests.at(-1)?.headers['x-api-key']).toBe(ACCOUNT_KEY);
     } finally {
+      if (own !== undefined)
+        await test.api.json('DELETE', `/api/agent-accounts/${own.id}`, undefined, [204]);
       // The server is shared by the file: remove the budget and the seeded usage.
       await test.api.request('PUT', `${usagePath}/limits/member/${me.id}`, {
         monthlyTokens: null,
@@ -484,7 +512,8 @@ describe('relaying', () => {
     const [row] = await usageOf(session.id, 1);
     expect(row).toMatchObject({
       user_id: adminId,
-      account_id: null,
+      // The server's key, imported as an account of the organization.
+      account_id: ENVIRONMENT_AGENT_ACCOUNT_IDS.anthropicClaude,
       api: 'anthropic',
       operation: 'messages',
       model: 'claude-test-hold',

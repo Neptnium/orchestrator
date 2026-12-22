@@ -37,6 +37,7 @@ import {
   type AgentCredentialProvider,
 } from '../src/agent-credentials/agent-credential-provider.js';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
+import { ENVIRONMENT_AGENT_ACCOUNT_IDS } from '../src/agent-accounts/environment-accounts.js';
 import { CLAUDE_CODE_NO_ACCOUNT } from '../src/sessions/drivers.js';
 import {
   SandboxImageIncompatibleError,
@@ -275,7 +276,12 @@ async function gatewayCapable(test: SettingsTestServer, session: SessionDetail):
 
 async function resetAccounts(test: SettingsTestServer): Promise<void> {
   await test.db.deleteFrom('agent_logins').execute();
-  await test.db.deleteFrom('agent_accounts').execute();
+  // The accounts imported from the server's environment stay, as they do
+  // between two requests of a running server.
+  await test.db
+    .deleteFrom('agent_accounts')
+    .where('id', 'not in', Object.values(ENVIRONMENT_AGENT_ACCOUNT_IDS))
+    .execute();
 }
 
 describe('pasted keys and tokens', () => {
@@ -646,8 +652,8 @@ describe('pasted keys and tokens', () => {
 
 it.each([
   { fallback: 'a replacement default', change: 'removed', replace: true },
-  { fallback: 'the server credential', change: 'removed', replace: false },
-  { fallback: 'the server credential', change: 'revoked', replace: false },
+  { fallback: 'the imported server credential', change: 'removed', replace: false },
+  { fallback: 'the imported server credential', change: 'revoked', replace: false },
 ])(
   'restarts an orchestrator with $fallback after its saved account is $change',
   async ({ change, replace }) => {
@@ -708,13 +714,17 @@ it.each([
       });
       expect(restarted.session).toMatchObject({
         id: session.id,
-        accountId: replacement?.id ?? null,
+        accountId: replacement?.id ?? ENVIRONMENT_AGENT_ACCOUNT_IDS.openaiCodex,
       });
       expect(restarted.session?.sandboxId).not.toBe(session.sandboxId);
       const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
       await expect(provider.apiKeyFor({ sessionId: session.id, driver: 'codex' })).resolves.toEqual(
         replacement === null
-          ? { vendor: 'openai', value: ENV_OPENAI_KEY, accountId: null }
+          ? {
+              vendor: 'openai',
+              value: ENV_OPENAI_KEY,
+              accountId: ENVIRONMENT_AGENT_ACCOUNT_IDS.openaiCodex,
+            }
           : { vendor: 'openai', value: OPENAI_KEY, accountId: replacement.id },
       );
     } finally {

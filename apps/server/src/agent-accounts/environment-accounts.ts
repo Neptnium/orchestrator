@@ -1,0 +1,268 @@
+import {
+  type AgentAccountAgent,
+  type AgentAccountKind,
+  type AgentKeyProvider,
+  classifyAgentSecret,
+} from '@app/protocol';
+import { sql } from 'kysely';
+import { insertAuditEvent, SYSTEM_ACTOR } from '../audit/audit-record.js';
+import type { JsonLogger } from '../common/logger.js';
+import type { AppConfig } from '../config/config.js';
+import type { Db, DbOrTx } from '../db/database.js';
+import type { SealedValue } from '../environment/environment-cipher.js';
+
+/**
+ * Name under which `installation_settings_imports` records that the agent
+ * credentials of the environment were imported: from then on the variables
+ * are ignored, whether or not the accounts still exist.
+ */
+export const ENVIRONMENT_AGENT_ACCOUNTS_AREA = 'agents.credentials';
+
+/**
+ * Ids of the organization accounts the import creates, one per credential
+ * and agent it serves. Fixed, so that every server of an installation, and
+ * every later start, recognises them without a column of their own.
+ */
+export const ENVIRONMENT_AGENT_ACCOUNT_IDS = {
+  claudeToken: '00000000-0000-4000-8000-0000000000c1',
+  anthropicClaude: '00000000-0000-4000-8000-0000000000a1',
+  anthropicOpencode: '00000000-0000-4000-8000-0000000000a2',
+  anthropicAider: '00000000-0000-4000-8000-0000000000a3',
+  openaiCodex: '00000000-0000-4000-8000-0000000000b1',
+  openaiOpencode: '00000000-0000-4000-8000-0000000000b2',
+  openaiAider: '00000000-0000-4000-8000-0000000000b3',
+} as const;
+
+type Credentials = AppConfig['agentCredentials'];
+
+interface EnvironmentAccount {
+  id: string;
+  /** The environment variable the account replaces. */
+  variable: 'CLAUDE_CODE_OAUTH_TOKEN' | 'ANTHROPIC_API_KEY' | 'OPENAI_API_KEY';
+  agent: AgentAccountAgent;
+  kind: AgentAccountKind;
+  provider: AgentKeyProvider | null;
+  label: string;
+  value: (credentials: Credentials) => string | null;
+}
+
+const ANTHROPIC_LABEL = 'Anthropic API key (from the server environment)';
+const OPENAI_LABEL = 'OpenAI API key (from the server environment)';
+
+/**
+ * What each variable served, as accounts: the Claude subscription token for
+ * `claude-code`; an API key for the agent of its vendor and for the agents
+ * that choose their vendor per session.
+ */
+const ENVIRONMENT_ACCOUNTS: readonly EnvironmentAccount[] = [
+  {
+    id: ENVIRONMENT_AGENT_ACCOUNT_IDS.claudeToken,
+    variable: 'CLAUDE_CODE_OAUTH_TOKEN',
+    agent: 'claude-code',
+    kind: 'oauth_token',
+    provider: null,
+    label: 'Claude subscription (from the server environment)',
+    value: ({ claudeCodeOauthToken }) => claudeCodeOauthToken,
+  },
+  ...(
+    [
+      [ENVIRONMENT_AGENT_ACCOUNT_IDS.anthropicClaude, 'claude-code', null],
+      [ENVIRONMENT_AGENT_ACCOUNT_IDS.anthropicOpencode, 'opencode', 'anthropic'],
+      [ENVIRONMENT_AGENT_ACCOUNT_IDS.anthropicAider, 'aider', 'anthropic'],
+    ] as const
+  ).map(([id, agent, provider]): EnvironmentAccount => ({
+    id,
+    variable: 'ANTHROPIC_API_KEY',
+    agent,
+    kind: 'api_key',
+    provider,
+    label: ANTHROPIC_LABEL,
+    value: ({ anthropicApiKey }) => anthropicApiKey,
+  })),
+  ...(
+    [
+      [ENVIRONMENT_AGENT_ACCOUNT_IDS.openaiCodex, 'codex', null],
+      [ENVIRONMENT_AGENT_ACCOUNT_IDS.openaiOpencode, 'opencode', 'openai'],
+      [ENVIRONMENT_AGENT_ACCOUNT_IDS.openaiAider, 'aider', 'openai'],
+    ] as const
+  ).map(([id, agent, provider]): EnvironmentAccount => ({
+    id,
+    variable: 'OPENAI_API_KEY',
+    agent,
+    kind: 'api_key',
+    provider,
+    label: OPENAI_LABEL,
+    value: ({ openaiApiKey }) => openaiApiKey,
+  })),
+];
+
+const ENVIRONMENT_IDS: ReadonlySet<string> = new Set(Object.values(ENVIRONMENT_AGENT_ACCOUNT_IDS));
+
+/**
+ * Tells whether an account is one the import of the environment created.
+ * @param accountId - An account id.
+ * @returns True for one of {@link ENVIRONMENT_AGENT_ACCOUNT_IDS}.
+ */
+export function isEnvironmentAgentAccount(accountId: string): boolean {
+  return ENVIRONMENT_IDS.has(accountId);
+}
+
+/**
+ * Picks, among accounts of one agent and vendor, the imported account that
+ * stands in for the environment: the API key before the subscription token,
+ * as the variables did (with a key, sessions used the model gateway and the
+ * token was not served).
+ * @param accounts - Accounts of one agent and vendor.
+ * @returns The imported account to use, or undefined when there is none.
+ */
+export function preferredEnvironmentAccount<Account extends { id: string; kind: AgentAccountKind }>(
+  accounts: readonly Account[],
+): Account | undefined {
+  const imported = accounts.filter(({ id }) => isEnvironmentAgentAccount(id));
+  return imported.find(({ kind }) => kind === 'api_key') ?? imported[0];
+}
+
+/**
+ * Makes the server forget the agent credentials of its environment: once
+ * they are imported, every reader of the configuration sees none, so a
+ * variable left in the secrets file no longer serves anything.
+ *
+ * @remarks
+ * The configuration object is shared by the whole process, and the readers
+ * of these three values are spread over several modules. Clearing them here
+ * is what keeps all of them consistent until the variables leave the
+ * configuration itself. The values stay registered for redaction.
+ * @param credentials - The configuration's agent credentials, changed in place.
+ */
+function forget(credentials: Credentials): void {
+  credentials.claudeCodeOauthToken = null;
+  credentials.anthropicApiKey = null;
+  credentials.openaiApiKey = null;
+}
+
+async function alreadyImported(db: DbOrTx): Promise<boolean> {
+  const row = await db
+    .selectFrom('installation_settings_imports')
+    .select('area')
+    .where('area', '=', ENVIRONMENT_AGENT_ACCOUNTS_AREA)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+/**
+ * Imports the agent credentials of the server's environment
+ * (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) as
+ * organization accounts, once.
+ *
+ * @remarks
+ * Each credential becomes one sealed account per agent it served, owned by
+ * the organization and open to every member, with a fixed id. A session
+ * without an account then uses it as it used the variable
+ * (`usableAgentAccounts`), and its use is attributed to an account an
+ * administrator can see, rename, replace or remove.
+ *
+ * - Without an encryption key nothing can be sealed: nothing is imported,
+ *   the variables keep working, and a warning says what is missing.
+ * - Before the first account exists there is no organization to own the
+ *   accounts: the variables keep working and the next start imports.
+ * - Once imported, the variables are ignored for good, and the server never
+ *   touches the operator's secrets file. A variable still set is reported
+ *   at each start; removing an imported account does not bring it back.
+ *
+ * Messages and audit events name variables and accounts, never a value.
+ * @param input - Database, configuration (its agent credentials are cleared
+ *   once imported), logger, and the sealing of an account's secret.
+ * @throws Error when the database refuses a statement; nothing is written
+ *   then, and the variables keep working.
+ */
+export async function importEnvironmentAgentAccounts(input: {
+  db: Db;
+  config: AppConfig;
+  logger: Pick<JsonLogger, 'info' | 'warn'>;
+  seal: (accountId: string, value: string) => SealedValue;
+}): Promise<void> {
+  const { db, config, logger } = input;
+  const credentials = config.agentCredentials;
+  const present = ENVIRONMENT_ACCOUNTS.flatMap((account) => {
+    const value = account.value(credentials);
+    return value === null ? [] : [{ ...account, secret: value }];
+  });
+  const variables = [...new Set(present.map(({ variable }) => variable))];
+  if (await alreadyImported(db)) {
+    if (variables.length > 0) {
+      logger.warn(
+        'agent credentials of the environment are ignored: they were imported, Settings › Agent accounts holds them now, and these variables can be removed',
+        { variables },
+      );
+    }
+    forget(credentials);
+    return;
+  }
+  if (present.length === 0) return;
+  if (config.environmentKeys.current === null) {
+    logger.warn(
+      'agent credentials of the environment were not imported: the server has no encryption key to seal them with, so the variables keep working',
+      { variables, missing: 'ORCH_ENVIRONMENT_KEY' },
+    );
+    return;
+  }
+  const outcome = await db.transaction().execute(async (tx) => {
+    await sql`
+      select pg_advisory_xact_lock(hashtextextended(${ENVIRONMENT_AGENT_ACCOUNTS_AREA}, 0))
+    `.execute(tx);
+    if (await alreadyImported(tx)) return 'imported' as const;
+    const organization = await tx
+      .selectFrom('organizations')
+      .select('id')
+      .where('is_default', '=', true)
+      .executeTakeFirst();
+    if (organization === undefined) return 'no_organization' as const;
+    for (const account of present) {
+      const sealed = input.seal(account.id, account.secret);
+      const format = classifyAgentSecret(account.agent, account.secret);
+      await tx
+        .insertInto('agent_accounts')
+        .values({
+          id: account.id,
+          user_id: null,
+          organization_id: organization.id,
+          available_to_all: true,
+          agent: account.agent,
+          kind: account.kind,
+          provider: account.provider,
+          label: account.label,
+          sealed: sealed.sealed,
+          key_id: sealed.keyId,
+          hint: `${format?.prefix ?? ''}…${account.secret.trim().slice(-4)}`,
+        })
+        .execute();
+      await insertAuditEvent(tx, {
+        action: 'agent_account.create',
+        actor: SYSTEM_ACTOR,
+        target: { kind: 'agent_account', id: account.id },
+        outcome: 'success',
+        organizationId: organization.id,
+        metadata: { agent: account.agent, kind: account.kind, importedFrom: account.variable },
+      });
+    }
+    await tx
+      .insertInto('installation_settings_imports')
+      .values({ area: ENVIRONMENT_AGENT_ACCOUNTS_AREA })
+      .execute();
+    return 'done' as const;
+  });
+  if (outcome === 'no_organization') {
+    logger.info(
+      'agent credentials of the environment will be imported once the first account exists; the variables keep working',
+      { variables },
+    );
+    return;
+  }
+  if (outcome === 'done') {
+    logger.warn(
+      'agent credentials imported from the environment: they are organization accounts in Settings › Agent accounts now, and these variables can be removed',
+      { variables },
+    );
+  }
+  forget(credentials);
+}
