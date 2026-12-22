@@ -86,19 +86,22 @@ async function seed(db: Db, organizations: Before[]) {
   return subjects;
 }
 
+/** Applies every migration before this one. */
+async function migrateBefore(db: Db) {
+  const migrations = await migrationProvider.getMigrations();
+  const prior = Object.fromEntries(Object.entries(migrations).filter(([name]) => name < migration));
+  const migrator = new Migrator({
+    db,
+    provider: { getMigrations: () => Promise.resolve(prior) },
+  });
+  expect((await migrator.migrateToLatest()).error).toBeUndefined();
+}
+
 it('moves every limit running at once to the settings, the tightest kept, never looser', async () => {
   const database = await createTestDatabase();
   const db = createDatabase(database.url);
   try {
-    const migrations = await migrationProvider.getMigrations();
-    const prior = Object.fromEntries(
-      Object.entries(migrations).filter(([name]) => name < migration),
-    );
-    const migrator = new Migrator({
-      db,
-      provider: { getMigrations: () => Promise.resolve(prior) },
-    });
-    expect((await migrator.migrateToLatest()).error).toBeUndefined();
+    await migrateBefore(db);
 
     // One organization per installation (organizations_singleton): a tight
     // member and a tight project, policy limits on both sides of the budgets'.
@@ -187,6 +190,74 @@ it('moves every limit running at once to the settings, the tightest kept, never 
         where id = ${organization.id}`.execute(db),
     ).rejects.toThrow(/organizations_running_at_once_moved/);
   } finally {
+    await db.destroy();
+    await database.drop();
+  }
+});
+
+it('does not wait for the settings lock that a starting server may hold', async () => {
+  // A server whose import waits for the settings lock (or a test holding it)
+  // must not keep the migration of another server waiting: the five rows are
+  // written without that lock (agents-and-sign-in-settings, T51).
+  const database = await createTestDatabase();
+  const db = createDatabase(database.url);
+  const other = createDatabase(database.url);
+  try {
+    await migrateBefore(db);
+    await seed(db, [
+      {
+        organization: { sessions: 4, sandboxes: 2 },
+        members: {},
+        projects: {},
+        policy: {},
+      },
+    ]);
+    await other.connection().execute(async (connection) => {
+      await sql`select pg_advisory_lock(hashtextextended('installation_settings', 0))`.execute(
+        connection,
+      );
+      try {
+        await migrateToLatest(db);
+      } finally {
+        await sql`select pg_advisory_unlock(hashtextextended('installation_settings', 0))`.execute(
+          connection,
+        );
+      }
+    });
+    expect(await readRunningLimits(db)).toMatchObject({ runningTotal: 2, sessionsTotal: 4 });
+  } finally {
+    await other.destroy();
+    await db.destroy();
+    await database.drop();
+  }
+});
+
+it('gives up after a bounded wait on a table lock, and migrates once it is free', async () => {
+  const database = await createTestDatabase();
+  const db = createDatabase(database.url);
+  const other = createDatabase(database.url);
+  try {
+    await migrateBefore(db);
+    await seed(db, [
+      {
+        organization: { sessions: null, sandboxes: 3 },
+        members: {},
+        projects: {},
+        policy: {},
+      },
+    ]);
+    const started = Date.now();
+    await other.transaction().execute(async (tx) => {
+      await sql`select id from organizations for update`.execute(tx);
+      await expect(migrateToLatest(db)).rejects.toThrow(
+        /Migration 0946-running-at-once failed: .*lock timeout/,
+      );
+    });
+    expect(Date.now() - started).toBeLessThan(20_000);
+    await migrateToLatest(db);
+    expect(await readRunningLimits(db)).toMatchObject({ runningTotal: 3 });
+  } finally {
+    await other.destroy();
     await db.destroy();
     await database.drop();
   }

@@ -2,6 +2,13 @@ import { sql } from 'kysely';
 import type { Db } from '../database.js';
 
 /**
+ * Longest wait of this migration for a lock, as a Postgres `lock_timeout`.
+ * A budget or policy save holds the tables for milliseconds; a longer hold
+ * fails the migration rather than keeping the server from starting.
+ */
+const LOCK_TIMEOUT = '5s';
+
+/**
  * Moves the limits of things running at once out of the budgets and the
  * policy into Settings › Sandboxes › Running at once (the installation
  * settings `sandboxes.runningTotal`, `sandboxes.runningPerPerson`,
@@ -33,18 +40,30 @@ import type { Db } from '../database.js';
  * ignored. Its ordinary saves keep working: it writes these fields as `null`
  * (budgets) or leaves them out (policy), which the constraints accept. The
  * tables are locked first (`organizations` then `budget_limits`, the order
- * a budget save takes them), and the settings lock taken, so that no value
- * is written between the read and the removal.
+ * a budget save takes them), so that no value is written between the read
+ * and the removal.
+ *
+ * The migration does not take the settings lock: only servers of this
+ * version write these five keys, and they write nothing before their
+ * migrations end (Kysely serializes migrations); an existing row keeps the
+ * smaller value. A server starting next to this one may hold that lock while
+ * its import waits, so taking it here could wait for ever. Every lock wait
+ * of the migration is bounded (`lock_timeout`, `LOCK_TIMEOUT`): a
+ * transaction holding the tables longer makes the migration fail, and the
+ * server with it, instead of hanging; the next start migrates again.
  *
  * The former `instance_policy_defaults` table is no longer read and is left
  * as it is.
  * @param db - Database in the migration transaction.
  */
 export async function up(db: Db): Promise<void> {
+  const { rows } = await sql<{ previous: string }>`
+    select current_setting('lock_timeout') as previous,
+      set_config('lock_timeout', ${LOCK_TIMEOUT}, true)`.execute(db);
+  const previous = rows[0]?.previous ?? '0';
   // In the budget writer's order: a budget save holds its organization row
   // (FOR NO KEY UPDATE) before it writes budget_limits.
   await sql`lock table organizations, budget_limits in exclusive mode`.execute(db);
-  await sql`select pg_advisory_xact_lock(hashtextextended('installation_settings', 0))`.execute(db);
   await sql`
     with budgets as (
       select scope,
@@ -93,6 +112,8 @@ export async function up(db: Db): Promise<void> {
       and policy -> 'sandboxConcurrency' ->> 'perProject' is null
     );
   `.execute(db);
+  // The migrations after this one run in the same transaction.
+  await sql`select set_config('lock_timeout', ${previous}, true)`.execute(db);
 }
 
 /**
