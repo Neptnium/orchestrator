@@ -9,7 +9,7 @@ import { createDatabase, type Db } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
 import { createTestDatabase } from './harness.js';
 
-const NAME = '0999-remove-team-approvals';
+const NAME = '0944-remove-team-approvals';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let db: Db;
