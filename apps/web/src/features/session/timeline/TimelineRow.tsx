@@ -38,6 +38,7 @@ const NOTE_ICONS: Record<NoteKind, IconName> = {
   detached: 'info',
   history: 'info',
   network: 'shield',
+  refused: 'shield',
   handoff: 'arrow-right',
 };
 

@@ -917,15 +917,15 @@ describe('composer on a session page', () => {
       );
     };
     await waitFor(() => named('button', 'Approval mode: Auto'));
-    await choose('Auto-approve');
-    await choose('Approve for me');
+    await choose('Never ask');
+    await choose('Ask me');
     const config = `/api/sessions/${detail.id}/config`;
     await settle();
     // The second waits until the first is accepted, so the server queues them in this order.
     expect(requests.filter((request) => request.path === config).map((r) => r.body)).toEqual([
       { approvalMode: 'auto_approve' },
     ]);
-    expect(named('button', 'Approval mode: Approve for me, applying')).not.toBeNull();
+    expect(named('button', 'Approval mode: Ask me, applying')).not.toBeNull();
     holds[0]!();
     await waitFor(() => requests.filter((request) => request.path === config).length === 2);
     expect(requests.filter((request) => request.path === config).map((r) => r.body)).toEqual([
@@ -941,7 +941,7 @@ describe('composer on a session page', () => {
         approvalMode: 'approve_for_me',
       }),
     );
-    await waitFor(() => named('button', 'Approval mode: Approve for me'));
+    await waitFor(() => named('button', 'Approval mode: Ask me'));
   });
 
   it('says a prompt already started only when its turn did start', async () => {
@@ -1038,7 +1038,7 @@ describe('composer on a session page', () => {
     click(
       await waitFor(() =>
         Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
-          item.textContent.startsWith('Approve for me'),
+          item.textContent.startsWith('Ask me'),
         ),
       ),
     );
@@ -1046,7 +1046,7 @@ describe('composer on a session page', () => {
     expect(requests.filter((request) => request.path === config)[1]?.body).toEqual({
       approvalMode: 'approve_for_me',
     });
-    expect(named('button', 'Approval mode: Approve for me, applying')).not.toBeNull();
+    expect(named('button', 'Approval mode: Ask me, applying')).not.toBeNull();
 
     // The runner applies both (the mock gives every configure command the same id).
     streams[0]!.emit(
@@ -1059,7 +1059,7 @@ describe('composer on a session page', () => {
     );
     await settle();
     expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Sonnet 5.5');
-    expect(named('button', 'Approval mode: Approve for me')).not.toBeNull();
+    expect(named('button', 'Approval mode: Ask me')).not.toBeNull();
   });
 
   it('holds new prompts until the runner applied a settings change (review: approval race)', async () => {
@@ -1079,13 +1079,13 @@ describe('composer on a session page', () => {
     click(
       await waitFor(() =>
         Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
-          item.textContent.startsWith('Approve for me'),
+          item.textContent.startsWith('Ask me'),
         ),
       ),
     );
     // The stricter mode shows at once, marked as being applied.
     const approval = await waitFor(() =>
-      named<HTMLButtonElement>('button', 'Approval mode: Approve for me, applying'),
+      named<HTMLButtonElement>('button', 'Approval mode: Ask me, applying'),
     );
     expect(approval.getAttribute('aria-busy')).toBe('true');
 
@@ -1110,7 +1110,7 @@ describe('composer on a session page', () => {
       }),
     );
     await waitFor(() => !send.disabled);
-    expect(named('button', 'Approval mode: Approve for me')).not.toBeNull();
+    expect(named('button', 'Approval mode: Ask me')).not.toBeNull();
     click(send);
     await waitFor(() => requests.find((request) => request.path === prompts));
   });
@@ -1137,7 +1137,7 @@ describe('composer on a session page', () => {
     click(
       await waitFor(() =>
         Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
-          item.textContent.startsWith('Approve for me'),
+          item.textContent.startsWith('Ask me'),
         ),
       ),
     );
@@ -1176,7 +1176,7 @@ describe('composer on a session page', () => {
     click(
       await waitFor(() =>
         Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
-          item.textContent.startsWith('Approve for me'),
+          item.textContent.startsWith('Ask me'),
         ),
       ),
     );
@@ -1214,7 +1214,7 @@ describe('composer on a session page', () => {
     click(
       await waitFor(() =>
         Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
-          item.textContent.startsWith('Approve for me'),
+          item.textContent.startsWith('Ask me'),
         ),
       ),
     );
@@ -1245,7 +1245,7 @@ describe('composer on a session page', () => {
     click(
       await waitFor(() =>
         Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
-          item.textContent.startsWith('Auto-approve'),
+          item.textContent.startsWith('Never ask'),
         ),
       ),
     );

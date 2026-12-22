@@ -29,7 +29,7 @@ import { agentChoices, latestModelReport } from './catalog';
 import { Composer, type ComposerAction } from './Composer';
 import { ComposerStatus } from './ComposerStatus';
 import { ModelPicker } from './ModelPicker';
-import { agentOptionsPatch } from './settings';
+import { agentOptionsPatch, ruleDecidesInAuto } from './settings';
 import {
   previewQueueChange,
   promptQueue,
@@ -486,6 +486,7 @@ export function SessionComposer({
         session !== undefined && (
           <ApprovalMenu
             driver={session.driver}
+            ruleDecides={ruleDecidesInAuto(events)}
             value={settings.settings.approvalMode}
             onChange={(approvalMode) => {
               settings.change({ approvalMode });

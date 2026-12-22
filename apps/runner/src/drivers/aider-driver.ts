@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
+  APPROVAL_MODE_INFO,
   AGENT_DRIVER_DEFINITIONS,
   modelProvider,
   STARTER_AGENT_MODELS,
@@ -35,7 +36,10 @@ export class AiderDriver implements AgentDriver {
 
   async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
     if (ctx.approvalMode !== 'auto_approve') {
-      throw new FatalDriverError('Aider requires Auto-approve mode', 'permission_mode_unavailable');
+      throw new FatalDriverError(
+        `Aider requires the ${APPROVAL_MODE_INFO.auto_approve.label} approval mode`,
+        'permission_mode_unavailable',
+      );
     }
     const gateway = ctx.modelGateway;
     if (gateway === undefined) {

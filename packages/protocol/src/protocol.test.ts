@@ -293,6 +293,7 @@ const EXAMPLES: Record<SessionEventType, unknown> = {
   },
   'turn.completed': { turnId: 't1', stopReason: 'end_turn' },
   'agent.error': { turnId: null, message: 'boom', fatal: false },
+  'action.refused': { turnId: 't1', toolCallId: 'call-1', reason: 'Deletes the whole disk' },
   'session.detached': { reason: 'stop_requested' },
   'session.history_incomplete': { reason: 'crash', lastStoredSeq: 12, message: 'lost' },
   'session.recovering': { lastStoredSeq: 12, message: 'recovering' },

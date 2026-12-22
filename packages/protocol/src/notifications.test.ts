@@ -83,6 +83,7 @@ describe('notifications', () => {
       'usage_spike',
       'merge_request_declined',
       'merge_request_merged',
+      'action_blocked',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
@@ -100,6 +101,7 @@ describe('notifications', () => {
       usage_spike: 'attention',
       merge_request_declined: 'attention',
       merge_request_merged: 'success',
+      action_blocked: 'fixing',
     });
   });
 

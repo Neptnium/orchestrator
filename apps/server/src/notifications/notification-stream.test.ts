@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { InMemoryEventBus } from '../bus/in-memory-event-bus.js';
 import { JsonLogger } from '../common/logger.js';
-import { NotificationStream } from './notification-stream.js';
+import { NotificationStream, notificationFrame } from './notification-stream.js';
 import type { NotificationsService } from './notifications.service.js';
 
 function setup() {
@@ -89,4 +89,26 @@ it('destroys a blocked response at the drain deadline and clears its listeners a
   } finally {
     response.destroy();
   }
+});
+
+it('sends a frame when an unread notification only changes its text (a refusal count)', () => {
+  const row: Notification = {
+    id: randomUUID(),
+    type: 'action_blocked',
+    title: 'cleanup: action blocked',
+    description: 'In Auto, the agent refused an action it judged dangerous.',
+    context: null,
+    projectId: null,
+    sessionId: randomUUID(),
+    pullRequest: null,
+    readAt: null,
+    createdAt: new Date().toISOString(),
+  };
+  const previous = new Map([[row.id, row]]);
+  expect(notificationFrame(previous, [row])).toBeNull();
+  const counted = {
+    ...row,
+    description: 'In Auto, the agent refused 3 actions it judged dangerous.',
+  };
+  expect(notificationFrame(previous, [counted])).toContain('refused 3 actions');
 });

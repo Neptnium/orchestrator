@@ -5,6 +5,7 @@ import {
   CreateSessionRequestSchema,
   DEFAULT_WORKER_AUTOMATION,
   EnsureOrchestratorRequestSchema,
+  newSessionApprovalMode,
   FALLBACK_ROLE_AGENT,
   ProjectSettingsSchema,
   projectRoleAgent,
@@ -97,11 +98,16 @@ describe('the agent resolution table', () => {
 
   it('create_worker: its non-null fields, the approval mode capped by the orchestrator', () => {
     const all = { driver: null, model: null, effort: null, approvalMode: null };
-    // Nulls are "not chosen": the worker agent, with the orchestrator's mode.
-    expect(resolveSessionAgent(createWorkerChoice(all, 'approve_for_me'), worker)).toEqual({
-      ...worker,
-      approvalMode: 'approve_for_me',
-    });
+    // Nulls are "not chosen": the worker agent, and the mode of a new session
+    // that chose none, never more than the orchestrator's.
+    const none = createWorkerChoice(all, 'approve_for_me');
+    expect(none).not.toHaveProperty('approvalMode');
+    expect(newSessionApprovalMode(none, worker, { sourceMode: 'approve_for_me' })).toBe(
+      'approve_for_me',
+    );
+    expect(newSessionApprovalMode(none, FALLBACK_ROLE_AGENT, { sourceMode: 'auto_approve' })).toBe(
+      'auto',
+    );
     expect(
       resolveSessionAgent(createWorkerChoice({ ...all, model: 'sonnet' }, 'auto'), worker),
     ).toEqual({

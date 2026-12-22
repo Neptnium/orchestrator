@@ -55,7 +55,13 @@ interface AgentOptions {
    * Mode catalog returned by session/new (default: Auto current, Manual
    * available; `adapter`: the five modes adapter 0.117.0 offers, Auto current).
    */
-  modes?: 'auto-with-manual' | 'absent' | 'no-manual' | 'already-manual' | 'adapter';
+  modes?:
+    'auto-with-manual' | 'absent' | 'no-manual' | 'already-manual' | 'adapter' | 'manual-only';
+  /**
+   * session/set_mode to `auto` succeeds but the agent then reports this mode,
+   * as adapter 0.117.0 does for a model without auto mode (`acceptEdits`).
+   */
+  autoFallback?: string;
   /** session/set_mode answers with an error. */
   setModeFails?: boolean;
   /** session/set_mode succeeds but the agent then reports this mode. */
@@ -246,20 +252,30 @@ function scriptedAgent(options: AgentOptions = {}) {
         sessionId: 'acp-1',
         ...(options.modelSettings === true ? { configOptions: configOptions() } : {}),
         modes: {
-          currentModeId: catalog === 'already-manual' ? 'default' : 'auto',
+          currentModeId:
+            catalog === 'already-manual' || catalog === 'manual-only' ? 'default' : 'auto',
           availableModes:
             catalog === 'no-manual'
               ? [{ id: 'auto', name: 'Auto' }]
-              : [
-                  { id: 'auto', name: 'Auto' },
-                  { id: 'default', name: 'Manual' },
-                ],
+              : catalog === 'manual-only'
+                ? [{ id: 'default', name: 'Manual' }]
+                : [
+                    { id: 'auto', name: 'Auto' },
+                    { id: 'default', name: 'Manual' },
+                  ],
         },
       };
     })
     .onRequest(acp.methods.agent.session.setMode, async ({ params, client }) => {
       seen.modes.push(params.modeId);
       if (options.setModeFails === true) throw acp.RequestError.internalError();
+      if (options.autoFallback !== undefined && params.modeId === 'auto') {
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'current_mode_update', currentModeId: options.autoFallback },
+        });
+        return {};
+      }
       if (options.setModeReports !== undefined) {
         await client.notify(acp.methods.client.session.update, {
           sessionId: params.sessionId,
@@ -1949,4 +1965,199 @@ it('passes MCP connections through ACP and projects a real local stdio tool call
   } finally {
     await session.close();
   }
+});
+
+describe("Claude Code's auto mode behind the `auto` approval mode", () => {
+  const start = (agent: ReturnType<typeof scriptedAgent>, onFatal?: (error: Error) => void) =>
+    new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) }).startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      ...(onFatal === undefined ? {} : { onFatal }),
+    });
+  const turn = (requests: PermissionRequest[] = []) => ({
+    turnId: 't-1',
+    text: 'go',
+    signal: new AbortController().signal,
+    emit: () => undefined,
+    requestPermission: (request: PermissionRequest) => {
+      requests.push(request);
+      return Promise.resolve({ decision: 'deny' as const, optionId: null });
+    },
+  });
+
+  it('opens in Manual, then lets auto mode decide in an `auto` turn', async () => {
+    const agent = scriptedAgent({ modesThenEnd: ['auto'] });
+    const fatal: Error[] = [];
+    const session = await start(agent, (error) => fatal.push(error));
+    expect(agent.seen.modes).toEqual(['default']);
+    expect(await session.applyApprovalMode?.('auto')).toEqual({ decider: 'agent' });
+    expect(agent.seen.modes).toEqual(['default', 'auto']);
+    // Claude Code reporting auto during the turn is the mode asked for.
+    expect((await session.runTurn(turn())).stopReason).toBe('end_turn');
+    expect(fatal).toEqual([]);
+    await session.close();
+  });
+
+  it('keeps Manual, and the fixed rule, for the other approval modes', async () => {
+    const agent = scriptedAgent();
+    const session = await start(agent);
+    expect(await session.applyApprovalMode?.('approve_for_me')).toEqual({ decider: 'rule' });
+    expect(await session.applyApprovalMode?.('auto_approve')).toEqual({ decider: 'rule' });
+    expect(agent.seen.modes).toEqual(['default']);
+    // From auto back to Manual when the approval mode changes.
+    await session.applyApprovalMode?.('auto');
+    expect(await session.applyApprovalMode?.('approve_for_me')).toEqual({ decider: 'rule' });
+    expect(agent.seen.modes).toEqual(['default', 'auto', 'default']);
+    await session.close();
+  });
+
+  it('falls back to Manual and the fixed rule when Claude Code turns auto into Accept edits', async () => {
+    const agent = scriptedAgent({ autoFallback: 'acceptEdits' });
+    const fatal: Error[] = [];
+    const session = await start(agent, (error) => fatal.push(error));
+    const first = await session.applyApprovalMode?.('auto');
+    expect(first?.decider).toBe('rule');
+    expect(first?.notice).toMatch(/not available for this model.*fixed approval rule decides/);
+    // Accept edits is left at once, without stopping the session.
+    expect(agent.seen.modes).toEqual(['default', 'auto', 'default']);
+    expect(fatal).toEqual([]);
+    // Not asked again for this model, and the session is told once.
+    expect(await session.applyApprovalMode?.('auto')).toEqual({ decider: 'rule' });
+    expect(agent.seen.modes).toEqual(['default', 'auto', 'default']);
+    await session.close();
+  });
+
+  it('says once that the fixed rule decides when the catalog has no auto mode', async () => {
+    const agent = scriptedAgent({ modes: 'manual-only' });
+    const session = await start(agent);
+    const first = await session.applyApprovalMode?.('auto');
+    expect(first).toMatchObject({ decider: 'rule' });
+    expect(first?.notice).toMatch(/does not offer its auto mode/);
+    expect(await session.applyApprovalMode?.('auto')).toEqual({ decider: 'rule' });
+    expect(agent.seen.modes).toEqual([]);
+    await session.close();
+  });
+
+  it('changes the model in Manual: the adapter would turn auto into Accept edits', async () => {
+    const agent = scriptedAgent({ modelSettings: true });
+    const session = await start(agent);
+    await session.applyApprovalMode?.('auto');
+    await session.configure?.({ model: 'reasoning', effort: null });
+    expect(agent.seen.modes).toEqual(['default', 'auto', 'default']);
+    await session.close();
+  });
+
+  it('never leaves Accept edits active when Claude Code falls back to it during an auto turn', async () => {
+    const agent = scriptedAgent({ modesThenEnd: ['acceptEdits'] });
+    const fatal: Error[] = [];
+    const notices: unknown[] = [];
+    const session = await new ClaudeCodeDriver({
+      connect: () => ({ target: agent.app, process: null }),
+    }).startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      onFatal: (error) => fatal.push(error),
+      emit: (event) => notices.push(event),
+    });
+    await session.applyApprovalMode?.('auto');
+    await session.runTurn(turn()).catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(agent.seen.modes).toEqual(['default', 'auto', 'default']);
+    });
+    await vi.waitFor(() => {
+      expect(notices).toContainEqual({
+        type: 'agent.error',
+        payload: expect.objectContaining({
+          code: 'approval_mode_fallback',
+          fatal: false,
+        }) as unknown,
+      });
+    });
+    expect(fatal).toEqual([]);
+    // Not asked again for this model: Manual and the fixed rule.
+    expect(await session.applyApprovalMode?.('auto')).toEqual({ decider: 'rule' });
+    expect(agent.seen.modes).toEqual(['default', 'auto', 'default']);
+    await session.close();
+  });
+
+  it('still stops the session for Accept edits outside an auto turn', async () => {
+    const agent = scriptedAgent({ modeDuringTurn: 'acceptEdits' });
+    const fatal: Error[] = [];
+    const session = await start(agent, (error) => fatal.push(error));
+    await session.applyApprovalMode?.('approve_for_me');
+    await session.runTurn(turn()).catch(() => undefined);
+    expect(fatal.map(({ message }) => message).join()).toMatch(/acceptEdits/);
+    await session.close();
+  });
+
+  it('still stops the session for any other mode during an auto turn', async () => {
+    const agent = scriptedAgent({ modeDuringTurn: 'bypassPermissions' });
+    const fatal: Error[] = [];
+    const session = await start(agent, (error) => fatal.push(error));
+    await session.applyApprovalMode?.('auto');
+    await session.runTurn(turn()).catch(() => undefined);
+    expect(fatal.map(({ message }) => message).join()).toMatch(/bypassPermissions/);
+    await session.close();
+  });
+});
+
+describe("refusals of Claude Code's auto mode", () => {
+  /** The tool call, then its denial, as adapter 0.117.0 reports them (renderer.js `permissionDenied`). */
+  const denial = (decisionReasonType: string): acp.SessionUpdate[] => [
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-rm',
+      title: 'rm -rf /',
+      kind: 'execute',
+      status: 'pending',
+      rawInput: { command: 'rm -rf /' },
+    },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-rm',
+      status: 'failed',
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Permission denied: Deletes the disk' } },
+      ],
+      _meta: {
+        claudeCode: {
+          toolName: 'Bash',
+          toolResponse: { decisionReasonType, decisionReason: 'Deletes the disk' },
+        },
+      },
+    },
+  ];
+  const run = async (mode: 'auto' | 'approve_for_me', type: string) => {
+    const agent = scriptedAgent({ replay: denial(type) });
+    const session = await new ClaudeCodeDriver({
+      connect: () => ({ target: agent.app, process: null }),
+    }).startSession({ sessionId: 's', workdir: '/w', log: createLogger('silent') });
+    await session.applyApprovalMode?.(mode);
+    const events: DriverEvent[] = [];
+    await session.runTurn({
+      turnId: 't-1',
+      text: 'clean up',
+      signal: new AbortController().signal,
+      emit: (event) => events.push(event),
+      requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+    });
+    await session.close();
+    return events.filter((event) => event.type === 'action.refused');
+  };
+
+  it('records a refusal by the classifier in an auto turn, with its reason', async () => {
+    expect(await run('auto', 'classifier')).toEqual([
+      {
+        type: 'action.refused',
+        payload: { turnId: 't-1', toolCallId: 'call-rm', reason: 'Deletes the disk' },
+      },
+    ]);
+  });
+
+  it('records nothing for a denial by a rule, or outside an auto turn', async () => {
+    expect(await run('auto', 'rule')).toEqual([]);
+    expect(await run('approve_for_me', 'classifier')).toEqual([]);
+  });
 });

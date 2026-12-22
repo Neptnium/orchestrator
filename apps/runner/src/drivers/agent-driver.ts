@@ -61,6 +61,7 @@ export const DRIVER_EVENT_TYPES = [
   'tool.updated',
   'tool.result',
   'agent.error',
+  'action.refused',
   'plan.updated',
   'task.started',
   'task.updated',
@@ -136,6 +137,26 @@ export type StopReason = EventPayload<'turn.completed'>['stopReason'];
 
 /** Token usage of a turn, as reported by the agent. */
 export type TokenUsage = NonNullable<EventPayload<'turn.completed'>['usage']>;
+
+/**
+ * Who decides on the agent's actions in the session's approval mode, as
+ * {@link AgentSession.applyApprovalMode} reports it.
+ *
+ * @remarks
+ * `agent`: the agent's own safe/unsafe judgement (Claude Code's auto mode)
+ * lets actions through, and what it still asks reaches the person, never
+ * the runner's fixed rule. `rule`: the agent asks about every action and the
+ * runner's fixed rule (`decideApproval`) answers or asks the person.
+ */
+export interface ApprovalDecider {
+  /** Who decides. */
+  decider: 'agent' | 'rule';
+  /**
+   * A notice for the session, once, when the agent's own judgement was
+   * asked for and is not available (the fixed rule decides instead).
+   */
+  notice?: string;
+}
 
 /** Result of {@link AgentSession.runTurn}. */
 export interface TurnResult {
@@ -342,6 +363,22 @@ export interface AgentSession {
    * apply them. The driver keeps its previous selection on failure.
    */
   configure?(settings: AgentSettings): Promise<void>;
+
+  /**
+   * Puts the agent in the permission mode that matches an approval mode,
+   * before each turn and when the approval mode changes during one.
+   *
+   * @remarks
+   * Only for an agent with its own judgement of safe actions (Claude Code's
+   * auto mode, behind `auto`); any other mode keeps the agent asking about
+   * every action. Without this method the fixed rule always decides.
+   *
+   * @param mode - The session's approval mode.
+   * @returns Who decides from now on.
+   * @throws FatalDriverError when the agent cannot be put back in a mode
+   *   where it asks about every action.
+   */
+  applyApprovalMode?(mode: ApprovalMode): Promise<ApprovalDecider>;
 
   /**
    * Runs one prompt turn to completion. Never called concurrently for the

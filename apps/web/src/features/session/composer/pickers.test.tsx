@@ -556,11 +556,25 @@ function Approval({ onChange }: { onChange: (mode: ApprovalMode) => void }) {
 }
 
 describe('approval menu', () => {
-  it('offers only Auto-approve for headless Aider', () => {
+  it('offers only Never ask for headless Aider', () => {
     render(<ApprovalMenu driver="aider" value="auto_approve" onChange={vi.fn()} />);
-    press(byName('button', 'Approval mode: Auto-approve'), 'ArrowDown');
+    press(byName('button', 'Approval mode: Never ask'), 'ArrowDown');
     expect(allByRole('menuitemradio').map((item) => item.textContent)).toEqual([
-      'Auto-approveAider runs headless without approval prompts',
+      'Never askAider runs headless without approval prompts',
+    ]);
+  });
+
+  it('says in Auto that Claude Code decides which actions are safe', () => {
+    render(<ApprovalMenu driver="claude-code" value="auto" onChange={vi.fn()} />);
+    const trigger = byName<HTMLButtonElement>('button', 'Approval mode: Auto');
+    expect(trigger.title).toBe(
+      'Claude Code judges each action: safe ones run, unclear ones ask you, dangerous ones are refused and you are told. With an API key, these checks are billed as usage.',
+    );
+    press(trigger, 'ArrowDown');
+    expect(allByRole('menuitemradio').map((item) => item.textContent)).toEqual([
+      'Ask meAsks before anything that changes a file, runs a command or uses the network',
+      'Auto (default)Claude Code judges each action: safe ones run, unclear ones ask you, dangerous ones are refused and you are told. With an API key, these checks are billed as usage.',
+      'Never askRuns everything without asking',
     ]);
   });
 
@@ -572,12 +586,12 @@ describe('approval menu', () => {
     press(trigger, 'ArrowDown');
     expect(queryByRole('menu')?.getAttribute('aria-label')).toBe('Approval mode');
     expect(allByRole('menuitemradio').map((item) => item.textContent)).toEqual([
-      'Approve for meAsks before risky tools',
-      'AutoRuns safe tools, asks for the rest',
-      'Auto-approveNever asks',
+      'Ask meAsks before anything that changes a file, runs a command or uses the network',
+      'Auto (default)Edits run; commands, deletions and network ask you',
+      'Never askRuns everything without asking',
     ]);
     expect(focused()?.getAttribute('aria-checked')).toBe('true');
-    expect(focused()?.textContent).toContain('Runs safe tools');
+    expect(focused()?.textContent).toContain('Edits run');
 
     // The current mode changes nothing.
     press(focused()!, 'Enter');
@@ -586,14 +600,14 @@ describe('approval menu', () => {
     press(focused()!, 'ArrowDown');
     press(focused()!, 'Enter');
     expect(onChange).toHaveBeenCalledWith('auto_approve');
-    expect(focused()).toBe(byName('button', 'Approval mode: Auto-approve'));
+    expect(focused()).toBe(byName('button', 'Approval mode: Never ask'));
   });
 
   it('is disabled with its reason once the session ended', () => {
     render(
       <ApprovalMenu value="approve_for_me" onChange={vi.fn()} disabled disabledReason="Ended." />,
     );
-    const trigger = byName<HTMLButtonElement>('button', 'Approval mode: Approve for me');
+    const trigger = byName<HTMLButtonElement>('button', 'Approval mode: Ask me');
     expect(trigger.disabled).toBe(true);
     expect(trigger.title).toBe('Ended.');
   });

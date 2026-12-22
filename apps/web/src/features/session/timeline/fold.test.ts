@@ -119,6 +119,20 @@ describe('buildTimeline', () => {
     });
   });
 
+  it('marks an action refused in Auto, with the reason the agent gave', () => {
+    const refused = makeEvent(7, 'action.refused', {
+      turnId: 't-1',
+      toolCallId: 'call-rm',
+      reason: 'Deletes the whole disk',
+    });
+    expect(buildTimeline([...preamble, refused]).items.at(-1)).toMatchObject({
+      kind: 'note',
+      noteKind: 'refused',
+      text: 'Action refused in Auto',
+      detail: 'Deletes the whole disk',
+    });
+  });
+
   it('clears the active turn and abandons its permission when recovery starts', () => {
     const timeline = buildTimeline([
       ...preamble,

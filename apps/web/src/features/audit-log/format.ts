@@ -169,6 +169,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'artifact.published': 'Artifact published',
   'artifact.publication_updated': 'Artifact publication updated',
   'artifact.publication_revoked': 'Artifact publication revoked',
+  'session.action_refused': 'Agent action refused in Auto',
   'memory.create': 'Memory entry added',
   'memory.propose': 'Memory entry proposed',
   'memory.update': 'Memory entry changed',

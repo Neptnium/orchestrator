@@ -118,7 +118,7 @@ export class NotificationStream {
             pending = false;
             const revision = accessRevision;
             const rows = await this.notifications.streamRows(userId);
-            const frame = diff(previous, rows);
+            const frame = notificationFrame(previous, rows);
             if (frame !== null && !(await checkAuth())) return;
             if (revision !== accessRevision) continue;
             previous = new Map(rows.map((row) => [row.id, row]));
@@ -182,7 +182,20 @@ export class NotificationStream {
   }
 }
 
-function diff(previous: Map<string, Notification> | null, rows: Notification[]): string | null {
+/**
+ * The stream frame that brings a client from the rows it last got to the
+ * current ones: a single `notification` frame for one changed row (its read
+ * state, its session or project, or its text, which a refusal count
+ * rewrites), else a whole snapshot.
+ *
+ * @param previous - The rows last sent, by id, or null before the first frame.
+ * @param rows - The current rows, newest first.
+ * @returns The frame, or null when nothing the client shows changed.
+ */
+export function notificationFrame(
+  previous: Map<string, Notification> | null,
+  rows: Notification[],
+): string | null {
   const counts = {
     total: rows.length,
     unreadCount: rows.filter((row) => row.readAt === null).length,
@@ -201,6 +214,9 @@ function diff(previous: Map<string, Notification> | null, rows: Notification[]):
       return (
         old === undefined ||
         old.readAt !== row.readAt ||
+        // A refusal count rewrites an unread notification's text.
+        old.title !== row.title ||
+        old.description !== row.description ||
         old.sessionId !== row.sessionId ||
         old.projectId !== row.projectId
       );

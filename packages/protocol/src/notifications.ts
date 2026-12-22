@@ -25,6 +25,9 @@ import type { ReviewVerdict } from './reviews.js';
  *   session's pull request (each of them gets one).
  * - `merge_request_declined`, `merge_request_merged`: the person who asked
  *   for a merge learns the decision (the reason of a decline included).
+ * - `action_blocked`: in the `auto` approval mode, the agent's own judgement
+ *   refused actions it found dangerous (`action.refused`), counted over a
+ *   short window.
  */
 export const NOTIFICATION_TYPES = [
   'needs_input',
@@ -42,6 +45,7 @@ export const NOTIFICATION_TYPES = [
   'usage_spike',
   'merge_request_declined',
   'merge_request_merged',
+  'action_blocked',
 ] as const;
 
 /** Schema of a notification type. */
@@ -70,6 +74,7 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   usage_spike: 'attention',
   merge_request_declined: 'attention',
   merge_request_merged: 'success',
+  action_blocked: 'fixing',
 };
 
 /** Longest notification title, in characters. */
@@ -270,6 +275,14 @@ export type NotificationSubject =
       limit: string;
     }
   | {
+      /** The agent refused actions it judged dangerous, in Auto (`action.refused`). */
+      type: 'action_blocked';
+      /** The session's name. */
+      sessionName: string;
+      /** How many it refused in the notification's window. */
+      count: number;
+    }
+  | {
       /** A scope's usage today is far above its recent daily average. */
       type: 'usage_spike';
       scope: 'organization' | 'project' | 'member' | 'agent_account';
@@ -309,6 +322,13 @@ export function notificationText(subject: NotificationSubject): {
       return text(
         `${subject.sessionName} needs your input`,
         'Your agent is waiting on you to continue.',
+      );
+    case 'action_blocked':
+      return text(
+        `${subject.sessionName}: action blocked`,
+        subject.count === 1
+          ? 'In Auto, the agent refused an action it judged dangerous.'
+          : `In Auto, the agent refused ${String(subject.count)} actions it judged dangerous.`,
       );
     case 'review_completed': {
       const title = `Review complete for PR #${String(subject.pullRequestNumber)}`;

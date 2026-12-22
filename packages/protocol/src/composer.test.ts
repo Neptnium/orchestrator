@@ -40,7 +40,7 @@ describe('agent settings', () => {
     expect(Object.keys(APPROVAL_MODE_INFO)).toEqual([...APPROVAL_MODES]);
     expect(APPROVAL_MODE_INFO.auto).toEqual({
       label: 'Auto',
-      description: 'Runs safe tools, asks for the rest',
+      description: 'Edits run; commands, deletions and network ask you',
     });
     expect(Object.keys(AGENT_DRIVER_LABELS).sort()).toEqual([...AGENT_DRIVER_IDS].sort());
   });

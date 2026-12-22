@@ -4,7 +4,7 @@ import {
   type ApprovalMode,
   ApprovalModeSchema,
   approvalModeRank,
-  DEFAULT_APPROVAL_MODE,
+  LEGACY_APPROVAL_MODE,
   ModelIdSchema,
 } from './agent.js';
 import { type SessionSummary, SessionSummarySchema, SessionTitleSchema } from './api.js';
@@ -693,8 +693,10 @@ export function decideOrchestratorToolApproval(
  * @remarks
  * Never more permissive than the orchestrator session's own mode at that
  * moment: an agent must not hand a worker a freedom the user did not give
- * the agent itself. Without a request, the worker gets the orchestrator's
- * mode.
+ * the agent itself. Without a request the server does not call this: the
+ * worker gets the mode of a new session that chose none, capped by the
+ * orchestrator's (`newSessionApprovalMode`); a null here still answers the
+ * orchestrator's mode.
  *
  * @param requested - Mode the tool asked for, or null.
  * @param orchestratorMode - The orchestrator session's approval mode.
@@ -1288,7 +1290,11 @@ export const EnsureOrchestratorRequestSchema = z.object({
   model: ModelIdSchema.nullish().transform((value) => value ?? null),
   /** Effort; null or absent: the default. */
   effort: AgentEffortSchema.nullish().transform((value) => value ?? null),
-  approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
+  /**
+   * Absent: as for a new session; the server reads the raw body, see
+   * `CreateSessionRequestSchema`.
+   */
+  approvalMode: ApprovalModeSchema.default(LEGACY_APPROVAL_MODE),
 });
 
 /** Body of `POST /api/projects/:id/orchestrator`. */

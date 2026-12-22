@@ -167,7 +167,7 @@ describe('Agents tab', () => {
     await waitFor(() => server.project().settings.agents.worker.model === 'sonnet-5.5');
     choose('Worker effort', 'Low');
     await waitFor(() => server.project().settings.agents.worker.effort === 'low');
-    choose('Worker approval', 'Approve for me');
+    choose('Worker approval', 'Ask me');
     await waitFor(() => server.project().settings.agents.worker.approvalMode === 'approve_for_me');
     expect(sentAgents(requests)).toEqual([
       {
@@ -289,7 +289,8 @@ describe('Agents tab', () => {
         buttonStarting('Worker agent:').getAttribute('aria-label') === 'Worker agent: Fake agent',
     );
     expect(buttonStarting('Worker model:').textContent).toBe('Default model');
-    expect(buttonStarting('Worker approval:').textContent).toBe('Approve for me');
+    // A role the project never set offers Auto, as a new session gets it.
+    expect(buttonStarting('Worker approval:').textContent).toBe('Auto');
     click(buttonStarting('Worker agent:'));
     expect(menuEntries('Worker agent')).toEqual([
       { label: 'Fake agent', disabled: false, description: '' },

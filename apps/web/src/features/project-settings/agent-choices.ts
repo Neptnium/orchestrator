@@ -4,8 +4,11 @@ import {
   AGENT_EFFORTS,
   APPROVAL_MODE_INFO,
   APPROVAL_MODES,
+  approvalModeDescription,
   DEFAULT_SETTING_LABEL,
+  NEW_SESSION_APPROVAL_MODE,
   resolveSessionAgent,
+  type AgentDriverId,
   type AgentEffort,
   type AgentModel,
   type AgentSettingProblem,
@@ -161,12 +164,24 @@ export function effortChoices(
   return choices;
 }
 
-/** Entries of the approval picker, with the composer's labels and descriptions. */
-export const APPROVAL_CHOICES: readonly Choice[] = APPROVAL_MODES.map((mode) => ({
-  value: mode,
-  label: APPROVAL_MODE_INFO[mode].label,
-  description: APPROVAL_MODE_INFO[mode].description,
-}));
+/**
+ * Entries of the approval picker, with the composer's labels and
+ * descriptions: the default of a new session marked, and in Auto who
+ * decides for the agent.
+ *
+ * @param driver - The role's agent.
+ * @returns The entries.
+ */
+export function approvalChoices(driver: AgentDriverId): readonly Choice[] {
+  return APPROVAL_MODES.map((mode) => ({
+    value: mode,
+    label:
+      mode === NEW_SESSION_APPROVAL_MODE
+        ? `${APPROVAL_MODE_INFO[mode].label} (default)`
+        : APPROVAL_MODE_INFO[mode].label,
+    description: approvalModeDescription(mode, driver),
+  }));
+}
 
 /**
  * The role's agent after a driver is chosen: model and effort reset unless

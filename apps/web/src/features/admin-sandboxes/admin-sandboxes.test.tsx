@@ -91,7 +91,7 @@ describe('admin sandboxes page', () => {
       (row) => row.querySelector('td[data-column="mode"]')?.textContent ?? '',
     );
     expect(modes).toEqual(['Locked-down', 'Autonomous', 'Standard', 'Standard']);
-    expect(hasText('Approve for me')).toBe(false);
+    expect(hasText('Ask me')).toBe(false);
     expect(document.body.innerHTML).toContain('No live data.');
   });
 

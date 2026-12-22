@@ -1,3 +1,4 @@
+import { APPROVAL_MODE_INFO, APPROVAL_MODES } from '@app/protocol';
 import { useState } from 'react';
 import { AgentBadge, type AgentBadgeSize } from '../../ui/AgentBadge';
 import { AGENT_LABELS, ORCHESTRATOR_ROLE_LABEL, type AgentKind } from '../../ui/agents';
@@ -403,11 +404,7 @@ const BOARD_COLUMNS = [
 ] as const;
 
 /** The approval menu of the frosted sample. */
-const APPROVAL_SAMPLE = [
-  { label: 'Approve for me', description: 'Asks before risky tools' },
-  { label: 'Auto', description: 'Runs safe tools, asks for the rest' },
-  { label: 'Auto-approve', description: 'Never asks' },
-] as const;
+const APPROVAL_SAMPLE = APPROVAL_MODES.map((mode) => APPROVAL_MODE_INFO[mode]);
 
 /**
  * Frosted surfaces: a popover and a dialog over a busy background, so the blur shows.

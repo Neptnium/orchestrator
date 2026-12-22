@@ -270,7 +270,7 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     model: ModelIdSchema.nullable().optional(),
     /** Effort to start with; `null` or absent: the default. */
     effort: AgentEffortSchema.nullable().optional(),
-    /** Approval mode to start with; absent: `DEFAULT_APPROVAL_MODE`. */
+    /** Approval mode to start with; absent: `LEGACY_APPROVAL_MODE`. */
     approvalMode: ApprovalModeSchema.optional(),
     /**
      * Agent options to start with; absent: none. Sent only to runners

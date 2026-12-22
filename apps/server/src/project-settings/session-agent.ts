@@ -90,7 +90,13 @@ export function initialSessionAutomation(
 /**
  * The choice of an orchestrator's `create_worker`: its non-null driver,
  * model and effort (a null there is "not chosen", not "the default"),
- * and its approval mode capped by the orchestrator's.
+ * and an approval mode it asked for, capped by the orchestrator's.
+ *
+ * @remarks
+ * Without a requested mode the worker is a new session that chose none:
+ * the server gives it the project role's mode, or Auto lowered to the
+ * workspace's maximum, and never more than its parent's (the
+ * orchestrator's) mode (`newSessionApprovalMode`, `SessionsService.createIn`).
  *
  * @param request - The tool request.
  * @param orchestratorMode - Approval mode of the calling orchestrator.
@@ -107,7 +113,9 @@ export function createWorkerChoice(
     ...(request.driver === null ? {} : { driver: request.driver }),
     ...(request.model === null ? {} : { model: request.model }),
     ...(request.effort === null ? {} : { effort: request.effort }),
-    approvalMode: capWorkerApprovalMode(request.approvalMode, orchestratorMode),
+    ...(request.approvalMode === null
+      ? {}
+      : { approvalMode: capWorkerApprovalMode(request.approvalMode, orchestratorMode) }),
   };
 }
 

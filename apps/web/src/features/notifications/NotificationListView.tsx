@@ -37,6 +37,7 @@ const icons = {
   merge_request_merged: 'pull-request',
   usage_forecast: 'bell',
   usage_spike: 'bell',
+  action_blocked: 'shield',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

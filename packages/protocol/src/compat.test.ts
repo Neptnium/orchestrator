@@ -26,7 +26,7 @@ import {
   CueListSchema,
   CueRunAcceptedSchema,
   decodeBrowserFrame,
-  DEFAULT_APPROVAL_MODE,
+  LEGACY_APPROVAL_MODE,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   deriveBoardPlacement,
   DriverInfoSchema,
@@ -162,6 +162,9 @@ const RECOVERY_EVENT_TYPES = ['session.recovering'];
 const WORKER_UPDATE_EVENT_TYPES = ['worker.activity', 'worker.report'];
 const PROMPT_QUEUE_EVENT_TYPES = ['prompt.edited', 'prompts.reordered'];
 
+/** Event types of the Auto approval mode additions (the agent's refusals). */
+const AUTO_APPROVAL_EVENT_TYPES = ['action.refused'];
+
 /** Event types of the project settings, automations and artifacts additions. */
 const SETTINGS_ARTIFACTS_EVENT_TYPES: readonly string[] = [
   'script.started',
@@ -244,7 +247,7 @@ describe('wire messages and bodies in their earlier shape', () => {
       parentSessionId: null,
       model: null,
       effort: null,
-      approvalMode: DEFAULT_APPROVAL_MODE,
+      approvalMode: LEGACY_APPROVAL_MODE,
     });
     expect(PromptRequestSchema.parse(legacy.promptRequest)).toEqual({
       text: 'Add a health check',
@@ -264,7 +267,7 @@ describe('wire messages and bodies in their earlier shape', () => {
       archivedAt: null,
       model: null,
       effort: null,
-      approvalMode: DEFAULT_APPROVAL_MODE,
+      approvalMode: LEGACY_APPROVAL_MODE,
       activity: 'idle',
       lastActivityAt: null,
       pullRequest: null,
@@ -396,6 +399,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...HANDOFF_EVENT_TYPES,
       ...WORKER_UPDATE_EVENT_TYPES,
       ...PROMPT_QUEUE_EVENT_TYPES,
+      ...AUTO_APPROVAL_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -635,6 +639,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       ...HANDOFF_EVENT_TYPES,
       ...WORKER_UPDATE_EVENT_TYPES,
       ...PROMPT_QUEUE_EVENT_TYPES,
+      ...AUTO_APPROVAL_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -957,6 +962,7 @@ describe("today's events, commands and bodies, before the project settings, auto
       ...HANDOFF_EVENT_TYPES,
       ...WORKER_UPDATE_EVENT_TYPES,
       ...PROMPT_QUEUE_EVENT_TYPES,
+      ...AUTO_APPROVAL_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
