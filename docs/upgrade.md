@@ -254,6 +254,12 @@ a number for a team: that save fails, where it would otherwise succeed and be
 ignored. Set the project's number, on a server of this version. Its other
 policy saves work as before.
 
+A settings save made on a server of the previous version at the very moment
+the new server starts can fail once, or the new server can fail its first
+start and succeed at the next: the database stops one of the two rather than
+let them wait on each other, and nothing is lost either way. To avoid both,
+stop the servers of the previous version before starting the new one.
+
 What changes afterwards: granting a team on a project no longer raises the
 approvals that project needs, and a team's number is no longer shown on the
 Policies page or in the inheritance card. Set the number on the project, or
