@@ -293,7 +293,11 @@ it('sends only the settings edited in a card, so a change made meanwhile in anot
   expect(
     app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
       ?.body,
-  ).toEqual({ 'sandboxes.dockerfileBuilds': true, fold: ['sandboxes.dockerfileBuilds'] });
+  ).toEqual({
+    'sandboxes.dockerfileBuilds': true,
+    fold: ['sandboxes.dockerfileBuilds'],
+    expected: sandboxSettings.policy,
+  });
 });
 
 it('shows the automatic maximum a blank field inherits from the default being set', async () => {
@@ -435,6 +439,7 @@ it('shows each control with the value in effect, the policy included, and saves 
     {
       'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.com'],
       fold: ['sandboxes.imageRegistries'],
+      expected: sandboxSettingsWithPolicy.policy,
     },
     { diskBytes: null },
   ]);
@@ -485,4 +490,59 @@ it('only lets a disk cap be removed where the provider cannot enforce it', async
     app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
       ?.body,
   ).toEqual({ diskBytes: null });
+});
+
+it('removes a process cap of the policy that Kubernetes cannot enforce', async () => {
+  const kubernetes = SandboxSettingsViewSchema.parse({
+    ...sandboxSettings,
+    provider: 'kubernetes',
+    policy: { ...sandboxSettings.policy, pidsLimit: 300 },
+  });
+  const app = await renderApp({
+    route: page,
+    mock: { ...instanceAdmin, sandboxSettings: kubernetes },
+  });
+  const cap = await waitFor(() => field<HTMLInputElement>('Process cap of the workspace policy'));
+  expect(cap.readOnly).toBe(true);
+  expect(cap.value).toBe('300');
+  click(button('Remove the process cap'));
+  click(button('Save server limits'));
+  await waitFor(() => named('[role=status]', 'Server limits saved.') !== null);
+  expect(
+    app.requests.find(({ method, path }) => method === 'PUT' && path === SANDBOX_SETTINGS_ROUTE)
+      ?.body,
+  ).toEqual({ removePolicyPidsLimit: true });
+});
+
+it('reloads the settings when a fold meets a policy changed since the page was read', async () => {
+  let reads = 0;
+  await renderApp({
+    route: page,
+    mock: instanceAdmin,
+    respond: (request) => {
+      if (request.pathname !== SANDBOX_SETTINGS_ROUTE) return undefined;
+      if (request.method === 'PUT') {
+        return json(409, {
+          statusCode: 409,
+          error: 'Conflict',
+          message:
+            'The workspace policy changed since this page was read: reload it to see what applies now.',
+          code: 'sandbox_policy_changed',
+        });
+      }
+      reads += 1;
+      return json(200, sandboxSettings);
+    },
+  });
+  const toggle = await waitFor(() =>
+    document.querySelector<HTMLButtonElement>('form[aria-label="Project images"] [role=switch]'),
+  );
+  click(toggle);
+  click(button('Save project images'));
+  await waitFor(() =>
+    hasText(
+      'The workspace policy changed since this page was read: reload it to see what applies now.',
+    ),
+  );
+  await waitFor(() => reads >= 2);
 });

@@ -60,7 +60,13 @@ export default {
         if (!update.success) return error(400, 'Bad Request', update.error.message);
         // As the server does: settings saved, the disk cap kept in the policy,
         // and the policy's refinement of each setting the save folds cleared.
-        const { diskBytes, fold = [], ...settings } = update.data;
+        const {
+          diskBytes,
+          fold = [],
+          expected: _expected,
+          removePolicyPidsLimit,
+          ...settings
+        } = update.data;
         const saved = (key: (typeof fold)[number]) => fold.includes(key) && key in settings;
         return json(200, {
           ...current,
@@ -79,7 +85,10 @@ export default {
             allowDockerfileBuilds: saved('sandboxes.dockerfileBuilds')
               ? null
               : current.policy.allowDockerfileBuilds,
-            pidsLimit: saved('sandboxes.pidsLimit') ? null : current.policy.pidsLimit,
+            pidsLimit:
+              saved('sandboxes.pidsLimit') || removePolicyPidsLimit === true
+                ? null
+                : current.policy.pidsLimit,
             diskBytes: diskBytes === undefined ? current.policy.diskBytes : diskBytes,
           },
         });

@@ -364,6 +364,7 @@ it('old-shape saves keep the policy; fold saves make one place, tighter or expli
           'sandboxes.dockerfileBuilds': effective.dockerfileBuilds.value,
           'sandboxes.pidsLimit': effective.pidsLimit.value,
           fold: FOLD,
+          expected: view.policy,
         }),
       );
       expect(await enforced(), label).toEqual(before);
@@ -376,7 +377,12 @@ it('old-shape saves keep the policy; fold saves make one place, tighter or expli
       });
 
       // Fold with wider values: explicitly looser, exactly what was saved.
-      await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { ...wider, fold: FOLD, diskBytes: null });
+      await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+        ...wider,
+        fold: FOLD,
+        expected: (await read()).policy,
+        diskBytes: null,
+      });
       expect(await enforced(), label).toEqual({
         profile: 'standard',
         registries: [true, true, true],
@@ -449,6 +455,7 @@ it('commits a save whole or not at all: a refused policy part leaves the setting
       'sandboxes.idleStopMinutes': 7,
       'sandboxes.isolation': 'standard',
       fold: ['sandboxes.isolation'],
+      expected: before.policy,
     });
     expect(response.ok).toBe(false);
   } finally {
@@ -479,6 +486,7 @@ it('folds a process cap while a saved tier is above a ceiling lowered since', as
     await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
       'sandboxes.pidsLimit': 256,
       fold: ['sandboxes.pidsLimit'],
+      expected: { pidsLimit: 256 },
     }),
   );
   expect(saved.policy.pidsLimit).toBeNull();
@@ -498,4 +506,52 @@ it('refuses a disk cap the provider cannot enforce, and still removes one', asyn
   );
   expect(removed.policy.diskBytes).toBeNull();
   await test.api.json('PUT', `/api/organizations/${organizationId}/policies`, {});
+});
+
+it('refuses a fold made against a policy changed since the page read it', async () => {
+  const policyPath = `/api/organizations/${organizationId}/policies`;
+  await test.api.json('PUT', policyPath, {});
+  const shown = await read();
+  // Another administrator restricts the registries after the page was read.
+  await test.api.json('PUT', policyPath, { allowedImageRegistries: ['ghcr.io'] });
+  const stale = await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, {
+    'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.test'],
+    fold: ['sandboxes.imageRegistries'],
+    expected: shown.policy,
+  });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ code: 'sandbox_policy_changed' });
+  const after = await read();
+  expect(after.policy.allowedImageRegistries).toEqual(['ghcr.io']);
+  expect(after.values['sandboxes.imageRegistries']).toEqual(
+    shown.values['sandboxes.imageRegistries'],
+  );
+  // Against the policy as it is now, the fold goes through.
+  const fresh = SandboxSettingsViewSchema.parse(
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, {
+      'sandboxes.imageRegistries': ['ghcr.io', 'registry.example.test'],
+      fold: ['sandboxes.imageRegistries'],
+      expected: after.policy,
+    }),
+  );
+  expect(fresh.policy.allowedImageRegistries).toBeNull();
+  // A fold must say what it saw.
+  const blind = await test.api.request('PUT', SANDBOX_SETTINGS_ROUTE, {
+    'sandboxes.isolation': 'standard',
+    fold: ['sandboxes.isolation'],
+  });
+  expect(blind.status).toBe(400);
+  await test.api.json('PUT', policyPath, {});
+});
+
+it('removes a process cap of the policy without setting the server one', async () => {
+  const policyPath = `/api/organizations/${organizationId}/policies`;
+  await test.api.json('PUT', policyPath, { sandboxResources: { pidsLimit: 300 } });
+  const before = await read();
+  const removed = SandboxSettingsViewSchema.parse(
+    await test.api.json('PUT', SANDBOX_SETTINGS_ROUTE, { removePolicyPidsLimit: true }),
+  );
+  expect(removed.policy.pidsLimit).toBeNull();
+  expect(removed.values['sandboxes.pidsLimit']).toBe(before.values['sandboxes.pidsLimit']);
+  await test.api.json('PUT', policyPath, {});
 });

@@ -5,6 +5,7 @@ import {
   type InstallationSettings,
   type Me,
   type OrganizationPolicy,
+  SANDBOX_FOLD_REFINEMENTS,
   type SandboxFoldableKey,
   type SandboxPolicyRefinements,
   StoredOrganizationPolicySchema,
@@ -259,7 +260,15 @@ export async function readPolicyRefinements(db: DbOrTx): Promise<SandboxPolicyRe
     .select('policy')
     .orderBy('is_default', 'desc')
     .executeTakeFirst();
-  const policy = row === undefined ? {} : StoredOrganizationPolicySchema.parse(row.policy);
+  return refinementsOf(row === undefined ? {} : StoredOrganizationPolicySchema.parse(row.policy));
+}
+
+/**
+ * Gives what a policy adds on top of the server's sandbox settings.
+ * @param policy - The policy, as stored.
+ * @returns Its refinements; null (or false) where it sets nothing.
+ */
+export function refinementsOf(policy: OrganizationPolicy): SandboxPolicyRefinements {
   return {
     requireHardenedSandbox: policy.requireHardenedSandbox === true,
     allowedImageRegistries: policy.allowedImageRegistries ?? null,
@@ -267,6 +276,35 @@ export async function readPolicyRefinements(db: DbOrTx): Promise<SandboxPolicyRe
     pidsLimit: policy.sandboxResources?.pidsLimit ?? null,
     diskBytes: policy.sandboxResources?.diskBytes ?? null,
   };
+}
+
+/**
+ * Refuses a fold made against a policy that changed since the page read it:
+ * the refinement of each folded setting must be the one the page showed
+ * (`expected`), or the save would clear a restriction nobody saw.
+ *
+ * @remarks
+ * Called on the policy read under its lock, inside the save's transaction.
+ * @param current - The policy as stored now.
+ * @param update - The save.
+ * @throws HttpException 409 `sandbox_policy_changed`.
+ */
+export function requireExpectedRefinements(
+  current: OrganizationPolicy,
+  update: SandboxSettingsUpdate,
+): void {
+  const now = refinementsOf(current);
+  const changed = (update.fold ?? []).some((key) => {
+    const field = SANDBOX_FOLD_REFINEMENTS[key];
+    return JSON.stringify(now[field]) !== JSON.stringify(update.expected?.[field] ?? null);
+  });
+  if (changed) {
+    throw apiError(
+      409,
+      'The workspace policy changed since this page was read: reload it to see what applies now.',
+      { code: 'sandbox_policy_changed' },
+    );
+  }
 }
 
 /**
@@ -289,7 +327,9 @@ export function withOneHome(
   if (folded('sandboxes.imageRegistries')) delete next.allowedImageRegistries;
   if (folded('sandboxes.dockerfileBuilds')) delete next.allowDockerfileBuilds;
   const resources = { ...next.sandboxResources };
-  if (folded('sandboxes.pidsLimit')) delete resources.pidsLimit;
+  if (folded('sandboxes.pidsLimit') || update.removePolicyPidsLimit === true) {
+    delete resources.pidsLimit;
+  }
   if (update.diskBytes !== undefined) {
     if (update.diskBytes === null) delete resources.diskBytes;
     else resources.diskBytes = update.diskBytes;
@@ -331,13 +371,18 @@ export async function sandboxSettingsView(
   provider: string,
   canManage: boolean,
 ): Promise<SandboxSettingsView> {
-  return view(
-    await readEffective(db, config),
-    await readPolicyRefinements(db),
-    config,
-    provider,
-    canManage,
-  );
+  // The settings and the policy from one snapshot: the page never shows a
+  // combination that was never in effect (a fold commits both at once).
+  const read = async (tx: DbOrTx) =>
+    view(
+      await readEffective(tx, config),
+      await readPolicyRefinements(tx),
+      config,
+      provider,
+      canManage,
+    );
+  if (db.isTransaction) return read(db);
+  return db.transaction().setIsolationLevel('repeatable read').execute(read);
 }
 
 /**

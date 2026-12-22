@@ -145,10 +145,26 @@ export type SandboxFoldableKey = (typeof SANDBOX_FOLDABLE_KEYS)[number];
  * disk cap of one sandbox, kept in the policy (null removes it); a provider
  * that cannot enforce it refuses a value.
  */
-export const SandboxSettingsUpdateSchema = SandboxSettingValuesSchema.partial().extend({
-  fold: z.array(z.enum(SANDBOX_FOLDABLE_KEYS)).max(SANDBOX_FOLDABLE_KEYS.length).optional(),
-  diskBytes: z.int().positive().nullable().optional(),
-});
+export const SandboxSettingsUpdateSchema = SandboxSettingValuesSchema.partial()
+  .extend({
+    fold: z.array(z.enum(SANDBOX_FOLDABLE_KEYS)).max(SANDBOX_FOLDABLE_KEYS.length).optional(),
+    /**
+     * The policy refinements the page showed, for the settings it folds: the
+     * server compares them under the policy lock and refuses the save (409
+     * `sandbox_policy_changed`) when the policy changed since.
+     */
+    expected: z.lazy(() => SandboxPolicyRefinementsSchema.partial()).optional(),
+    diskBytes: z.int().positive().nullable().optional(),
+    /**
+     * Removes the policy's process cap without setting the server's (a
+     * provider that cannot enforce one refuses sessions while it is set).
+     */
+    removePolicyPidsLimit: z.literal(true).optional(),
+  })
+  .refine((update) => (update.fold ?? []).length === 0 || update.expected !== undefined, {
+    error: 'A save that folds a policy restriction says which one it saw (expected)',
+    path: ['expected'],
+  });
 
 /** A change of sandbox settings, see {@link SandboxSettingsUpdateSchema}. */
 export type SandboxSettingsUpdate = z.infer<typeof SandboxSettingsUpdateSchema>;
@@ -233,3 +249,11 @@ export function effectiveSandboxControls(
         : { value: pids, source: 'server' },
   };
 }
+
+/** The policy refinement each foldable setting replaces. */
+export const SANDBOX_FOLD_REFINEMENTS = {
+  'sandboxes.isolation': 'requireHardenedSandbox',
+  'sandboxes.imageRegistries': 'allowedImageRegistries',
+  'sandboxes.dockerfileBuilds': 'allowDockerfileBuilds',
+  'sandboxes.pidsLimit': 'pidsLimit',
+} as const satisfies Record<SandboxFoldableKey, keyof SandboxPolicyRefinements>;

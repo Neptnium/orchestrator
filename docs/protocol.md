@@ -8644,7 +8644,12 @@ size tiers of the organization's policy. Schemas:
   `sandboxes.dockerfileBuilds`, `sandboxes.pidsLimit`) whose policy
   refinement it also removes, so the value saved is the value in effect
   (the page sends it for the control it saves, and says before saving when
-  that is looser than the policy). `diskBytes` (null removes it) sets the
+  that is looser than the policy). A fold carries `expected`, the
+  refinements the page showed: checked under the policy lock, a policy
+  changed since answers 409 `sandbox_policy_changed` (the page reloads).
+  `removePolicyPidsLimit: true` removes the policy's process cap without
+  setting the server's (on Kubernetes, which cannot enforce one).
+  `diskBytes` (null removes it) sets the
   policy's disk cap; a provider that cannot enforce one answers 400
   `sandbox_disk_cap_unsupported` to a value. The settings and the policy
   part are written in one transaction, through the policy's own save (its
@@ -8668,7 +8673,8 @@ size tiers of the organization's policy. Schemas:
   `allowDockerfileBuilds`, and the caps `pidsLimit` and `diskBytes` of
   `sandboxResources`), and `disk` whether the provider enforces a disk cap
   (`capped`, Kubernetes with volume quotas) and the volume that bounds it.
-  The page shows the value in effect of each control
+  The settings and the policy are read in one snapshot. The page shows the
+  value in effect of each control
   (`effectiveSandboxControls`: the rule provisioning enforces).
 - `PUT /api/organizations/:id/policies/sandbox-size`
   (`organization.policies.manage`, resolver `organization`), body

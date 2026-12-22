@@ -37,6 +37,7 @@ import {
   requireIsolationPrerequisites,
   sandboxSettingsView,
   requireDiskCapSupported,
+  requireExpectedRefinements,
   withOneHome,
   writeSandboxSettings,
 } from './sandbox-settings.js';
@@ -265,7 +266,13 @@ export class AdminSandboxesService {
     update: SandboxSettingsUpdate,
   ): Promise<string[] & { organizationId: string | null }> {
     const none = Object.assign([] as string[], { organizationId: null });
-    if ((update.fold ?? []).length === 0 && update.diskBytes === undefined) return none;
+    if (
+      (update.fold ?? []).length === 0 &&
+      update.diskBytes === undefined &&
+      update.removePolicyPidsLimit !== true
+    ) {
+      return none;
+    }
     const row = await tx
       .selectFrom('organizations')
       .select(['id', 'policy'])
@@ -278,7 +285,16 @@ export class AdminSandboxesService {
       (field) => JSON.stringify(stored[field]) !== JSON.stringify(next[field]),
     );
     if (fields.length === 0) return none;
-    await this.policies.replace(user, null, (current) => withOneHome(current, update), tx);
+    await this.policies.replace(
+      user,
+      null,
+      (current) => {
+        // Under the policy lock: what the page showed must still be so.
+        requireExpectedRefinements(current, update);
+        return withOneHome(current, update);
+      },
+      tx,
+    );
     return Object.assign([...fields] as string[], { organizationId: row.id });
   }
 

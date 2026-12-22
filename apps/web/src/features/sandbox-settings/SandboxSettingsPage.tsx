@@ -19,7 +19,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { type ReactNode, type SubmitEvent, useId, useState } from 'react';
-import { errorMessage } from '../../lib/http';
+import { ApiRequestError, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { InheritedField } from '../../ui/InheritedField';
 import { Pill } from '../../ui/Pill';
@@ -452,6 +452,13 @@ type ServerDraft = Partial<Record<SandboxSettingKey, string>>;
  */
 const DISK = 'policy.diskBytes' as SandboxSettingKey;
 
+/**
+ * The removal of the workspace policy's process cap, where the provider
+ * cannot enforce one (Kubernetes): edited like a setting, sent as
+ * `removePolicyPidsLimit`.
+ */
+const PIDS_CAP = 'policy.pidsLimit' as SandboxSettingKey;
+
 /** The least processes the server setting accepts (`sandboxes.pidsLimit`). */
 const PIDS_SETTING_MIN = 16;
 
@@ -657,6 +664,8 @@ interface ServerFields {
   disk: () => ReactNode;
   /** Where the provider cannot enforce it: the action that removes it. */
   removeDisk: () => ReactNode;
+  /** Where the provider cannot enforce one: the policy's process cap, and its removal. */
+  policyPidsCap: () => ReactNode;
 }
 
 function ServerLimitsCard({ view }: { view: SandboxSettingsView }) {
@@ -678,6 +687,9 @@ function ServerLimitsCard({ view }: { view: SandboxSettingsView }) {
             field.number('sandboxes.pidsLimit', 'Processes in one sandbox', '1')}
           {disk && field.disk()}
           {disk && field.removeDisk()}
+          {view.provider === 'kubernetes' &&
+            view.policy.pidsLimit !== null &&
+            field.policyPidsCap()}
         </>
       )}
     />
@@ -719,6 +731,10 @@ function ServerCard({
     },
     onError: (error) => {
       setFeedback({ error: true, message: errorMessage(error) });
+      // The policy changed since this page was read: show what applies now.
+      if (error instanceof ApiRequestError && error.status === 409) {
+        void client.invalidateQueries({ queryKey: sandboxSettingsKeys.settings });
+      }
     },
   });
   const formId = useId();
@@ -760,14 +776,16 @@ function ServerCard({
     const fold = SANDBOX_FOLDABLE_KEYS.filter(
       (key) => changed.includes(key) && !(key === 'sandboxes.pidsLimit' && legacyPidsCap(view)),
     );
-    return fold.length === 0 ? update : { ...update, fold };
+    // A fold says which restrictions it saw: the server refuses it if the
+    // policy changed since.
+    return fold.length === 0 ? update : { ...update, fold, expected: view.policy };
   };
   const preview = describe();
   const warnings = typeof preview === 'string' ? [] : loosened(view, preview);
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const changed = all.filter((key) => edited.has(key));
-    if (changed.length === 0 && !edited.has(DISK)) {
+    if (changed.length === 0 && !edited.has(DISK) && !edited.has(PIDS_CAP)) {
       setFeedback({ error: false, message: 'Nothing to save.' });
       return;
     }
@@ -785,6 +803,7 @@ function ServerCard({
       }
       update.diskBytes = text === '' ? null : Math.round(gib * GIB);
     }
+    if (edited.has(PIDS_CAP)) update.removePolicyPidsLimit = true;
     setFeedback(null);
     save.mutate(update);
   };
@@ -931,6 +950,30 @@ function ServerCard({
           set(DISK, event.target.value);
         }}
       />
+    ),
+    policyPidsCap: () => (
+      <div key={PIDS_CAP} className="flex flex-col gap-1 py-2.5">
+        <TextField
+          type="number"
+          label="Process cap of the workspace policy"
+          readOnly
+          value={edited.has(PIDS_CAP) ? '' : String(view.policy.pidsLimit)}
+          placeholder="Removed when saved"
+          hint="Kubernetes cannot enforce a process cap per sandbox, and sessions are refused while one is set: remove it."
+        />
+        {view.canManage && !edited.has(PIDS_CAP) && (
+          <Button
+            variant="ghost"
+            touchTarget
+            className="self-start"
+            onClick={() => {
+              set(PIDS_CAP, 'remove');
+            }}
+          >
+            Remove the process cap
+          </Button>
+        )}
+      </div>
     ),
     removeDisk: () =>
       !view.disk.capped && view.canManage && (value(DISK) ?? '') !== '' ? (
