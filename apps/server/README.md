@@ -270,9 +270,9 @@ the request and cursor tables, and per-session worker start and redaction state.
 - **Effects.** `create_worker` goes through `SessionsService.create` like
   "+ Task", with the orchestrator session as parent, an approval mode capped
   to the orchestrator's own, and the first prompt stored in the same
-  transaction. The selected image must be in
-  `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES`, a comma-separated list of exact
-  image references configured on the server. It defaults to empty. If the
+  transaction. The selected image is refused when its runner's last hello
+  lacked `orchestrator.prompts` (remembered per configured image in
+  `runner_image_capabilities`); an image never seen starts once. If the
   connected runner lacks `orchestrator.prompts` or rejects that command, the
   server fails the worker and releases its sandbox slot. `message_worker`
   stores a `session.prompt` whose source is the orchestrator. `stop_worker`

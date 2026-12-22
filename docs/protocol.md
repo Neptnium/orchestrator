@@ -6962,10 +6962,17 @@ one-hour fallback. An idle turn with only informational reports still sends
 the ordinary worker-waiting notice. The prompt and delivery receipts commit
 together, and a pending prompt can wake a sleeping orchestrator sandbox.
 
-`ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES=auto` is the default in the server,
-Compose and Helm. It allows the configured default sandbox and agents images.
-Use a comma-separated image allowlist for custom runners. Delivery still
-requires the receiving runner to announce the feature.
+Before `create_worker` starts a worker, the server checks what the runner of
+the worker's configured sandbox image announced at its last hello: the
+server stores each hello's capabilities per image reference
+(`runner_image_capabilities`, only for sandboxes that run the configured
+image, not a project image; the last hello wins). An image whose last
+announcement lacks `orchestrator.prompts` is refused (`unsupported`). An
+image no runner has announced yet is started once and learned: delivery
+still requires the receiving runner to announce the feature, and a refused
+first prompt fails the worker with a notice to the orchestrator. The former
+`ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES` allowlist is ignored, with one
+warning at start-up.
 
 ## Live browser
 

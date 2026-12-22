@@ -215,8 +215,6 @@ spec:
               value: "registry.example.com/orch/sandbox:0.1.0"
             - name: ORCH_SANDBOX_AGENTS_IMAGE
               value: "registry.example.com/orch/sandbox-agents:0.1.0"
-            - name: ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES
-              value: "auto"
             - name: ORCH_SANDBOX_CPUS
               value: "2"
             - name: ORCH_SANDBOX_MEMORY_MB

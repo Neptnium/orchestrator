@@ -11,7 +11,6 @@ import {
 import {
   CreateSessionRequestSchema,
   decideOrchestratorTool,
-  decideWorkerPromptSupport,
   MAX_ORCHESTRATOR_ERROR_MESSAGE_LENGTH,
   MAX_ORCHESTRATOR_LIVE_WORKERS,
   MAX_ORCHESTRATOR_OUTPUT_EVENTS,
@@ -46,6 +45,11 @@ import { toSessionSummary } from '../sessions/mappers.js';
 import { selectSessions, type SessionSummaryRow } from '../sessions/session-query.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { ORCHESTRATOR_PROMPTS_CAPABILITY } from './orchestrator-prompts.js';
+import {
+  decideImagePromptSupport,
+  readRunnerImageCapabilities,
+  RETIRED_PROMPT_RUNNER_IMAGES_WARNING,
+} from './runner-image-capabilities.js';
 
 /** A tool request that changes something: idempotent by request id. */
 type MutatingRequest = Extract<
@@ -184,6 +188,8 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('orchestrator-tools');
+    if (config.sandbox.retiredPromptRunnerImagesSet)
+      this.logger.warn(RETIRED_PROMPT_RUNNER_IMAGES_WARNING);
   }
 
   /**
@@ -480,6 +486,11 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     if (!body.success) throw new ToolRefusal('invalid_request');
     // Set by the `after` hook, in the transaction that stores it.
     const answer: { result: OrchestratorToolResult | null } = { result: null };
+    // What the runners of the configured images announced at their last hello.
+    const announced = await readRunnerImageCapabilities(this.db, [
+      this.config.sandbox.image,
+      this.config.sandbox.agentsImage,
+    ]);
     try {
       const choice = createWorkerChoice(request, caller.approval_mode);
       await this.sessions.create({ id: caller.owner_id }, body.data, choice, {
@@ -514,13 +525,10 @@ export class OrchestratorToolsService implements OnModuleDestroy {
             throw new ToolRefusal('driver_unavailable', availability?.reason ?? undefined);
           }
           const image = sandboxImageForDriver(this.config, driver);
-          const capabilities = this.config.sandbox.orchestratorPromptRunnerImages.has(image)
-            ? [ORCHESTRATOR_PROMPTS_CAPABILITY]
-            : undefined;
-          if (!decideWorkerPromptSupport(capabilities).allowed) {
+          if (!decideImagePromptSupport(announced.get(image)).allowed) {
             throw new ToolRefusal(
               'unsupported',
-              'The selected runner image is not configured for orchestrator prompts.',
+              `The runner of the sandbox image ${image} did not announce orchestrator prompt support when it last connected. Use an image whose runner supports them.`,
             );
           }
         },

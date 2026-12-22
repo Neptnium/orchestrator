@@ -1613,6 +1613,7 @@ export interface Database extends NotificationTables {
   sandbox_environment_redactions: SandboxEnvironmentRedactionsTable;
   organization_secrets: OrganizationSecretsTable;
   project_sandbox_registry_credentials: ProjectSandboxRegistryCredentialsTable;
+  runner_image_capabilities: RunnerImageCapabilitiesTable;
   cues: CuesTable;
   audit_events: AuditEventsTable;
   artifact_comment_threads: ArtifactCommentThreadsTable;
@@ -1731,4 +1732,13 @@ export interface ArtifactPublicationsTable {
   token_hash: string;
   views: Generated<number>;
   last_viewed_at: NullableTimestamp;
+}
+
+/** What the runner of a sandbox image announced at its last hello (`runnerConnected`). */
+export interface RunnerImageCapabilitiesTable {
+  /** Configured image reference (`sandboxes.image`), not a resolved digest. */
+  image: string;
+  /** Capabilities of the last hello of a sandbox running this image. */
+  capabilities: string[];
+  announced_at: GeneratedTimestamp;
 }

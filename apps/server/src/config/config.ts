@@ -251,7 +251,8 @@ const ConfigSchema = z.object({
     )
     .pipe(z.array(SandboxRegistrySchema)),
   ORCH_SANDBOX_DOCKERFILE_BUILDS: bool.default(false),
-  ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default('auto'),
+  // Retired: ignored with a warning (the server learns the capability per image).
+  ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: optional(z.string()),
   CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   OPENAI_API_KEY: z.string().min(1).optional(),
@@ -564,8 +565,12 @@ export interface AppConfig {
     allowedRegistries: ReadonlySet<string>;
     /** Whether admins may opt their projects into repository Dockerfile builds. */
     dockerfileBuilds: boolean;
-    /** Images whose runners are configured to support orchestrator prompt sources. */
-    orchestratorPromptRunnerImages: ReadonlySet<string>;
+    /**
+     * Whether the retired `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES` is set: it is
+     * ignored (the capability is learned per image, `runner_image_capabilities`)
+     * and the orchestrator tools warn once at start.
+     */
+    retiredPromptRunnerImagesSet: boolean;
     cpus: number;
     memoryBytes: number;
     /** Hard CPU and memory maximum for live resize requests. */
@@ -932,13 +937,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       allowedRegistries: new Set(c.ORCH_SANDBOX_ALLOWED_REGISTRIES),
       dockerfileBuilds: c.ORCH_SANDBOX_DOCKERFILE_BUILDS,
       agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
-      orchestratorPromptRunnerImages: new Set(
-        c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES === 'auto'
-          ? [c.ORCH_SANDBOX_AGENTS_IMAGE, c.ORCH_SANDBOX_IMAGE]
-          : c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES.split(',')
-              .map((image) => image.trim())
-              .filter(Boolean),
-      ),
+      retiredPromptRunnerImagesSet: c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES !== undefined,
       cpus: c.ORCH_SANDBOX_CPUS,
       memoryBytes: baseline.memoryBytes,
       resourceMax,

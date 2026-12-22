@@ -88,6 +88,7 @@ import { readRestartContext } from '../orchestrator/restart-context.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
 import { RunnerTls } from '../runner-tls/runner-tls.service.js';
+import { recordRunnerImageCapabilities } from '../orchestrator/runner-image-capabilities.js';
 import {
   createSandbox,
   incompatibleSandboxImageMessage,
@@ -2476,7 +2477,7 @@ export class SandboxesService {
         .where('id', '=', sandboxId)
         .where('generation', '=', grant.generation)
         .where('status', 'in', RUNNER_STATUSES)
-        .returning('id')
+        .returning(['id', 'image', 'image_source'])
         .executeTakeFirst();
       if (sandbox === undefined) return false;
       await lockRunnerTokens(tx, sandboxId);
@@ -2490,6 +2491,10 @@ export class SandboxesService {
         .where('role', '=', 'worker')
         .where('status', 'not in', TERMINAL_STATUSES)
         .execute();
+      // Learned per configured image for the orchestrator's pre-start check.
+      if (sandbox.image_source === null) {
+        await recordRunnerImageCapabilities(tx, sandbox.image, capabilities);
+      }
       return true;
     });
     if (connected) {

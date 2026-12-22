@@ -190,7 +190,8 @@
           "type": "string"
         },
         "orchestratorPromptRunnerImages": {
-          "type": "string"
+          "type": "string",
+          "description": "Deprecated and ignored: the server learns per image whether its runner supports orchestrator prompts. Accepted so existing values files still validate."
         },
         "agentsImage": {
           "type": "string"
