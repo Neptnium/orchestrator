@@ -81,7 +81,8 @@ others. The steps that need it:
 - ["Require an approved review" removed](#require-an-approved-review-removed);
 - [Web Push key](#web-push-key);
 - [Limits running at once](#limits-running-at-once);
-- [Sandboxes page: one place for isolation, images and caps](#sandboxes-page-one-place-for-isolation-images-and-caps).
+- [Sandboxes page: one place for isolation, images and caps](#sandboxes-page-one-place-for-isolation-images-and-caps);
+- refusals in the Auto approval mode: a runner of this version must not reach a server of the previous one, which does not know its `action.refused` event and would refuse the runner's events from there on.
 
 Each of these sections says what a server of the previous version would do
 if it still ran. A single Compose or Helm server has nothing to do: it
