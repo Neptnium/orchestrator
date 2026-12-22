@@ -173,6 +173,13 @@ export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
   comments: z.array(TrackerIssueCommentSchema).max(MAX_ISSUE_DOCUMENT_COMMENTS),
   /** Comments the tracker has in all; null when it does not say. */
   commentCount: z.int().min(0).nullable(),
+  /**
+   * True when no source control connection serves the repository and the
+   * server read it anonymously, as anyone may read a public repository: the
+   * view is read-only (no comment, review or merge). Absent otherwise, and
+   * from older servers.
+   */
+  publicRead: z.literal(true).optional(),
   /** When the server read it from the tracker (reads are cached briefly). */
   readAt: TimestampSchema,
 });

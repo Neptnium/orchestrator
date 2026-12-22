@@ -160,6 +160,7 @@ const MAX_ERASED_TOKENS = 64;
 export class GitCredentialBroker {
   private held: HeldCredential | null = null;
   private denial: GitCredentialError['reason'];
+  private refusal: GitCredentialErrorCode | undefined;
   /** SHA-256 of tokens git erased, oldest first. */
   private readonly erased: string[] = [];
   /** Operations whose next request must be fresh (after an eviction). */
@@ -187,6 +188,15 @@ export class GitCredentialBroker {
    */
   get denialReason(): GitCredentialError['reason'] {
     return this.denial;
+  }
+
+  /**
+   * The server's code for the session's last refused request (a code only,
+   * never the server's text), for the provider CLI's message.
+   * @returns The code, if the last request was refused and no newer one succeeded.
+   */
+  get refusalCode(): GitCredentialErrorCode | undefined {
+    return this.refusal;
   }
 
   /**
@@ -218,6 +228,7 @@ export class GitCredentialBroker {
   clear(): void {
     this.held = null;
     this.denial = undefined;
+    this.refusal = undefined;
     this.inflight.clear();
     this.generation += 1;
     this.cancel.abort();
@@ -307,6 +318,7 @@ export class GitCredentialBroker {
   ): Promise<HeldCredential | null> {
     const { log } = this.options;
     this.denial = undefined;
+    this.refusal = undefined;
     const requestId = randomUUID();
     const fresh = this.freshNext.has(operation);
     const generation = this.generation;
@@ -358,6 +370,7 @@ export class GitCredentialBroker {
         this.denial = parsed.data.reason;
       // An answer without an error body (a server without the route): not configured.
       const code: GitCredentialErrorCode = parsed.success ? parsed.data.code : 'not_configured';
+      if (generation === this.generation) this.refusal = code;
       log.warn('Git credential refused', { requestId, operation, status, code, fresh });
       return null;
     }
@@ -390,6 +403,7 @@ export class GitCredentialBroker {
     }
     this.freshNext.delete(operation);
     this.denial = undefined;
+    this.refusal = undefined;
     this.held = { repoUrl, operation, expiresAt, username, token };
     log.info('Git credential received', { requestId, operation, fresh, expiresAt });
     return this.held;

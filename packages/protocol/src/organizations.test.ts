@@ -110,8 +110,17 @@ it('explains how to link workspace files, pull requests and issues in each role'
 
     Link workspace files with their full path from the workspace root, for example \`[background.lua](lua/impl/background.lua)\` or \`lua/impl/background.lua:42\`. The link text may be just the file name.
 
-    Use the full URL to open a pull request or issue in the user’s app, for example \`https://github.com/<owner>/<repo>/pull/<n>\` or \`https://github.com/<owner>/<repo>/issues/<n>\`."
+    To show a pull request, merge request or issue, write its full URL, for example \`https://github.com/<owner>/<repo>/pull/<n>\` or \`https://gitlab.com/<group>/<project>/-/issues/<n>\`: the app turns it into a link that opens it inside the app. This only links to it; it creates nothing."
   `);
+});
+
+it('says how the provider CLIs reach the session repositories and open its pull request', () => {
+  for (const role of ['orchestrator', 'worker', 'reviewer'] as const) {
+    const text = builtInAgentInstructions(role);
+    expect(text).toContain('`gh` and `glab` have temporary read access');
+    expect(text).toContain('--repo <owner>/<repo>');
+    expect(text).toContain('`gh pr create`');
+  }
 });
 
 const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';

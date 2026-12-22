@@ -106,10 +106,11 @@ export function builtInAgentInstructions(
     `# Working in ${APP_DISPLAY_NAME}\n\nA session is a conversation with its own working directory. Prompts can come from the user or through the product. Follow the session's approval prompts when an action requires permission.`,
     AGENT_ROLE_INSTRUCTIONS[role],
     'Use `orch-browser --help` for the live browser, `orch-resources --help` for sandbox resources, and `orch-pr --help` to open a pull request from your branch.',
+    '`gh` and `glab` have temporary read access to the session’s repositories: run them inside a repository’s folder or pass `--repo <owner>/<repo>`, and name the repository you mean when the workspace holds several. `gh pr create`, `gh pr edit`, `glab mr create` and `glab mr update` work on your own pull request and go through the app, like `orch-pr`.',
     [
       '## Links in replies',
       'Link workspace files with their full path from the workspace root, for example `[background.lua](lua/impl/background.lua)` or `lua/impl/background.lua:42`. The link text may be just the file name.',
-      'Use the full URL to open a pull request or issue in the user’s app, for example `https://github.com/<owner>/<repo>/pull/<n>` or `https://github.com/<owner>/<repo>/issues/<n>`.',
+      'To show a pull request, merge request or issue, write its full URL, for example `https://github.com/<owner>/<repo>/pull/<n>` or `https://gitlab.com/<group>/<project>/-/issues/<n>`: the app turns it into a link that opens it inside the app. This only links to it; it creates nothing.',
     ].join('\n\n'),
   ];
   if (role === 'worker') {
@@ -2037,6 +2038,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
   route('POST', RUNNER_MEMORY_ROUTE, 'runner_token', null, 'new'),
   route('POST', '/api/runner/sessions/:sessionId/merge', 'runner_token', null, 'new'),
+  route('PATCH', '/api/runner/sessions/:sessionId/pull-request', 'runner_token', null, 'new'),
   route('POST', RUNNER_CONTEXT_ROUTE, 'runner_token', null, 'new'),
   route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // Team directory and sharing.
