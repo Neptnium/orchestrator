@@ -234,6 +234,26 @@ To go back to an earlier version, restore the backup taken before the
 upgrade, as for any downgrade: an earlier server reads the variables again and
 does not expect the imported rows.
 
+## Approvals to merge per team removed
+
+The approvals a merge needs are now the organization's number
+(**Settings → Policies**) and the project's own number (project settings),
+the larger of the two. The number per team, which applied to every project a
+team was granted on, is gone.
+
+So that no project needs fewer approvals after the upgrade, the migration
+`remove-team-approvals` first gives each project, as its own number, the
+highest number of the teams granted on it, when that is more than the project
+already asks for. A project whose teams asked for 3 keeps needing 3: you now
+find that 3 in the project's settings, where its administrators can change
+it. Projects without a team number are untouched. The migration writes no
+audit event.
+
+What changes afterwards: granting a team on a project no longer raises the
+approvals that project needs, and a team's number is no longer shown on the
+Policies page or in the inheritance card. Set the number on the project, or
+on the organization for all of them.
+
 ## Upgrading to one organization per deployment
 
 Schedule a maintenance window, stop all old server replicas, and take a
