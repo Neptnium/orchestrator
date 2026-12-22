@@ -2,9 +2,10 @@
 // written by the runner): an audit event, a warning in the server log, and
 // one notification per short window that counts a burst.
 import { randomUUID } from 'node:crypto';
-import type { EventBody, Me } from '@app/protocol';
+import type { EventBody, Me, SessionEvent } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { JsonLogger } from '../src/common/logger.js';
+import { waitFor } from './harness.js';
 import {
   attach,
   createSession,
@@ -155,4 +156,40 @@ it('notifies a request the agent asks about, even one the fixed Auto rule would 
   // With it, the person answers: notified.
   await runner.emit(session.id, command.nextSeq + 5, [edit(2), request(2, true)]);
   expect(await needsInput()).toHaveLength(1);
+});
+
+it('counts refusals delivered together after a reconnect, whatever their time', async () => {
+  const session = await createSession(test.api, { name: 'late' });
+  const { runner, command } = await attach(test, session, ['approval_modes']);
+  await runner.emit(session.id, command.nextSeq, [
+    ...READY,
+    { type: 'turn.started', payload: { turnId: 'turn-1' } },
+  ]);
+  // Stamped ten minutes ago, received now (a runner that reconnects).
+  const at = Date.now() - 10 * 60_000;
+  const start = command.nextSeq + 3;
+  const bodies: EventBody[] = [1, 2, 3].map((n) => ({
+    type: 'action.refused',
+    payload: { turnId: 'turn-1', toolCallId: `call-${String(n)}`, reason: 'Deletes the disk' },
+  }));
+  const events: SessionEvent[] = bodies.map((body, index) => ({
+    ...body,
+    seq: start + index,
+    ts: new Date(at + index * 100).toISOString(),
+  }));
+  runner.send({ type: 'events', sessionId: session.id, events });
+  const last = start + events.length - 1;
+  await waitFor(
+    () => ((runner.acked.get(session.id) ?? 0) >= last ? true : undefined),
+    'ack of the late refusals',
+  );
+  const rows = await test.db
+    .selectFrom('notifications')
+    .select('description')
+    .where('session_id', '=', session.id)
+    .where('type', '=', 'action_blocked')
+    .execute();
+  expect(rows).toEqual([
+    { description: 'In Auto, the agent refused 3 actions it judged dangerous.' },
+  ]);
 });

@@ -47,7 +47,8 @@ export interface NotificationTables {
     dedupe_key: string;
     /**
      * For `needs_input`: seq of the request that raised it. The unread alert
-     * stands for the requests opened from there on (SEC-09). Null for other
+     * stands for the requests opened from there on (SEC-09). For
+     * `action_blocked`: seq of the first refusal it counts. Null for other
      * types and older alerts.
      */
     request_seq: ColumnType<number | null, number | null | undefined, number | null>;

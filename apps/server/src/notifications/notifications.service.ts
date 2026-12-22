@@ -74,7 +74,10 @@ export interface RaiseNotification {
       >
     | { type: 'needs_input' }
     | { type: 'action_blocked'; count: number };
-  /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
+  /**
+   * The alert's anchor: for `needs_input`, seq of the `permission.requested`
+   * that raises it; for `action_blocked`, seq of the first refusal it counts.
+   */
   requestSeq?: number;
   pullRequest?: NonNullable<Notification['pullRequest']>;
 }
@@ -269,13 +272,19 @@ export class NotificationsService {
   /**
    * Tells the session's owner that, in Auto, the agent refused an action it
    * judged dangerous (`action.refused`): one notification per session and
-   * {@link ACTION_BLOCKED_WINDOW_MS}, which counts the refusals of its window.
+   * {@link ACTION_BLOCKED_WINDOW_MS}, which counts the refusals since it was
+   * raised.
    *
    * @remarks
-   * The first refusal of a window raises the notification, delivered as any
-   * other (in the app, chat and push). A later one in the same window does
-   * not notify again: it updates that notification's count, and marks it
-   * unread again.
+   * Called once per newly stored refusal (a re-delivered event is skipped
+   * before). The first refusal raises the notification, delivered as any
+   * other (in the app, chat and push), anchored on its seq
+   * (`request_seq`). While that notification is younger than the window, by
+   * the server's clock alone (its `created_at` against now), a later
+   * refusal delivers nothing new: the notification counts the refusals from
+   * its anchor to this one, by seq, and is marked unread again. No
+   * timestamp of the runner is involved, so refusals delivered together
+   * after a reconnect are all counted.
    *
    * @param tx - Transaction holding the session row, after the event was appended.
    * @param session - The session.
@@ -287,37 +296,51 @@ export class NotificationsService {
     session: SessionRow,
     event: Extract<SessionEvent, { type: 'action.refused' }>,
   ): Promise<boolean> {
-    // The server's clock, as `created_at` of the stored events.
-    const window = Math.floor(Date.now() / ACTION_BLOCKED_WINDOW_MS);
-    const since = new Date(window * ACTION_BLOCKED_WINDOW_MS);
+    const open = await tx
+      .selectFrom('notifications')
+      .select(['id', 'request_seq'])
+      .where('user_id', '=', session.owner_id)
+      .where('session_id', '=', session.id)
+      .where('type', '=', 'action_blocked')
+      .where(
+        'created_at',
+        '>',
+        sql<Date>`clock_timestamp() - make_interval(secs => ${ACTION_BLOCKED_WINDOW_MS / 1000})`,
+      )
+      .orderBy('created_at', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (open === undefined || open.request_seq === null) {
+      const raised = await this.raise(
+        {
+          sessionId: session.id,
+          subject: { type: 'action_blocked', count: 1 },
+          dedupeKey: `${session.id}:action_blocked:${String(event.seq)}`,
+          requestSeq: event.seq,
+        },
+        tx,
+      );
+      return raised !== null;
+    }
     const counted = await tx
       .selectFrom('session_events')
       .select((eb) => eb.fn.countAll<string>().as('count'))
       .where('session_id', '=', session.id)
       .where('type', '=', 'action.refused')
-      .where('created_at', '>=', since)
+      .where('seq', '>=', open.request_seq)
       .where('seq', '<=', event.seq)
       .executeTakeFirstOrThrow();
-    const count = Math.max(1, Number(counted.count));
-    const dedupeKey = `${session.id}:action_blocked:${String(window)}`;
-    const raised = await this.raise(
-      { sessionId: session.id, subject: { type: 'action_blocked', count }, dedupeKey },
-      tx,
-    );
-    if (raised !== null) return true;
     const text = notificationText({
       type: 'action_blocked',
-      count,
+      count: Math.max(1, Number(counted.count)),
       sessionName: secrets.redact(session.name),
     });
-    const updated = await tx
+    await tx
       .updateTable('notifications')
       .set({ ...text, read_at: null })
-      .where('session_id', '=', session.id)
-      .where('type', '=', 'action_blocked')
-      .where('dedupe_key', '=', dedupeKey)
-      .executeTakeFirst();
-    return updated.numUpdatedRows > 0n;
+      .where('id', '=', open.id)
+      .execute();
+    return true;
   }
 
   /**
