@@ -6,6 +6,12 @@ import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
+import {
+  POLICY_ALERT_TEXT,
+  POLICY_LEAK_URL,
+  POLICY_MESSAGE,
+} from '../../apps/web/test/fixtures/v2/session/documents/policy-message.ts';
+
 const requireWeb = createRequire(new URL('../../apps/web/package.json', import.meta.url));
 const {
   E2E_BASE_URL: baseUrl,
@@ -94,63 +100,54 @@ function sessionLink(scope, title) {
 }
 
 /**
- * Sends a message with an alert, a formula, a diagram and an image, and
- * checks what the deployed Content-Security-Policy does with each: this is
- * the real server's header, which no other test of the renderer runs under.
+ * Sends a message with an alert, a formula, two diagrams and an image, and
+ * checks what the deployed Content-Security-Policy does with each, on the
+ * real server. The message is shared with the web fixtures
+ * (`policy-message.ts`), where a unit test and a harness shot draw it first.
  *
  * @param main - The session page's main region.
  * @param row - The session's row in the sidebar.
  */
 async function richContentUnderThePolicy(main, row) {
-  step('a message with an alert, a formula, a diagram and an image draws under the policy');
-  const leak = 'https://diagram-leak.invalid/shape.png';
+  step('a message with an alert, a formula, two diagrams and an image draws under the policy');
   const blocked = [];
   const reached = [];
   const onFailed = (request) => {
-    if (request.url() === leak) blocked.push(request.failure()?.errorText ?? '');
+    if (request.url() === POLICY_LEAK_URL) blocked.push(request.failure()?.errorText ?? '');
   };
   const onResponse = (response) => {
-    if (response.url() === leak) reached.push(response.status());
+    if (response.url() === POLICY_LEAK_URL) reached.push(response.status());
   };
   page.on('requestfailed', onFailed);
   page.on('response', onResponse);
   const before = await page.evaluate(() => window.__policyViolations.length);
-  const message = [
-    'Draw this under the policy',
-    '',
-    '> [!NOTE]',
-    '> Checked by the end-to-end test.',
-    '',
-    'Formula: $E = mc^2$',
-    '',
-    '```mermaid',
-    'flowchart LR',
-    `  A[Start] --> B@{ img: "${leak}", label: "shape", w: 40, h: 40 }`,
-    '```',
-    '',
-    '![Picture](https://example.invalid/picture.png)',
-  ].join('\n');
-  await prompt(main, message);
+  await prompt(main, POLICY_MESSAGE);
   const bubble = main.getByRole('article', { name: 'Your message', exact: true }).last();
-  await expect(bubble.getByRole('note', { name: 'Note' })).toContainText(
-    'Checked by the end-to-end test.',
-  );
+  await expect(bubble.getByRole('note', { name: 'Note' })).toContainText(POLICY_ALERT_TEXT);
   // The formula library is a lazy chunk with its own style sheet and fonts.
   await expect(bubble.locator('.katex').first()).toBeVisible({ timeout: 30_000 });
-  // The diagram is drawn in its frame: a page without origin or network.
-  const frame = bubble.locator('iframe[title="Diagram"]');
+
+  // The first diagram is drawn in its frame: a page without origin or network.
+  const diagrams = bubble.locator('[data-rich]');
+  await expect(diagrams).toHaveCount(2);
+  const drawn = diagrams.nth(0);
+  await expect(drawn).toHaveAttribute('data-rich', 'ready', { timeout: 60_000 });
+  const frame = drawn.locator('iframe[title="Diagram"]');
   await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
-  await expect(bubble.frameLocator('iframe[title="Diagram"]').locator('#diagram svg')).toBeVisible({
-    timeout: 60_000,
-  });
-  await expect(bubble.getByRole('button', { name: 'Show source', exact: true })).toBeVisible();
+  await expect(drawn.frameLocator('iframe[title="Diagram"]').locator('#diagram svg')).toBeVisible();
+  await expect(drawn.getByRole('button', { name: 'Show source', exact: true })).toBeVisible();
   const frameBox = await frame.boundingBox();
   if (frameBox === null || frameBox.height < 20) throw new Error('The diagram has no height');
-  // In a message an image is never loaded: it is a link.
-  await expect(bubble.getByRole('link', { name: 'Picture', exact: true })).toBeVisible();
-  await expect(bubble.locator('img')).toHaveCount(0);
 
-  // The diagram asked for an image: its frame's policy refused, nothing was sent.
+  // The second one asks for a remote image: its frame's policy refuses the
+  // request, nothing is sent, and the diagram falls back to its source.
+  const refusedDiagram = diagrams.nth(1);
+  await expect(refusedDiagram).toHaveAttribute('data-rich', 'failed', { timeout: 60_000 });
+  await expect(refusedDiagram.locator('pre')).toContainText(POLICY_LEAK_URL);
+  await expect(refusedDiagram).toContainText(
+    'The diagram could not be drawn: its source is shown.',
+  );
+  await expect(refusedDiagram.locator('iframe')).toHaveCount(0);
   await expect.poll(() => blocked.length, { timeout: 15_000 }).toBeGreaterThan(0);
   if (blocked.some((reason) => reason !== 'csp') || reached.length !== 0) {
     throw new Error(
@@ -159,6 +156,10 @@ async function richContentUnderThePolicy(main, row) {
   }
   page.off('requestfailed', onFailed);
   page.off('response', onResponse);
+
+  // In a message an image is never loaded: it is a link.
+  await expect(bubble.getByRole('link', { name: 'Picture', exact: true })).toBeVisible();
+  await expect(bubble.locator('img')).toHaveCount(0);
 
   // Nothing the application drew was refused by its own policy.
   const refused = await page.evaluate((from) => window.__policyViolations.slice(from), before);

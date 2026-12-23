@@ -8,6 +8,7 @@ import type { FixtureContribution, MockApiOptions, MockResponse } from '../../co
 import { error, json } from '../../responses.ts';
 import { speedTrapPullRequest } from '../panels/info/data.ts';
 import { sessionDetail, workerBySlug } from '../../shared/sessions.ts';
+import { POLICY_MESSAGE } from './policy-message.ts';
 import {
   BEAM_VOICE_REPO,
   beamVoiceSessionDetail,
@@ -63,6 +64,12 @@ declare module '../../contracts.ts' {
      * the three (open, completed, not planned).
      */
     documentStates?: boolean;
+    /**
+     * Replays, in the BeamVoice example, the message of the end-to-end
+     * test's policy step (`policy-message.ts`): an alert, a formula, a
+     * diagram that is drawn, one that is refused, and an image.
+     */
+    policyMessage?: boolean;
   }
 }
 
@@ -199,8 +206,8 @@ const STATE_ISSUES = {
 } as const;
 
 export default {
-  eventStreams: ({ beamVoiceLinks, documentStates }) => {
-    if (beamVoiceLinks !== true && documentStates !== true) return {};
+  eventStreams: ({ beamVoiceLinks, documentStates, policyMessage }) => {
+    if (beamVoiceLinks !== true && documentStates !== true && policyMessage !== true) return {};
     const status = documentStates === true ? statesSession() : beamVoiceSessionDetail();
     const repository = statesRepository();
     const events = [
@@ -209,15 +216,17 @@ export default {
         turnId: 'repository-links',
         messageId: 'repository-links-reply',
         text:
-          documentStates === true
-            ? [
-                'Pull requests:',
-                ...Object.keys(STATE_PULLS).map((number) => `- ${repository}/pull/${number}`),
-                '',
-                'Issues:',
-                ...Object.keys(STATE_ISSUES).map((number) => `- ${repository}/issues/${number}`),
-              ].join('\n')
-            : `PR : ${BEAM_VOICE_REPO}/pull/3 — Issue : ${BEAM_VOICE_REPO}/issues/2`,
+          policyMessage === true
+            ? POLICY_MESSAGE
+            : documentStates === true
+              ? [
+                  'Pull requests:',
+                  ...Object.keys(STATE_PULLS).map((number) => `- ${repository}/pull/${number}`),
+                  '',
+                  'Issues:',
+                  ...Object.keys(STATE_ISSUES).map((number) => `- ${repository}/issues/${number}`),
+                ].join('\n')
+              : `PR : ${BEAM_VOICE_REPO}/pull/3 — Issue : ${BEAM_VOICE_REPO}/issues/2`,
       }),
     ];
     return {

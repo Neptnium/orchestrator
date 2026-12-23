@@ -409,6 +409,14 @@ async function shootApp(browser, baseUrl, options) {
         projects: projectStreams(scenario),
         events: eventStreams(scenario),
       });
+      // What the page's Content-Security-Policy refuses, read after the shot.
+      await context.addInitScript(() => {
+        if (window.top !== window) return;
+        window.__policyViolations = [];
+        document.addEventListener('securitypolicyviolation', (event) => {
+          window.__policyViolations.push(`${event.effectiveDirective} ${event.blockedURI}`);
+        });
+      });
       if (shot.initScript !== undefined) await context.addInitScript(shot.initScript);
       for (const { path, messages, close } of shot.webSockets ?? []) {
         await context.routeWebSocket(
@@ -475,6 +483,11 @@ async function shootApp(browser, baseUrl, options) {
         await settle(page, undefined);
       }
       if (shot.waitForAfter !== undefined) await settle(page, shot.waitForAfter);
+      for (const violation of await page.evaluate(() => window.__policyViolations ?? [])) {
+        const message = `${shot.name}/${viewportName}: policy violation: ${violation}`;
+        if (shot.strictPolicy === true) errors.push(message);
+        else console.warn(`  ${message}`);
+      }
       const { width } = VIEWPORTS[viewportName];
       const file = path.join(options.out, `${shot.name}-${viewportName}-${width}-app.png`);
       await page.screenshot({

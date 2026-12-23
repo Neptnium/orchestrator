@@ -30,6 +30,13 @@ export interface Shot {
   waitFor?: string;
   /** CSS selector to wait for after the shot's interactions. */
   waitForAfter?: string;
+  /**
+   * Fails the run when the page reports a Content-Security-Policy violation
+   * (the harness sends the deployed server's headers): for a shot whose
+   * content must be drawn within the policy. Without it a violation is
+   * printed as a warning.
+   */
+  strictPolicy?: boolean;
   /** Same-origin socket replies, in order, replayed for every connection. */
   webSockets?: readonly {
     /** URL pathname of the mock socket. */
