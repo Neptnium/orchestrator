@@ -2,7 +2,9 @@
 // Screenshot harness for web pull requests (see apps/web/README.md, "Screenshots").
 //
 // Builds the app with the dev-only routes, serves it with `vite preview` on a
-// free port, answers /api/* from the typed fixtures in test/fixtures/v2 (no
+// free port with the security headers of the deployed server (the same
+// function: a page is shown as its Content-Security-Policy allows it),
+// answers /api/* from the typed fixtures in test/fixtures/v2 (no
 // server, no network), and writes PNGs of every discovered shot at
 // 1440 × 940 and 390 × 844. It also shoots the design file each shot names
 // (`mockup`, in docs/design/v2/preview) at the same viewport, for
@@ -51,6 +53,75 @@ const {
   sessionStreams,
   updateMockScenario,
 } = (await importAppModule('test/fixtures/v2/index.ts')).module;
+
+// The headers `apps/server/src/server.ts` sends, from the function it calls.
+const { securityHeaders } = (
+  await importAppModule('../../packages/protocol/src/content-security-policy.ts')
+).module;
+
+/** CSP source of session preview frames here: no shot frames a preview. */
+const PREVIEW_FRAME_SOURCE = 'http://*.preview.localhost';
+
+/**
+ * Sends the deployed server's security headers from the preview server, so
+ * that a shot shows what the policy allows and nothing it would refuse.
+ *
+ * @returns The Vite plugin.
+ */
+function securityHeadersPlugin() {
+  return {
+    name: 'orch-shots-security-headers',
+    configurePreviewServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const { pathname } = new URL(request.url ?? '/', 'http://127.0.0.1');
+        const headers = securityHeaders(
+          { method: request.method ?? 'GET', path: pathname },
+          PREVIEW_FRAME_SOURCE,
+        );
+        for (const [name, value] of Object.entries(headers)) response.setHeader(name, value);
+        next();
+      });
+    },
+  };
+}
+
+/** A map tile drawn here: a flat ground with a faint grid, instead of OpenStreetMap's. */
+const LOCAL_TILE =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">' +
+  '<rect width="256" height="256" fill="#e9e6df"/>' +
+  '<path d="M0 0H256M0 0V256M128 0V256M0 128H256" stroke="#d6d2c8" stroke-width="1" fill="none"/></svg>';
+
+/**
+ * Draws the image GitHub's image proxy would serve for a fixture: the address
+ * holds the image's own address in hex, which says its size and text.
+ *
+ * @param url - Address on the image proxy.
+ * @returns An SVG, or null for an image the fixture means to be broken.
+ */
+function localProxiedImage(url) {
+  const hex = new URL(url).pathname.split('/').pop() ?? '';
+  const source = Buffer.from(hex, 'hex').toString('utf8');
+  if (source === '' || source.includes('introuvable')) return null;
+  if (source.includes('shields.io')) {
+    return (
+      '<svg xmlns="http://www.w3.org/2000/svg" width="78" height="20">' +
+      '<rect width="43" height="20" fill="#555"/><rect x="43" width="35" height="20" fill="#4c1"/>' +
+      '<g fill="#fff" font-family="Verdana,sans-serif" font-size="11">' +
+      '<text x="6" y="14">status</text><text x="49" y="14">test</text></g></svg>'
+    );
+  }
+  const size = /(\d+)x(\d+)/.exec(source);
+  const [width, height] = size === null ? [300, 150] : [Number(size[1]), Number(size[2])];
+  const colors = /\/([0-9a-f]{3,6})\/([0-9a-f]{3,6})\/png/i.exec(source);
+  const label = /text=(\w+)/.exec(source)?.[1] ?? `${width} × ${height}`;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+    `<rect width="100%" height="100%" fill="#${colors?.[1] ?? 'ddd'}"/>` +
+    `<text x="50%" y="50%" fill="#${colors?.[2] ?? '999'}" font-family="Helvetica,Arial,sans-serif" ` +
+    `font-weight="700" font-size="${Math.round(height * 0.4)}" text-anchor="middle" ` +
+    `dominant-baseline="central">${label}</text></svg>`
+  );
+}
 
 /** Font files used to answer the mockups' Google Fonts requests offline. */
 const LOCAL_FONTS = {
@@ -284,6 +355,17 @@ async function newContext(browser, viewportName, scale) {
   await context.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) =>
     route.abort('blockedbyclient'),
   );
+  // The two remote things a page may show, an image of a provider document
+  // (from GitHub's image proxy) and a map tile, are drawn here instead.
+  await context.route(/^https:\/\/camo\.githubusercontent\.com\//, (route) => {
+    const image = localProxiedImage(route.request().url());
+    return image === null
+      ? route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' })
+      : route.fulfill({ contentType: 'image/svg+xml', body: image });
+  });
+  await context.route(/^https:\/\/tile\.openstreetmap\.org\//, (route) =>
+    route.fulfill({ contentType: 'image/svg+xml', body: LOCAL_TILE }),
+  );
   return context;
 }
 
@@ -327,6 +409,14 @@ async function shootApp(browser, baseUrl, options) {
         projects: projectStreams(scenario),
         events: eventStreams(scenario),
       });
+      // What the page's Content-Security-Policy refuses, read after the shot.
+      await context.addInitScript(() => {
+        if (window.top !== window) return;
+        window.__policyViolations = [];
+        document.addEventListener('securitypolicyviolation', (event) => {
+          window.__policyViolations.push(`${event.effectiveDirective} ${event.blockedURI}`);
+        });
+      });
       if (shot.initScript !== undefined) await context.addInitScript(shot.initScript);
       for (const { path, messages, close } of shot.webSockets ?? []) {
         await context.routeWebSocket(
@@ -360,6 +450,8 @@ async function shootApp(browser, baseUrl, options) {
       if (shot.storage !== undefined) {
         // Layout preferences (collapsed sidebar...) the app reads on load.
         await context.addInitScript((entries) => {
+          // The page itself: a sandboxed frame inside it has no storage.
+          if (window.top !== window) return;
           for (const [key, value] of Object.entries(entries)) {
             window.localStorage.setItem(key, value);
           }
@@ -391,6 +483,11 @@ async function shootApp(browser, baseUrl, options) {
         await settle(page, undefined);
       }
       if (shot.waitForAfter !== undefined) await settle(page, shot.waitForAfter);
+      for (const violation of await page.evaluate(() => window.__policyViolations ?? [])) {
+        const message = `${shot.name}/${viewportName}: policy violation: ${violation}`;
+        if (shot.strictPolicy === true) errors.push(message);
+        else console.warn(`  ${message}`);
+      }
       const { width } = VIEWPORTS[viewportName];
       const file = path.join(options.out, `${shot.name}-${viewportName}-${width}-app.png`);
       await page.screenshot({
@@ -503,6 +600,7 @@ async function serveApp() {
     configFile,
     logLevel: 'warn',
     build: { outDir },
+    plugins: [securityHeadersPlugin()],
     preview: { host: '127.0.0.1', port, strictPort: true, open: false },
   });
   return { server, baseUrl: `http://127.0.0.1:${port}`, outDir };

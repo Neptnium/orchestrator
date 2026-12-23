@@ -1,5 +1,10 @@
 import type { IssueTrackerProvider } from '../issue-trackers/issue-tracker-provider.js';
-import type { MergeMethod, PullRequestChecksSource, SandboxTokenLookup } from '@app/protocol';
+import type {
+  MergeMethod,
+  PullRequestChecksSource,
+  RenderedMarkdown,
+  SandboxTokenLookup,
+} from '@app/protocol';
 
 /** Injection token of the configured {@link GitHostProvider}. */
 export const GIT_HOST_PROVIDER = Symbol('GIT_HOST_PROVIDER');
@@ -55,6 +60,14 @@ export interface GitHostCallOptions {
    * an operation that fails or writes.
    */
   onValidator?: (validator: string | null) => void;
+  /**
+   * Asks a read of a pull request for the host's own rendering of its
+   * description too ({@link PullRequest.rendered}), for the view that draws
+   * it. The answer is then read anew, never confirmed from a cache: a signed
+   * image address in it is short-lived. A host that has no such rendering
+   * ignores it.
+   */
+  rendered?: boolean;
 }
 
 /** Asks for a credential limited to one repository. */
@@ -207,6 +220,12 @@ export interface PullRequest {
   title: string;
   /** Description; null when empty. */
   body: string | null;
+  /**
+   * What the host's own rendering resolved in `body` (where it serves each
+   * image from, which texts it linked): only when the read asked for it
+   * ({@link GitHostCallOptions.rendered}) and the host says (GitHub).
+   */
+  rendered?: RenderedMarkdown;
   /** `merged` is a closed pull request whose commits reached the base branch. */
   state: 'open' | 'closed' | 'merged';
   /** True while it is marked as not ready for review. */

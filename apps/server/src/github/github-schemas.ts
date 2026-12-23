@@ -1,5 +1,6 @@
 import { GitShaSchema } from '@app/protocol';
 import { z } from 'zod';
+import { renderedMarkdownOf } from './github-rendered-markdown.js';
 import {
   type CheckRun,
   type CombinedStatus,
@@ -79,6 +80,8 @@ export const PullRequestSchema = z.object({
   html_url: z.string(),
   title: z.string(),
   body: text,
+  /** GitHub's rendering of `body`, with the `full+json` media type only. */
+  body_html: text,
   state: z.string(),
   draft: z.boolean().optional(),
   user: AccountSchema,
@@ -265,6 +268,11 @@ const MERGE_STATES: Readonly<Record<string, Mergeability['state']>> = {
   draft: 'draft',
 };
 
+// Origin of a web address; empty when it is not one (no reference is kept then).
+function originOf(address: string): string {
+  return URL.parse(address)?.origin ?? '';
+}
+
 /**
  * Maps a pull request read on its own.
  *
@@ -274,8 +282,10 @@ const MERGE_STATES: Readonly<Record<string, Mergeability['state']>> = {
 export function toPullRequestDetails(
   raw: z.output<typeof PullRequestDetailsSchema>,
 ): PullRequestDetails {
+  const rendered = renderedMarkdownOf(raw.body_html, raw.body ?? '', originOf(raw.html_url));
   return {
     ...toPullRequest(raw),
+    ...(rendered === undefined ? {} : { rendered }),
     mergeability: {
       mergeable: raw.mergeable ?? null,
       state: MERGE_STATES[raw.mergeable_state ?? ''] ?? 'unknown',

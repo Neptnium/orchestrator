@@ -55,6 +55,22 @@ export default [
         },
       },
       {
+        // The message of the end-to-end test's policy step, under the deployed
+        // server's headers: a shot that fails when the drawn diagram is not
+        // drawn, the refused one is not refused, or the page's policy refuses
+        // anything the application did.
+        name: 'policy-message',
+        route: bauble,
+        viewports: ['desktop'],
+        fullPage: false,
+        mock: { policyMessage: true },
+        strictPolicy: true,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        waitForAfter:
+          'main:has([role="note"][aria-label="Note"]):has(.katex)' +
+          ':has([data-rich="ready"] iframe[title="Diagram"]):has([data-rich="failed"] pre)',
+      },
+      {
         name: 'document-beamvoice-pr-chip',
         route: bauble,
         viewports: ['desktop'],
@@ -150,6 +166,15 @@ export default [
         fullPage: false,
         storage: { 'shell.sidePanelOpen': 'false' },
         waitForAfter: 'section[aria-label="Comments"] li',
+      },
+      {
+        // Every element of GitHub-flavoured Markdown (the top of the document).
+        name: 'document-issue-markdown',
+        route: `${bauble}/issues/41`,
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        mock: { documentIssue: 'markdown' },
+        waitForAfter: 'section[aria-label="Description"] h2',
       },
       {
         name: 'document-issue-long',

@@ -260,6 +260,11 @@ stroke-linejoin="round" aria-hidden="true"`. Use these paths (Lucide shapes):
 - flask `<path d="M9 3h6M10 3v6L5 19a1 1 0 0 0 1 1.5h12a1 1 0 0 0 1-1.5L14 9V3"></path>`
 - route `<circle cx="6" cy="18" r="2"></circle><circle cx="18" cy="6" r="2"></circle><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"></path>`
 - scan `<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"></path><circle cx="12" cy="12" r="2"></circle>`
+- code `<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"></path>`
+- lightbulb `<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6M10 22h4"></path>`
+- message-alert `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M12 7v2M12 13h.01"></path>`
+- triangle-alert `<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4M12 17h.01"></path>`
+- octagon-alert `<path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z"></path><path d="M12 8v4M12 16h.01"></path>`
 
 ## Brand marks
 
@@ -387,6 +392,12 @@ Approval menu items: "Ask me" (asks before anything that changes a file, runs a 
 ### Chat blocks (column max 760px, 15px/24px)
 - User message: right-aligned for the viewer and left-aligned for other senders. Use a bubble with `max-width: 80%; background: #26272c; border-radius: 14px; padding: 10px 16px; color: #ececef`; actions under it on hover (copy, undo) 28px icon buttons ink-3.
 - Agent text: unboxed paragraphs, ink, 15/24, gap 12px between blocks. Inline code chip: `class="mono"` `font-size: 13px; color: #8fb8ff; background: rgba(110,160,255,.10); padding: 1px 6px; border-radius: 6px`. File chip: same plus a 12px file icon before the path.
+- Markdown code block: surface, hairline, radius 10, with a 28px copy icon button (ink-3, surface-2 fill) fixed at its top-right corner (40px on phones); a line that is too long scrolls sideways under it.
+- Markdown alert (`> [!NOTE]`...): a 3px left rule and a 16px icon + label in the kind's hue, 500 weight: note blue (info), tip green (lightbulb), important violet (message-alert), warning orange (triangle-alert), caution red (octagon-alert); the text below stays ink.
+- Markdown read as a document (an issue or pull request body, a Markdown file): h1 26/32 and h2 20/28 with a strong hairline under them, h3 17/24, h4 body size, h5 13px, h6 13px ink-3; gap 16px between blocks; a separator is a 3px rounded bar in the strong hairline colour. In chat the headings stay 18, 17, then body size, without rules.
+- Markdown drawing (formula block, diagram, map, 3D model): the drawing replaces its code block once drawn, with a 12px ink-3 text button "Show source" / "Show diagram" under it, right-aligned; a drawing that fails keeps the code block and a 12px ink-3 line saying so. Map and 3D view: 360px high (280px on phones), radius 10, hairline.
+- Mermaid diagram: drawn with the theme's tokens, never the library's palette: shapes surface-2 with an ink-3 border, text ink, lines ink-2, notes surface-3; pie slices in the status hues in the order blue, green, orange, violet, pink, red, with the on-light ink for the labels on them.
+- Markdown `kbd`: mono 0.86em, surface, strong hairline with a 2px bottom edge, radius 4. `mark`: orange 25% fill, ink. Colour in inline code: an 8px round dot of that colour after the text, inside the chip.
 - Collapsed line (tool calls, worked for, claimed PR): `display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: #8d919a` with a leading 15px icon when it is a single action ("Listed sessions", "Wrote r5.md", "Ran sp", "Created branch …") and a trailing chevron-right 12px (chevron-down when expanded). Grouped: "Ran 2 tool calls". Turn fold: "Worked for 52s".
 - Expanded command block: `background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden`; command part `padding: 12px 16px; class mono; font-size: 12.5px; line-height: 20px; color: #ececef; white-space: pre; overflow-x: auto`; output part under a hairline, same but `color: #b9bcc4`.
 - Orchestrator message inside a worker chat: row with the orchestrator badge 18px, "Orchestrator" 15px 600 ink, the message inline after it, time 12px ink-3 right; long ones end with "Show more" + chevron-down (ink-3).

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type {
   CreatedShareLink,
+  IssueReferenceLookup,
   IssueSearchResult,
   IssueTrackerSettings,
   Me,
@@ -10,7 +11,7 @@ import type {
   SessionDetail,
   SessionIssueDocument,
 } from '@app/protocol';
-import { SHARE_LINK_REDEEM_PATH } from '@app/protocol';
+import { MAX_ISSUE_REFERENCE_LOOKUPS, SHARE_LINK_REDEEM_PATH } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -260,6 +261,137 @@ it('serves the linked issue and the pull request document to readers of the sess
   // still cannot read either unlinked document.
   expect((await outsider.api.request('GET', otherPull)).status).toBe(404);
   expect((await outsider.api.request('GET', otherIssue)).status).toBe(404);
+});
+
+it("carries what GitHub's own rendering resolved, asked with the full media type and never from the cache", async () => {
+  const web = GITHUB;
+  const proxied =
+    'https://camo.githubusercontent.com/8f4a/68747470733a2f2f706c616365686f6c642e636f2f31783170';
+  issue.bodyHtml = [
+    `<p>Match the <strong>widget</strong> name, as in <a class="issue-link js-issue-link" href="${REPO}/pull/7">#7</a>.</p>`,
+    `<p><a href="${proxied}"><img src="${proxied}" alt="shot" data-canonical-src="https://placehold.co/1x1"></a></p>`,
+    '<p><img src="https://evil.example/pixel.png" data-canonical-src="https://placehold.co/2x2"></p>',
+  ].join('\n');
+  const [comment] = issue.comments;
+  if (comment === undefined) throw new Error('Expected a comment');
+  comment.bodyHtml = `<p>Seen by <a class="user-mention notranslate" href="${web}/octocat">@octocat</a> too.</p>`;
+  try {
+    const session = await issueSessionWithPullRequest();
+    // Whichever pull request the session got: every one of the repository.
+    for (const pull of widgets.pulls) {
+      pull.bodyHtml = `<p>Closes <a class="issue-link js-issue-link" href="${REPO}/issues/42">#42</a>.</p>`;
+    }
+    const before = github.requests.length;
+
+    const read = await owner.json<SessionIssueDocument>('GET', `/api/sessions/${session.id}/issue`);
+    expect(read.rendered).toEqual({
+      // The image GitHub proxies; the one a rendering would serve from another host is dropped.
+      images: [{ source: 'https://placehold.co/1x1', url: proxied }],
+      links: [{ text: '#7', url: `${REPO}/pull/7` }],
+    });
+    expect(read.comments[0]?.rendered).toEqual({
+      images: [],
+      links: [{ text: '@octocat', url: `${web}/octocat` }],
+    });
+    const document = await owner.json<PullRequestDocument>(
+      'GET',
+      `/api/sessions/${session.id}/pull-request/document`,
+    );
+    expect(document.rendered).toEqual({
+      images: [],
+      links: [{ text: '#42', url: `${REPO}/issues/42` }],
+    });
+
+    const reads = github.requests
+      .slice(before)
+      .filter(
+        (request) =>
+          request.method === 'GET' &&
+          /\/(?:issues\/42(?:\/comments)?|pulls\/\d+)$/.test(request.path),
+      );
+    expect(reads.length).toBeGreaterThanOrEqual(3);
+    for (const request of reads) {
+      expect(request.headers.accept, request.path).toBe('application/vnd.github.full+json');
+      // A signed image address lasts five minutes: never an answer confirmed from the cache.
+      expect(request.headers['if-none-match'], request.path).toBeUndefined();
+    }
+  } finally {
+    delete issue.bodyHtml;
+    delete comment.bodyHtml;
+    for (const pull of widgets.pulls) delete pull.bodyHtml;
+  }
+});
+
+it('resolves the references of a text in one request: identity only, capped, each issue read once', async () => {
+  const session = await issueSessionWithPullRequest();
+  const path = `/api/sessions/${session.id}/issues/lookup`;
+  // Twenty-nine issues, each with a rendering and comments a chip must never read.
+  const numbers = Array.from(
+    { length: MAX_ISSUE_REFERENCE_LOOKUPS - 1 },
+    (_, index) => 101 + index,
+  );
+  const indexed: FakeIssue[] = numbers.map((number, index) => ({
+    ...issue,
+    id: 20_000 + index,
+    number,
+    title: `Referenced issue ${String(number)}`,
+    state: index === 1 ? 'closed' : 'open',
+    ...(index === 1 ? { stateReason: 'not_planned' } : {}),
+    bodyHtml: '<p>Rendered.</p>',
+    comments: [{ id: 30_000 + index, body: 'A comment.' }],
+  }));
+  widgets.issues.push(...indexed);
+  const upstream = (from: number) =>
+    github.requests.slice(from).filter((request) => request.path.includes('/issues'));
+  try {
+    const before = github.requests.length;
+    const query = [...numbers, 999].map((number) => `ref=${String(number)}`).join('&');
+    const found = await owner.json<IssueReferenceLookup>('GET', `${path}?${query}`);
+    expect(found).toHaveLength(MAX_ISSUE_REFERENCE_LOOKUPS);
+    expect(found[0]).toEqual({
+      id: '101:20000',
+      key: '#101',
+      title: 'Referenced issue 101',
+      url: `${REPO}/issues/101`,
+      status: 'open',
+      provider: 'github',
+    });
+    expect(found[1]).toMatchObject({ key: '#102', status: 'closed', closedAs: 'not_planned' });
+    // A number that names nothing.
+    expect(found.at(-1)).toBeNull();
+
+    // One request to the provider per reference, and never its rendering or its comments.
+    const reads = upstream(before);
+    expect(reads).toHaveLength(MAX_ISSUE_REFERENCE_LOOKUPS);
+    for (const request of reads) {
+      expect(request.method).toBe('GET');
+      expect(request.path).toMatch(/\/issues\/\d+$/);
+      expect(request.headers.accept).toBe('application/vnd.github+json');
+    }
+    expect(new Set(reads.map((request) => request.path)).size).toBe(reads.length);
+
+    // Asked again (another reader, a re-render): answered from the cache.
+    const again = github.requests.length;
+    expect(await owner.json<IssueReferenceLookup>('GET', `${path}?${query}`)).toEqual(found);
+    expect(upstream(again)).toHaveLength(0);
+
+    // A hundred references at once are refused, not read.
+    const hundred = Array.from({ length: 100 }, (_, index) => `ref=${String(index + 1)}`).join('&');
+    const refusedFrom = github.requests.length;
+    expect((await owner.request('GET', `${path}?${hundred}`)).status).toBe(400);
+    expect((await owner.request('GET', path)).status).toBe(400);
+    expect((await owner.request('GET', `${path}?ref=not%20a%20ref`)).status).toBe(400);
+    expect(upstream(refusedFrom)).toHaveLength(0);
+
+    // A pull request's number is not an issue: its chip stays neutral.
+    const pull = widgets.pulls.at(-1)?.number ?? 0;
+    expect(await owner.json('GET', `${path}?ref=${String(pull)}&ref=42`)).toEqual([
+      null,
+      expect.objectContaining({ key: '#42', title: 'Fix the widget search' }),
+    ]);
+  } finally {
+    for (const added of indexed) widgets.issues.splice(widgets.issues.indexOf(added), 1);
+  }
 });
 
 it('answers 404 for a session without an issue or a pull request, and when the issue is gone', async () => {

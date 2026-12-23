@@ -21,7 +21,7 @@ import { PanelMessage } from '../panels/files/PanelMessage';
 import { workspaceFileQuery } from '../panels/files/queries';
 import { FILES_TAB_ID } from '../panels/files/use-open-in-files';
 import { describeWorkspaceError } from '../panels/files/workspace-errors';
-import { AgentText } from '../timeline/AgentText';
+import { Markdown } from '../markdown/Markdown';
 import type { DocumentRef } from './document-ref';
 
 /** Props of {@link FileDocument}. */
@@ -180,7 +180,7 @@ export function FileDocument({ sessionId, session, doc }: FileDocumentProps) {
       body = (
         <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6 mobile:px-4">
           <div className="mx-auto w-full max-w-chat">
-            <AgentText text={text} />
+            <Markdown text={text} layout="document" breaks={false} />
           </div>
         </div>
       );

@@ -2434,6 +2434,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/sessions/:id/pull-request', 'session', 'session.manage'),
   route('GET', '/api/sessions/:id/pull-request/document', 'session', 'session.read'),
   route('GET', '/api/sessions/:id/issue', 'session', 'session.read'),
+  route('GET', '/api/sessions/:id/issues/lookup', 'session', 'session.read'),
   route('GET', '/api/sessions/:id/pull-request/merge', 'session', 'session.read', 'new'),
   route('POST', '/api/sessions/:id/pull-request/merge', 'session', 'session.manage', 'new'),
   // A reader may ask for a merge; the people who can merge decide.

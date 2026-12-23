@@ -4,16 +4,18 @@ import {
   SessionIssueDocumentSchema,
 } from '@app/protocol';
 import { makeEvent } from '../../../../fixtures.ts';
-import type { FixtureContribution, MockResponse } from '../../contracts.ts';
+import type { FixtureContribution, MockApiOptions, MockResponse } from '../../contracts.ts';
 import { error, json } from '../../responses.ts';
 import { speedTrapPullRequest } from '../panels/info/data.ts';
 import { sessionDetail, workerBySlug } from '../../shared/sessions.ts';
+import { POLICY_MESSAGE } from './policy-message.ts';
 import {
   BEAM_VOICE_REPO,
   beamVoiceSessionDetail,
   ISSUE_SESSION_SLUG,
   issueSessionId,
   longIssue,
+  markdownIssue,
   sampleIssue,
   samplePullRequestDocument,
 } from './data.ts';
@@ -48,7 +50,7 @@ declare module '../../contracts.ts' {
      * session (christmas-bauble); the sample issue when absent. Every other
      * session has no linked issue.
      */
-    documentIssue?: 'long' | 'error' | 'gone';
+    documentIssue?: 'long' | 'markdown' | 'error' | 'gone';
     /**
      * What `GET /api/sessions/:id/pull-request/document` answers; the sample
      * description and files when absent.
@@ -62,6 +64,12 @@ declare module '../../contracts.ts' {
      * the three (open, completed, not planned).
      */
     documentStates?: boolean;
+    /**
+     * Replays, in the BeamVoice example, the message of the end-to-end
+     * test's policy step (`policy-message.ts`): an alert, a formula, a
+     * diagram that is drawn, one that is refused, and an image.
+     */
+    policyMessage?: boolean;
   }
 }
 
@@ -72,12 +80,17 @@ declare module '../../contracts.ts' {
  * @param scenario - Mock option.
  * @returns The response.
  */
-function issueResponse(sessionId: string, scenario: 'long' | 'error' | 'gone' | undefined) {
+function issueResponse(
+  sessionId: string,
+  scenario: 'long' | 'markdown' | 'error' | 'gone' | undefined,
+) {
   if (sessionId !== issueSessionId())
     return error(404, 'Not Found', 'This session has no linked issue');
   switch (scenario) {
     case 'long':
       return json(200, longIssue);
+    case 'markdown':
+      return json(200, markdownIssue);
     case 'error':
       return error(502, 'Bad Gateway', 'Could not read the issue tracker. Try again.');
     case 'gone':
@@ -85,6 +98,55 @@ function issueResponse(sessionId: string, scenario: 'long' | 'error' | 'gone' | 
     default:
       return json(200, sampleIssue);
   }
+}
+
+/**
+ * Answers `GET /api/sessions/:id/issue`, with or without `?ref=`.
+ *
+ * @param ref - Another issue's number or key; null for the session's own.
+ * @param options - Mock options.
+ * @param sessionId - Session asked for.
+ * @returns The response.
+ */
+function issueAnswer(
+  ref: string | null,
+  options: Readonly<MockApiOptions>,
+  sessionId: string,
+): MockResponse {
+  const state = (
+    STATE_ISSUES as Partial<Record<number, (typeof STATE_ISSUES)[keyof typeof STATE_ISSUES]>>
+  )[Number(ref)];
+  if (options.documentStates === true && state !== undefined) {
+    return json(200, {
+      ...repositoryIssue,
+      id: `${ref ?? ''}:90${ref ?? ''}`,
+      key: `#${ref ?? ''}`,
+      url: `${statesRepository()}/issues/${ref ?? ''}`,
+      ...state,
+    });
+  }
+  if (options.documentIssue === 'markdown' && ref === '1') {
+    // The issue the GitHub-flavoured body refers to as `#1`.
+    return json(200, {
+      ...repositoryIssue,
+      id: '1:901101',
+      key: '#1',
+      title: 'Rendu Markdown : première issue',
+      url: 'https://git.example.com/you/cctf-2/issues/1',
+    });
+  }
+  return ref === '2'
+    ? json(
+        200,
+        options.beamVoiceLinks === true
+          ? {
+              ...repositoryIssue,
+              title: 'Review server configuration',
+              url: `${BEAM_VOICE_REPO}/issues/2`,
+            }
+          : repositoryIssue,
+      )
+    : issueResponse(sessionId, options.documentIssue);
 }
 
 /**
@@ -144,8 +206,8 @@ const STATE_ISSUES = {
 } as const;
 
 export default {
-  eventStreams: ({ beamVoiceLinks, documentStates }) => {
-    if (beamVoiceLinks !== true && documentStates !== true) return {};
+  eventStreams: ({ beamVoiceLinks, documentStates, policyMessage }) => {
+    if (beamVoiceLinks !== true && documentStates !== true && policyMessage !== true) return {};
     const status = documentStates === true ? statesSession() : beamVoiceSessionDetail();
     const repository = statesRepository();
     const events = [
@@ -154,15 +216,17 @@ export default {
         turnId: 'repository-links',
         messageId: 'repository-links-reply',
         text:
-          documentStates === true
-            ? [
-                'Pull requests:',
-                ...Object.keys(STATE_PULLS).map((number) => `- ${repository}/pull/${number}`),
-                '',
-                'Issues:',
-                ...Object.keys(STATE_ISSUES).map((number) => `- ${repository}/issues/${number}`),
-              ].join('\n')
-            : `PR : ${BEAM_VOICE_REPO}/pull/3 — Issue : ${BEAM_VOICE_REPO}/issues/2`,
+          policyMessage === true
+            ? POLICY_MESSAGE
+            : documentStates === true
+              ? [
+                  'Pull requests:',
+                  ...Object.keys(STATE_PULLS).map((number) => `- ${repository}/pull/${number}`),
+                  '',
+                  'Issues:',
+                  ...Object.keys(STATE_ISSUES).map((number) => `- ${repository}/issues/${number}`),
+                ].join('\n')
+              : `PR : ${BEAM_VOICE_REPO}/pull/3 — Issue : ${BEAM_VOICE_REPO}/issues/2`,
       }),
     ];
     return {
@@ -175,6 +239,7 @@ export default {
   samples: [
     { name: 'session issue', schema: SessionIssueDocumentSchema, value: sampleIssue },
     { name: 'long session issue', schema: SessionIssueDocumentSchema, value: longIssue },
+    { name: 'markdown session issue', schema: SessionIssueDocumentSchema, value: markdownIssue },
     {
       name: 'pull request document',
       schema: PullRequestDocumentSchema,
@@ -210,33 +275,25 @@ export default {
     {
       method: 'GET',
       path: /^\/api\/sessions\/([^/]+)\/issue$/,
-      respond: (request, options, match) => {
-        const ref = request.searchParams.get('ref');
-        const state = (
-          STATE_ISSUES as Partial<Record<number, (typeof STATE_ISSUES)[keyof typeof STATE_ISSUES]>>
-        )[Number(ref)];
-        if (options.documentStates === true && state !== undefined) {
-          return json(200, {
-            ...repositoryIssue,
-            id: `${ref}:90${ref}`,
-            key: `#${ref}`,
-            url: `${statesRepository()}/issues/${ref}`,
-            ...state,
-          });
-        }
-        return request.searchParams.get('ref') === '2'
-          ? json(
-              200,
-              options.beamVoiceLinks === true
-                ? {
-                    ...repositoryIssue,
-                    title: 'Review server configuration',
-                    url: `${BEAM_VOICE_REPO}/issues/2`,
-                  }
-                : repositoryIssue,
-            )
-          : issueResponse(decodeURIComponent(match[1]!), options.documentIssue);
-      },
+      respond: (request, options, match) =>
+        issueAnswer(request.searchParams.get('ref'), options, decodeURIComponent(match[1]!)),
+    },
+    {
+      // Identity and state of the issues a text refers to, in one request.
+      method: 'GET',
+      path: /^\/api\/sessions\/([^/]+)\/issues\/lookup$/,
+      respond: (request, options, match) =>
+        json(
+          200,
+          request.searchParams.getAll('ref').map((ref) => {
+            const answer = issueAnswer(ref, options, decodeURIComponent(match[1]!));
+            if (answer.status !== 200) return null;
+            const issue = SessionIssueDocumentSchema.parse(JSON.parse(answer.body));
+            if (issue.key.replace(/^#/, '') !== ref) return null;
+            const { id, key, title, url, status, provider, closedAs } = issue;
+            return { id, key, title, url, status, provider, ...(closedAs ? { closedAs } : {}) };
+          }),
+        ),
     },
     {
       method: 'GET',

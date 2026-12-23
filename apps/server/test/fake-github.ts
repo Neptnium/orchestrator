@@ -94,6 +94,8 @@ export interface FakePullRequest {
   number: number;
   title: string;
   body: string | null;
+  /** GitHub's rendering of `body`, answered as `body_html` to the `full+json` media type. */
+  bodyHtml?: string;
   state: 'open' | 'closed';
   merged: boolean;
   draft: boolean;
@@ -152,8 +154,10 @@ export interface FakeIssue {
   number: number;
   title: string;
   body: string;
+  /** GitHub's rendering of `body`, answered as `body_html` to the `full+json` media type. */
+  bodyHtml?: string;
   state: 'open' | 'closed';
-  comments: { id: number; body: string }[];
+  comments: { id: number; body: string; bodyHtml?: string }[];
   /** Label names (none when absent). */
   labels?: string[];
   /** Logins of the assignees (none when absent). */
@@ -889,7 +893,15 @@ export class FakeGitHub {
       'x-github-request-id': randomBytes(8).toString('hex'),
       ...reply.headers,
     };
-    const text = reply.rawBody ?? (reply.body === null ? '' : JSON.stringify(reply.body));
+    // As GitHub: the rendered body is in the answer for the `full` media type only.
+    const full = (request.headers.accept ?? '').includes('.full+json');
+    const text =
+      reply.rawBody ??
+      (reply.body === null
+        ? ''
+        : JSON.stringify(reply.body, (key, value: unknown) =>
+            key === 'body_html' && !full ? undefined : value,
+          ));
     let status = reply.status;
     if (request.method === 'GET' && status === 200) {
       const etag = `W/"${createHash('sha256')
@@ -1135,6 +1147,7 @@ export class FakeGitHub {
           issue.comments.map((comment) => ({
             id: comment.id,
             body: comment.body,
+            ...(comment.bodyHtml === undefined ? {} : { body_html: comment.bodyHtml }),
             user: { login: 'octocat' },
             created_at: '2026-12-19T09:00:00Z',
           })),
@@ -1280,6 +1293,7 @@ export class FakeGitHub {
       number: issue.number,
       title: issue.title,
       body: issue.body,
+      ...(issue.bodyHtml === undefined ? {} : { body_html: issue.bodyHtml }),
       state: issue.state,
       state_reason: issue.stateReason ?? null,
       html_url: `${this.web}/${repository.owner}/${repository.name}/issues/${String(issue.number)}`,
@@ -1741,6 +1755,7 @@ export class FakeGitHub {
       state: pull.state,
       title: pull.title,
       body: pull.body,
+      ...(pull.bodyHtml === undefined ? {} : { body_html: pull.bodyHtml }),
       draft: pull.draft,
       user: pull.user === null ? null : { login: pull.user },
       head: {

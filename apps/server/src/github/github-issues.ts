@@ -9,6 +9,7 @@ import {
   type TrackerIssueDetail,
 } from '../issue-trackers/issue-tracker-provider.js';
 import type { GitHubRequest } from './github-http.js';
+import { GITHUB_FULL_MEDIA_TYPE, renderedMarkdownOf } from './github-rendered-markdown.js';
 import type { GitHubPermissions } from './github-installation-tokens.js';
 
 const IssueReference = /^([1-9]\d{0,14}):([1-9]\d{0,15})$/;
@@ -20,6 +21,8 @@ const GitHubIssue = z.object({
   html_url: z.string(),
   state: z.enum(['open', 'closed']),
   body: z.string().nullish(),
+  /** GitHub's rendering of `body`, with the `full+json` media type only. */
+  body_html: z.string().nullish(),
   pull_request: z.unknown().optional(),
 });
 
@@ -41,6 +44,7 @@ const GitHubComment = z.object({
   id: z.number().int().positive(),
   user: GitHubUser,
   body: z.string().nullish(),
+  body_html: z.string().nullish(),
   created_at: z.string(),
 });
 
@@ -75,19 +79,47 @@ export function githubIssues(
     };
   };
 
-  const getByNumber: IssueTrackerProvider['get'] = async (number, signal) => {
+  // One issue by its number, in the default representation: one request, validated from the cache.
+  const readByNumber = async (number: string, signal: AbortSignal): Promise<unknown> => {
     try {
-      const result = await request(
+      return await request(
         { issues: 'read' },
         { method: 'GET', path: `/issues/${number}`, signal },
       );
-      return normalize(GitHubIssue.parse(result));
     } catch (error) {
       if (error instanceof GitHostError && error.kind === 'not_found' && !error.notInstalled)
         return null;
       throw error;
     }
   };
+
+  const getByNumber: IssueTrackerProvider['get'] = async (number, signal) => {
+    const result = await readByNumber(number, signal);
+    return result === null ? null : normalize(GitHubIssue.parse(result));
+  };
+
+  const reference: NonNullable<IssueTrackerProvider['reference']> = async (ref, signal) => {
+    if (!/^[1-9]\d{0,14}$/.test(ref)) return null;
+    const raw = await readByNumber(ref, signal);
+    if (raw === null) return null;
+    const issue = normalize(GitHubIssue.parse(raw));
+    if (issue === null) return null;
+    const { state_reason: reason } = GitHubIssueDetail.parse(raw);
+    return {
+      ...issueSummary(issue),
+      ...(issue.status === 'closed'
+        ? { closedAs: reason === 'not_planned' ? 'not_planned' : 'completed' }
+        : {}),
+    };
+  };
+
+  /**
+   * The view's reads ask for GitHub's rendering too (`body_html`: where it
+   * serves each image from, which texts it linked), and anew each time: a
+   * signed image address of a private repository lasts five minutes, less
+   * than a cached answer could be confirmed for.
+   */
+  const full = { accept: GITHUB_FULL_MEDIA_TYPE, conditional: false } as const;
 
   const detail: NonNullable<IssueTrackerProvider['detail']> = async (id, signal) => {
     const match = IssueReference.exec(id);
@@ -96,15 +128,17 @@ export function githubIssues(
     try {
       raw = await request(
         { issues: 'read' },
-        { method: 'GET', path: `/issues/${match[1]}`, signal },
+        { method: 'GET', path: `/issues/${match[1]}`, ...full, signal },
       );
     } catch (error) {
       if (error instanceof GitHostError && error.kind === 'not_found' && !error.notInstalled)
         return null;
       throw error;
     }
-    const issue = normalize(GitHubIssue.parse(raw));
+    const parsed = GitHubIssue.parse(raw);
+    const issue = normalize(parsed);
     if (issue?.id !== id) return null;
+    const origin = new URL(parsed.html_url).origin;
     const extra = GitHubIssueDetail.parse(raw);
     const comments =
       extra.comments === 0
@@ -116,12 +150,15 @@ export function githubIssues(
                 method: 'GET',
                 path: `/issues/${match[1]}/comments`,
                 query: { per_page: MAX_ISSUE_DOCUMENT_COMMENTS },
+                ...full,
                 signal,
               },
             ),
           );
+    const rendered = renderedMarkdownOf(parsed.body_html, issue.body, origin);
     return {
       ...issue,
+      ...(rendered === undefined ? {} : { rendered }),
       labels: extra.labels
         .map((label) => (typeof label === 'string' ? label : (label.name ?? '')))
         .filter((name) => name !== ''),
@@ -129,12 +166,16 @@ export function githubIssues(
       author: extra.user?.login ?? null,
       createdAt: extra.created_at ?? null,
       updatedAt: extra.updated_at ?? null,
-      comments: comments.slice(0, MAX_ISSUE_DOCUMENT_COMMENTS).map((comment) => ({
-        id: String(comment.id),
-        author: comment.user?.login ?? null,
-        body: comment.body ?? '',
-        createdAt: comment.created_at,
-      })),
+      comments: comments.slice(0, MAX_ISSUE_DOCUMENT_COMMENTS).map((comment) => {
+        const resolved = renderedMarkdownOf(comment.body_html, comment.body ?? '', origin);
+        return {
+          id: String(comment.id),
+          author: comment.user?.login ?? null,
+          body: comment.body ?? '',
+          ...(resolved === undefined ? {} : { rendered: resolved }),
+          createdAt: comment.created_at,
+        };
+      }),
       commentCount: extra.comments ?? null,
       // GitHub draws a closed issue as completed unless it was closed as not planned.
       ...(issue.status === 'closed'
@@ -145,6 +186,7 @@ export function githubIssues(
 
   return {
     detail,
+    reference,
     async get(id, signal) {
       const match = IssueReference.exec(id);
       if (match?.[1] === undefined) return null;

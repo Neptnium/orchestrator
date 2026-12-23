@@ -2,6 +2,8 @@ import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/co
 import {
   MAX_ISSUE_DOCUMENT_COMMENTS,
   MAX_ISSUE_DOCUMENT_TEXT,
+  type IssueReference,
+  IssueReferenceSchema,
   type IssueTrackerKind,
   type SessionDetail,
   type SessionIssueDocument,
@@ -10,6 +12,7 @@ import {
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { GitHostError } from '../git-host/git-host-provider.js';
+import { renderedField } from '../github/github-rendered-markdown.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { DocumentReadCache, rateLimitProblem } from '../pull-requests/document-read-cache.js';
 import {
@@ -17,7 +20,11 @@ import {
   servedByNoConnection,
 } from '../source-control/public-repository-reader.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
-import type { IssueTrackerProvider, TrackerIssueDetail } from './issue-tracker-provider.js';
+import type {
+  IssueTrackerProvider,
+  TrackerIssueDetail,
+  TrackerIssueReference,
+} from './issue-tracker-provider.js';
 import { IssueTrackersService, readProblem } from './issue-trackers.service.js';
 
 /** Bound of one issue read (issue and comments). */
@@ -34,6 +41,53 @@ function documentText(text: string): string {
   return clean.length > MAX_ISSUE_DOCUMENT_TEXT
     ? `${clean.slice(0, MAX_ISSUE_DOCUMENT_TEXT - 1)}…`
     : clean;
+}
+
+/** Issues of one lookup read from a provider at the same time. */
+const LOOKUP_CONCURRENCY = 4;
+
+/** Bound of one lookup, every reference included. */
+const LOOKUP_TIMEOUT_MS = 10_000;
+
+/**
+ * The reference sent to the application, without known secrets.
+ *
+ * @param issue - What the provider answered.
+ * @param provider - Tracker kind.
+ * @returns The reference.
+ */
+function toReference(
+  issue: TrackerIssueReference,
+  provider: IssueReference['provider'],
+): IssueReference {
+  return IssueReferenceSchema.parse({
+    id: issue.id,
+    key: secrets.redact(issue.key),
+    title: secrets.redact(issue.title),
+    url: secrets.redact(issue.url),
+    status: issue.status === null ? null : secrets.redact(issue.status),
+    provider,
+    ...(issue.closedAs === undefined ? {} : { closedAs: issue.closedAs }),
+  });
+}
+
+/**
+ * A reference that could not be read is no reference: its chip stays as it
+ * is. Anything that is not a refusal of the provider or of the server is a
+ * defect and is thrown again.
+ *
+ * @param error - What the read threw.
+ * @returns Null.
+ * @throws The error, when it is not a provider or HTTP failure or a timeout.
+ */
+function unreadable(error: unknown): null {
+  if (
+    error instanceof HttpException ||
+    error instanceof GitHostError ||
+    (error instanceof DOMException && error.name === 'TimeoutError')
+  )
+    return null;
+  throw error;
 }
 
 /**
@@ -77,6 +131,25 @@ async function issueDetail(
       };
 }
 
+/**
+ * Reads the identity and state of one issue, for a reference chip: one
+ * request to the provider, never its rendered body or its comments.
+ *
+ * @param client - Issue operations of the repository or the linked tracker.
+ * @param ref - Issue number or tracker key.
+ * @param signal - Bounds the read.
+ * @returns The reference; null when no issue has that number or key.
+ */
+async function referenceOf(
+  client: IssueTrackerProvider,
+  ref: string,
+  signal: AbortSignal,
+): Promise<TrackerIssueReference | null> {
+  if (client.reference !== undefined) return client.reference(ref, signal);
+  const matches = await client.search(ref, signal);
+  return matches.find(({ key }) => key.replace(/^#/, '') === ref) ?? null;
+}
+
 function findIssue(client: IssueTrackerProvider, ref: string, signal: AbortSignal) {
   return client.search(ref, signal).then((matches) => {
     const match = matches.find(({ key }) => key.replace(/^#/, '') === ref);
@@ -98,6 +171,7 @@ function findIssue(client: IssueTrackerProvider, ref: string, signal: AbortSigna
 @Injectable()
 export class IssueDetailService {
   private readonly cache = new DocumentReadCache<SessionIssueDocument>();
+  private readonly references = new DocumentReadCache<IssueReference | null>();
   private readonly logger: JsonLogger;
 
   constructor(
@@ -191,6 +265,132 @@ export class IssueDetailService {
     );
   }
 
+  /**
+   * Resolves the issues a text refers to, for its reference chips: identity
+   * and state only.
+   *
+   * @remarks
+   * One request to the provider per distinct reference at most (the issue by
+   * its number, in the default representation: no rendered body, no
+   * comments), four at a time (`LOOKUP_CONCURRENCY`), after the repository or
+   * the tracker is resolved once for all of them; each answer is kept for 30
+   * seconds and shared by concurrent viewers. A reference that is absent,
+   * not an issue, or cannot be read (a rate limit included, which then holds
+   * for the provider's `Retry-After`) is null: its chip keeps the look it
+   * has without an answer.
+   *
+   * @param session - Session the caller may read.
+   * @param refs - Repository issue numbers and linked tracker keys, at most
+   *   `MAX_ISSUE_REFERENCE_LOOKUPS`.
+   * @param authorizeProject - Enforces access to the project's issues.
+   * @returns One reference or null per `refs` entry, in order.
+   */
+  async lookup(
+    session: SessionDetail,
+    refs: readonly string[],
+    authorizeProject: () => Promise<void>,
+  ): Promise<(IssueReference | null)[]> {
+    try {
+      await authorizeProject();
+    } catch (error) {
+      if (!(error instanceof HttpException) || ![403, 404].includes(error.getStatus())) throw error;
+      return refs.map(() => null);
+    }
+    const scope = await this.db
+      .selectFrom('projects')
+      .select(['id', 'repo_url', 'organization_id'])
+      .where('id', '=', session.projectId ?? '')
+      .executeTakeFirst();
+    if (scope === undefined) return refs.map(() => null);
+    const distinct = [...new Set(refs)];
+    const found = new Map<string, IssueReference | null>();
+    const signal = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+    // Reads each reference once, a few at a time, through the cache.
+    const resolve = async (
+      some: readonly string[],
+      identity: (ref: string) => unknown[],
+      host: string,
+      read: (ref: string) => Promise<IssueReference | null>,
+    ): Promise<void> => {
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        for (let ref = some[next]; ref !== undefined; ref = some[next]) {
+          next += 1;
+          const one = ref;
+          found.set(
+            one,
+            await this.references
+              .get(JSON.stringify(identity(one)), host, () => read(one))
+              .catch(unreadable),
+          );
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(LOOKUP_CONCURRENCY, some.length) }, worker));
+    };
+
+    // Numbers are issues of the session's repository: the repository is
+    // resolved once for all of them.
+    const repoUrl = session.repoUrl;
+    const numbers = repoUrl === null ? [] : distinct.filter((ref) => /^\d+$/.test(ref));
+    if (repoUrl !== null && numbers.length > 0) {
+      const host = `github:${URL.parse(repoUrl)?.host ?? repoUrl}`;
+      const identity = (ref: string): unknown[] => [scope.id, repoUrl, ref];
+      try {
+        await this.sourceControl.useRepository(
+          repoUrl,
+          scope.organization_id,
+          async ({ provider, canonical }) => {
+            const client = provider.issueTracker?.(canonical);
+            if (client === undefined) return;
+            await resolve(numbers, identity, host, async (ref) => {
+              const issue = await referenceOf(client, ref, signal);
+              return issue === null ? null : toReference(issue, 'github');
+            });
+          },
+          signal,
+          'github',
+        );
+      } catch (error) {
+        // A public repository no connection serves: read without a credential.
+        const target = servedByNoConnection(error)
+          ? await this.publicReader.target(repoUrl).catch(unreadable)
+          : unreadable(error);
+        if (target !== null) {
+          await resolve(numbers, identity, host, async (ref) => {
+            const issue = await this.publicReader.issueReference(target, Number(ref), signal);
+            return issue === null ? null : toReference(issue, issue.provider);
+          });
+        }
+      }
+    }
+
+    // Anything else is a key of the project's linked tracker.
+    const keys = distinct.filter((ref) => !numbers.includes(ref));
+    if (keys.length > 0) {
+      const tracker = await this.db
+        .selectFrom('project_issue_trackers')
+        .selectAll()
+        .where('project_id', '=', scope.id)
+        .executeTakeFirst();
+      if (tracker !== undefined && tracker.provider !== 'github') {
+        await this.trackers
+          .use(tracker, scope, (client) =>
+            resolve(
+              keys,
+              (ref) => [scope.id, tracker.id, ref, tracker.scope],
+              `tracker:${tracker.provider}:${tracker.id}`,
+              async (ref) => {
+                const issue = await referenceOf(client, ref, signal);
+                return issue === null ? null : toReference(issue, tracker.provider);
+              },
+            ),
+          )
+          .catch(unreadable);
+      }
+    }
+    return refs.map((ref) => found.get(ref) ?? null);
+  }
+
   private async readLinked(sessionId: string): Promise<SessionIssueDocument> {
     const row = await this.db
       .selectFrom('session_issues')
@@ -233,6 +433,7 @@ export class IssueDetailService {
           provider: meta.provider ?? provider,
           ...(meta.publicRead === true ? { publicRead: true } : {}),
           body: documentText(issue.body),
+          ...renderedField(issue.rendered),
           labels: issue.labels.slice(0, 50).map((label) => secrets.redact(label).slice(0, 100)),
           assignees: issue.assignees.slice(0, 20).map((name) => name.slice(0, 200)),
           author: issue.author?.slice(0, 200) ?? null,
@@ -247,6 +448,7 @@ export class IssueDetailService {
                     id: comment.id.slice(0, 100),
                     author: comment.author?.slice(0, 200) ?? null,
                     body: documentText(comment.body),
+                    ...renderedField(comment.rendered),
                     createdAt,
                   },
                 ];

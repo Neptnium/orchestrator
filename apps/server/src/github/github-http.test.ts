@@ -191,6 +191,28 @@ describe('GitHubHttp: conditional requests (ETag)', () => {
     expect(third.body).toMatchObject({ name: 'widgets' });
   });
 
+  it('asks for another media type when told, and caches that representation apart', async () => {
+    const { http } = client();
+    const full = 'application/vnd.github.full+json';
+    await http.request({ method: 'GET', path: REPOSITORY, auth: auth() });
+    await http.request({ method: 'GET', path: REPOSITORY, accept: full, auth: auth() });
+    await http.request({ method: 'GET', path: REPOSITORY, accept: full, auth: auth() });
+    await http.request({ method: 'GET', path: REPOSITORY, auth: auth() });
+    expect(fake.requests.map((request) => request.headers.accept)).toEqual([
+      'application/vnd.github+json',
+      full,
+      full,
+      'application/vnd.github+json',
+    ]);
+    // The first answer of each representation is not validated against the other's.
+    expect(fake.requests.map((request) => request.headers['if-none-match'] !== undefined)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
   it('keeps cached answers apart per credential scope and per query', async () => {
     const { http } = client();
     await http.request({ method: 'GET', path: REPOSITORY, auth: auth('scope-a') });

@@ -1,7 +1,16 @@
 // Browser smoke scenario for scripts/e2e.sh --ui, using the deployed SPA and API.
+
+// The policy recorder and the image probe run inside the page.
+/* global window, document, Image */
 import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+
+import {
+  POLICY_ALERT_TEXT,
+  POLICY_LEAK_URL,
+  POLICY_MESSAGE,
+} from '../../apps/web/test/fixtures/v2/session/documents/policy-message.ts';
 
 const requireWeb = createRequire(new URL('../../apps/web/package.json', import.meta.url));
 const {
@@ -45,6 +54,13 @@ async function openPage(viewport, mobile = false) {
   page.on('pageerror', (error) => {
     consoleLines.push(`[${currentStep}] pageerror: ${error.stack ?? error}`);
   });
+  // Every refusal of the Content-Security-Policy the server sends, per page load.
+  await page.addInitScript(() => {
+    window.__policyViolations = [];
+    document.addEventListener('securitypolicyviolation', (event) => {
+      window.__policyViolations.push(`${event.effectiveDirective} ${event.blockedURI}`);
+    });
+  });
   await page.goto(baseUrl);
   return page;
 }
@@ -81,6 +97,116 @@ function permission(main) {
 
 function sessionLink(scope, title) {
   return scope.getByRole('link', { name: new RegExp(`^${title}\\b`) });
+}
+
+/**
+ * Sends a message with an alert, a formula, two diagrams and an image, and
+ * checks what the deployed Content-Security-Policy does with each, on the
+ * real server. The message is shared with the web fixtures
+ * (`policy-message.ts`), where a unit test and a harness shot draw it first.
+ *
+ * @param main - The session page's main region.
+ * @param row - The session's row in the sidebar.
+ */
+async function richContentUnderThePolicy(main, row) {
+  step('a message with an alert, a formula, two diagrams and an image draws under the policy');
+  const blocked = [];
+  const reached = [];
+  const onFailed = (request) => {
+    if (request.url() === POLICY_LEAK_URL) blocked.push(request.failure()?.errorText ?? '');
+  };
+  const onResponse = (response) => {
+    if (response.url() === POLICY_LEAK_URL) reached.push(response.status());
+  };
+  page.on('requestfailed', onFailed);
+  page.on('response', onResponse);
+  const before = await page.evaluate(() => window.__policyViolations.length);
+  await prompt(main, POLICY_MESSAGE);
+  const bubble = main.getByRole('article', { name: 'Your message', exact: true }).last();
+  await expect(bubble.getByRole('note', { name: 'Note' })).toContainText(POLICY_ALERT_TEXT);
+  // The formula library is a lazy chunk with its own style sheet and fonts.
+  await expect(bubble.locator('.katex').first()).toBeVisible({ timeout: 30_000 });
+
+  // The first diagram is drawn in its frame: a page without origin or network.
+  const diagrams = bubble.locator('[data-rich]');
+  await expect(diagrams).toHaveCount(2);
+  const drawn = diagrams.nth(0);
+  await expect(drawn).toHaveAttribute('data-rich', 'ready', { timeout: 60_000 });
+  const frame = drawn.locator('iframe[title="Diagram"]');
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(drawn.frameLocator('iframe[title="Diagram"]').locator('#diagram svg')).toBeVisible();
+  await expect(drawn.getByRole('button', { name: 'Show source', exact: true })).toBeVisible();
+  const frameBox = await frame.boundingBox();
+  if (frameBox === null || frameBox.height < 20) throw new Error('The diagram has no height');
+
+  // The second one asks for a remote image: its frame's policy refuses the
+  // request, nothing is sent, and the diagram falls back to its source.
+  const refusedDiagram = diagrams.nth(1);
+  await expect(refusedDiagram).toHaveAttribute('data-rich', 'failed', { timeout: 60_000 });
+  await expect(refusedDiagram.locator('pre')).toContainText(POLICY_LEAK_URL);
+  await expect(refusedDiagram).toContainText(
+    'The diagram could not be drawn: its source is shown.',
+  );
+  await expect(refusedDiagram.locator('iframe')).toHaveCount(0);
+  await expect.poll(() => blocked.length, { timeout: 15_000 }).toBeGreaterThan(0);
+  if (blocked.some((reason) => reason !== 'csp') || reached.length !== 0) {
+    throw new Error(
+      `The diagram's request was not stopped by the frame's policy: ${JSON.stringify({ blocked, reached })}`,
+    );
+  }
+  page.off('requestfailed', onFailed);
+  page.off('response', onResponse);
+
+  // In a message an image is never loaded: it is a link.
+  await expect(bubble.getByRole('link', { name: 'Picture', exact: true })).toBeVisible();
+  await expect(bubble.locator('img')).toHaveCount(0);
+
+  // Nothing the application drew was refused by its own policy.
+  const refused = await page.evaluate((from) => window.__policyViolations.slice(from), before);
+  if (refused.length !== 0) {
+    throw new Error(`Content-Security-Policy violations: ${refused.join(' | ')}`);
+  }
+
+  // The policy is in force, and lets an image of a provider document through
+  // (GitHub's image proxy) while refusing any other host. Answered here: no
+  // request leaves the machine.
+  const proxied = 'https://camo.githubusercontent.com/e2e/68747470733a2f2f6578616d706c65';
+  await page.route(proxied, (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>',
+    }),
+  );
+  const images = await page.evaluate(
+    async ([allowed, other]) => {
+      const load = (src) =>
+        new Promise((resolve) => {
+          const image = new Image();
+          image.onload = () => resolve('loaded');
+          image.onerror = () => resolve('refused');
+          image.referrerPolicy = 'no-referrer';
+          image.src = src;
+        });
+      const count = window.__policyViolations.length;
+      const results = [await load(allowed), await load(other)];
+      return { results, violations: window.__policyViolations.slice(count) };
+    },
+    [proxied, 'https://example.invalid/blocked.png'],
+  );
+  await page.unroute(proxied);
+  if (
+    images.results[0] !== 'loaded' ||
+    images.results[1] !== 'refused' ||
+    images.violations.length !== 1 ||
+    !images.violations[0].startsWith('img-src https://example.invalid')
+  ) {
+    throw new Error(`The image policy is not the expected one: ${JSON.stringify(images)}`);
+  }
+
+  // The turn ends as the others do.
+  await button(permission(main), 'Allow').click();
+  await expect(main.getByText(summary)).toHaveCount(5);
+  await expect(row).toHaveAccessibleName(/\bIdle\b/);
 }
 
 async function desktop() {
@@ -202,6 +328,8 @@ async function desktop() {
   await button(permission(main), 'Allow').click();
   await expect(main.getByText(summary)).toHaveCount(4);
   await expect(row).toHaveAccessibleName(/\bIdle\b/);
+
+  await richContentUnderThePolicy(main, row);
 
   step('open Info, stop and delete the session without reloading');
   const infoSwitch = button(page.getByRole('group', { name: 'Side panel view' }), 'Info');

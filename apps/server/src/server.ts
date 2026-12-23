@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { TLSSocket } from 'node:tls';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { ARTIFACT_UPLOAD_TIMEOUT_MS, PUBLISHED_ARTIFACT_VIEW_PATH } from '@app/protocol';
+import { ARTIFACT_UPLOAD_TIMEOUT_MS, securityHeaders } from '@app/protocol';
 import cookieParser from 'cookie-parser';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'node:http';
@@ -73,15 +73,6 @@ import { SsoProvidersService } from './sso/sso-providers.service.js';
 import { SourceControlService } from './source-control/source-control.service.js';
 import { RepositoryGrantMigration } from './organizations/repository-grant-migration.js';
 import { SandboxTokenRevocationService } from './source-control/sandbox-token-revocation.service.js';
-
-const CONTENT_SECURITY_POLICY = [
-  "default-src 'self'",
-  "base-uri 'none'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-  "object-src 'none'",
-  "worker-src 'self'",
-].join('; ');
 
 /** A running server. */
 export interface RunningServer {
@@ -185,17 +176,13 @@ export async function startServer(
   app.use(webBuildHeader(readWebBuildId(config.webDist)));
   const previewOrigins = app.get(PreviewOrigin);
   app.use((request: Request, response: Response, next: NextFunction) => {
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    const frames = `frame-src 'self' ${previewOrigins.frameSource}`;
-    const viewer = request.method === 'GET' && request.path === PUBLISHED_ARTIFACT_VIEW_PATH;
-    response.setHeader(
-      'Content-Security-Policy',
-      viewer
-        ? `${CONTENT_SECURITY_POLICY}; img-src 'self' blob:; media-src 'self' blob:; ${frames} blob:`
-        : `${CONTENT_SECURITY_POLICY}; ${frames}`,
-    );
-    response.setHeader('X-Frame-Options', 'DENY');
-    response.setHeader('Referrer-Policy', 'same-origin');
+    // One function for every answer (packages/protocol): the screenshot
+    // harness applies the same one, so its pages obey what is sent here.
+    for (const [name, value] of Object.entries(
+      securityHeaders({ method: request.method, path: request.path }, previewOrigins.frameSource),
+    )) {
+      response.setHeader(name, value);
+    }
     next();
   });
   // The model gateway streams raw bodies both ways and authenticates with its

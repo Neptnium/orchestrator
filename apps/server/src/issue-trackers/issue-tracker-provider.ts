@@ -1,4 +1,4 @@
-import type { TrackerIssueSummary } from '@app/protocol';
+import type { RenderedMarkdown, TrackerIssueSummary } from '@app/protocol';
 
 /** A provider issue with its current description. */
 export interface TrackerIssue extends TrackerIssueSummary {
@@ -14,12 +14,16 @@ export interface TrackerIssueCommentEntry {
   author: string | null;
   /** Plain text or Markdown. */
   body: string;
+  /** What the tracker's own rendering resolved in `body`, when it says (GitHub). */
+  rendered?: RenderedMarkdown;
   /** When it was written (ISO 8601). */
   createdAt: string;
 }
 
 /** A provider issue with what its view shows besides the description. */
 export interface TrackerIssueDetail extends TrackerIssue {
+  /** What the tracker's own rendering resolved in `body`, when it says (GitHub). */
+  rendered?: RenderedMarkdown;
   /** Label names. */
   labels: string[];
   /** Display names or logins of the assignees. */
@@ -38,6 +42,12 @@ export interface TrackerIssueDetail extends TrackerIssue {
    * How a closed issue was closed, on a git host that tells (GitHub):
    * completed or not planned. Absent when open or unknown.
    */
+  closedAs?: 'completed' | 'not_planned';
+}
+
+/** Identity and state of one issue, for a reference chip: no body, no comments. */
+export interface TrackerIssueReference extends TrackerIssueSummary {
+  /** How a closed issue was closed, on a git host that tells (GitHub). */
   closedAs?: 'completed' | 'not_planned';
 }
 
@@ -61,6 +71,13 @@ export interface IssueTrackerProvider {
    * view shows what {@link IssueTrackerProvider.get} returns.
    */
   detail?(id: string, signal: AbortSignal): Promise<TrackerIssueDetail | null>;
+  /**
+   * Reads the identity and state of the issue with this number or key, in
+   * one request to the provider and without its rendered body or comments,
+   * for a reference chip; null when it is absent. Optional: without it a
+   * reference is looked up with {@link IssueTrackerProvider.search}.
+   */
+  reference?(ref: string, signal: AbortSignal): Promise<TrackerIssueReference | null>;
   /**
    * Lists open issues carrying a label, most recently updated first, at most
    * 50. Optional: Task Sync needs it. The label is validated by

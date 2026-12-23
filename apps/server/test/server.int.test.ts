@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   type CommandAccepted,
+  DIAGRAM_FRAME_PATH,
+  DIAGRAM_FRAME_SCRIPT_PATH,
   type EventBody,
   foldSessionActivity,
   MAX_FRAME_BYTES,
@@ -44,6 +46,8 @@ beforeAll(async () => {
   const webDist = await mkdtemp(join(tmpdir(), 'orch-web-'));
   await writeFile(join(webDist, 'index.html'), '<!doctype html><title>Test app</title>');
   await writeFile(join(webDist, 'push-worker.js'), 'export {};');
+  await writeFile(join(webDist, 'diagram-frame.html'), '<!doctype html><title>Frame</title>');
+  await writeFile(join(webDist, 'diagram-frame.js'), '"use strict";');
   config = testConfig(database.url, { ORCH_WEB_DIST: webDist });
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);
@@ -61,9 +65,31 @@ afterAll(async () => {
   await rm(config.webDist, { recursive: true, force: true });
 });
 
+/*
+ * The whole policy the server sends, written out (the preview origin, which
+ * depends on the listener's port, aside): widening it is a visible change
+ * of this test.
+ */
+const APP_POLICY =
+  "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; " +
+  "object-src 'none'; worker-src 'self'; " +
+  "img-src 'self' https://camo.githubusercontent.com " +
+  'https://private-user-images.githubusercontent.com https://user-images.githubusercontent.com ' +
+  'https://github.com/user-attachments/ ' +
+  'https://github-production-user-asset-6210df.s3.amazonaws.com ' +
+  'https://tile.openstreetmap.org; ' +
+  "frame-src 'self' <preview>";
+
+function sentPolicy(response: Response): string {
+  return (response.headers.get('content-security-policy') ?? '').replace(
+    /(frame-src 'self') https?:\/\/\*\.[a-z0-9.-]+(?::\d+)?$/,
+    '$1 <preview>',
+  );
+}
+
 function expectSecurityHeaders(response: Response) {
   expect(response.headers.get('x-content-type-options')).toBe('nosniff');
-  expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  expect(sentPolicy(response)).toBe(APP_POLICY);
   expect(response.headers.get('x-frame-options')).toBe('DENY');
   expect(response.headers.get('referrer-policy')).toBe('same-origin');
 }
@@ -84,6 +110,23 @@ describe('HTTP security headers', () => {
     expect(response.status).toBe(status);
     expect(response.headers.get('content-type')).toContain(contentType);
     expectSecurityHeaders(response);
+  });
+
+  it('gives the diagram frame, and that page only, its own policy: no network, framed by the app', async () => {
+    const response = await api.request('GET', DIAGRAM_FRAME_PATH);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/html');
+    expect(response.headers.get('content-security-policy')).toBe(
+      "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; " +
+        "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts",
+    );
+    expect(response.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    // Its script is an ordinary file of the application.
+    const script = await api.request('GET', DIAGRAM_FRAME_SCRIPT_PATH);
+    expect(script.headers.get('content-type')).toContain('text/javascript');
+    expectSecurityHeaders(script);
   });
 });
 

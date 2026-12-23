@@ -1532,6 +1532,7 @@ rolling update) does not hide it.
 | `GET /api/sessions/:id/pull-request`             |                                     | `PullRequestDetail`; 404 when the session has none, 501 when no host serves it    |
 | `GET /api/sessions/:id/pull-request/document`    |                                     | `PullRequestDocument` (description, changed files), live from the host, see below |
 | `GET /api/sessions/:id/issue`                    |                                     | `SessionIssueDocument`, live from the tracker; 404 when none, see below           |
+| `GET /api/sessions/:id/issues/lookup?ref=…`      |                                     | `IssueReferenceLookup`: identity and state of referenced issues, see below        |
 | `GET /api/sessions/:id/activity?limit=`          |                                     | `ActivityEntry[]`, see "Activity"                                                 |
 | `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                      |
 | `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                               |
@@ -2868,6 +2869,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `GET /api/sessions/:id/pull-request`                       | `session`             | `session.read`                     |
 | `GET /api/sessions/:id/pull-request/document`              | `session`             | `session.read`                     |
 | `GET /api/sessions/:id/issue`                              | `session`             | `session.read`                     |
+| `GET /api/sessions/:id/issues/lookup`                      | `session`             | `session.read`                     |
 | `POST /api/sessions/:id/pull-request`                      | `session`             | `session.manage`                   |
 | `GET /api/sessions/:id/reviews`                            | `session`             | `session.read`                     |
 | `POST /api/sessions/:id/reviews`                           | `session`             | `session.manage`                   |
@@ -3986,7 +3988,35 @@ answers the issue the session was started from (`session_issues`) as a
 `MAX_ISSUE_DOCUMENT_COMMENTS` comments) and
 `GET /api/sessions/:id/pull-request/document` the description and changed
 files of its pull request (`PullRequestDocument`; `files` is null when the
-connection cannot list them). Both require `session.read`. With
+connection cannot list them). Both require `session.read`. Next to each
+Markdown body of a GitHub document (the issue's, each comment's, the pull
+request's) comes an optional `rendered` (`RenderedMarkdown`,
+`rendered-markdown.ts`): what GitHub's own rendering resolved in it, read
+from `body_html` (the `application/vnd.github.full+json` media type, asked
+anew each time). `images` pairs each image address written in the body with
+the address GitHub serves it from (its image proxy, or a signed address of
+a private upload that lasts five minutes), kept only when
+`isProviderImageUrl` accepts it; `links` lists the references GitHub linked
+(`#12`, `owner/repo#12`, a commit, a mention) with their page. The web app
+loads an image only through that list and links a reference only from it;
+without `rendered` (other providers, older servers) it links `#12` by rule
+and loads no image. See [markdown.md](markdown.md).
+
+A text's reference chips are resolved together:
+`GET /api/sessions/:id/issues/lookup?ref=101&ref=102` (`ref` once or
+repeated, at most `MAX_ISSUE_REFERENCE_LOOKUPS`, 30; more is a 400) answers
+an `IssueReferenceLookup`, one `IssueReference` or null per `ref` in order:
+`id`, `key`, `title`, `url`, `status`, `provider` and `closedAs`, what a chip
+draws and nothing else. A number is an issue of the session's repository, any
+other key an issue of the project's linked tracker. The server asks the
+provider for each distinct reference once (the issue by its number, in the
+default representation: never `body_html`, never the comments), four at a
+time after resolving the repository once, keeps each answer for 30 seconds,
+and answers null for what is absent, not an issue (a pull request's number),
+or not readable: a rate limit, which then holds for the provider's
+`Retry-After`, or a reader of the session without `project.read`, for whom
+every entry is null. The whole issue is read only when its document is
+opened (`GET /api/sessions/:id/issue?ref=`). With
 `?number=<positive integer>` the pull request route can read another PR or
 merge request from the session's repository and includes its live `detail`.
 With `?ref=<number or tracker key>` the issue route can read a GitHub issue

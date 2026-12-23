@@ -11,6 +11,7 @@ import {
 } from '../git-host/git-host-provider.js';
 import { githubIssues } from '../github/github-issues.js';
 import { GITHUB_ANONYMOUS_AUTH, GitHubHttp } from '../github/github-http.js';
+import { GITHUB_FULL_MEDIA_TYPE } from '../github/github-rendered-markdown.js';
 import {
   parseGitHub,
   PullRequestDetailsSchema as GitHubPullRequestSchema,
@@ -26,6 +27,7 @@ import {
 import type {
   IssueTrackerProvider,
   TrackerIssueDetail,
+  TrackerIssueReference,
 } from '../issue-trackers/issue-tracker-provider.js';
 import { SourceControlRegistry } from './source-control-registry.js';
 
@@ -164,6 +166,9 @@ export class PublicRepositoryReader {
         const pull = await http.request({
           method: 'GET',
           path: base,
+          // With GitHub's own rendering of the description, for the view.
+          accept: GITHUB_FULL_MEDIA_TYPE,
+          conditional: false,
           auth: GITHUB_ANONYMOUS_AUTH,
           signal,
         });
@@ -235,23 +240,7 @@ export class PublicRepositoryReader {
   ): Promise<TrackerIssueDetail | null> {
     return this.answering(target, 'issue', async () => {
       if (target.provider === 'github') {
-        const http = this.gitHub(target.apiUrl);
-        const { owner, name } = target.repository;
-        const prefix = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
-        const tracker: IssueTrackerProvider = githubIssues(
-          target.repository,
-          async (_, { search, ...args }) => {
-            if (search === true) {
-              throw new GitHostError('forbidden', 'Search is not read without a connection');
-            }
-            const answer = await http.request({
-              ...args,
-              path: `${prefix}${args.path}`,
-              auth: GITHUB_ANONYMOUS_AUTH,
-            });
-            return answer.body;
-          },
-        );
+        const tracker = this.gitHubIssues(target);
         // A number is read directly, without the search API.
         const [found] = await tracker.search(String(number), signal);
         // GitHub answers a private repository like a missing one.
@@ -272,14 +261,7 @@ export class PublicRepositoryReader {
               commentCount: null,
             };
       }
-      const { owner, name } = target.repository;
-      const answer = await this.gitLab(target.apiUrl).request({
-        method: 'GET',
-        path: `/projects/${encodeURIComponent(`${owner}/${name}`)}/issues/${String(number)}`,
-        token: '',
-        signal,
-      });
-      const raw = parseGitLab(GitLabIssueSchema, answer.body, 'issue');
+      const raw = await this.gitLabIssue(target, number, signal);
       return {
         id: String(raw.id),
         key: `#${String(raw.iid)}`,
@@ -299,6 +281,77 @@ export class PublicRepositoryReader {
         ...(raw.state === 'closed' ? { closedAs: 'completed' as const } : {}),
       };
     });
+  }
+
+  /**
+   * Reads the identity and state of a public issue, for a reference chip:
+   * one request, without its rendered body or its comments.
+   * @param target - Where it is read.
+   * @param number - Its number.
+   * @param signal - Bounds the read.
+   * @returns The reference and its provider; null when the number is not an issue.
+   * @throws GitHostError when the host refuses or cannot be read.
+   */
+  async issueReference(
+    target: PublicRepository,
+    number: number,
+    signal: AbortSignal,
+  ): Promise<(TrackerIssueReference & { provider: 'github' | 'gitlab' }) | null> {
+    if (target.provider === 'github') {
+      const found = await this.gitHubIssues(target).reference?.(String(number), signal);
+      return found == null ? null : { ...found, provider: 'github' };
+    }
+    const raw = await this.gitLabIssue(target, number, signal);
+    return {
+      id: String(raw.id),
+      key: `#${String(raw.iid)}`,
+      title: raw.title,
+      url: raw.web_url,
+      status: raw.state,
+      provider: 'gitlab',
+      // GitLab has no "not planned": a closed issue is completed.
+      ...(raw.state === 'closed' ? { closedAs: 'completed' as const } : {}),
+    };
+  }
+
+  /**
+   * Issue operations on a public GitHub repository, without a credential.
+   * @param target - The repository.
+   * @returns The operations; search is refused, a number is read directly.
+   */
+  private gitHubIssues(target: PublicRepository): IssueTrackerProvider {
+    const http = this.gitHub(target.apiUrl);
+    const { owner, name } = target.repository;
+    const prefix = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+    return githubIssues(target.repository, async (_, { search, ...args }) => {
+      if (search === true) {
+        throw new GitHostError('forbidden', 'Search is not read without a connection');
+      }
+      const answer = await http.request({
+        ...args,
+        path: `${prefix}${args.path}`,
+        auth: GITHUB_ANONYMOUS_AUTH,
+      });
+      return answer.body;
+    });
+  }
+
+  /**
+   * Reads a public GitLab issue.
+   * @param target - The project.
+   * @param number - Its number in the project.
+   * @param signal - Bounds the read.
+   * @returns GitLab's answer.
+   */
+  private async gitLabIssue(target: PublicRepository, number: number, signal: AbortSignal) {
+    const { owner, name } = target.repository;
+    const answer = await this.gitLab(target.apiUrl).request({
+      method: 'GET',
+      path: `/projects/${encodeURIComponent(`${owner}/${name}`)}/issues/${String(number)}`,
+      token: '',
+      signal,
+    });
+    return parseGitLab(GitLabIssueSchema, answer.body, 'issue');
   }
 
   /**

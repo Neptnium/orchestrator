@@ -219,6 +219,119 @@ it('GitHub details carry labels, assignees, the author and the first comments', 
   expect(await tracker.detail?.('42:3042', signal)).toBeNull();
 });
 
+it("GitHub details ask for GitHub's rendering, anew, and say what it resolved", async () => {
+  const proxied =
+    'https://camo.githubusercontent.com/8f4a/68747470733a2f2f706c616365686f6c642e636f2f31783170';
+  const request = vi
+    .fn<Parameters<typeof githubIssues>[1]>()
+    .mockResolvedValueOnce({
+      id: 3042,
+      number: 42,
+      title: 'Read this',
+      html_url: 'https://github.example/org/repo/issues/42',
+      state: 'open',
+      body: 'See #7\n\n![shot](https://placehold.co/1x1)',
+      body_html: [
+        '<p>See <a class="issue-link js-issue-link" href="https://github.example/org/repo/pull/7">#7</a></p>',
+        `<p><a href="${proxied}"><img src="${proxied}" alt="shot" data-canonical-src="https://placehold.co/1x1"></a></p>`,
+      ].join('\n'),
+      comments: 1,
+    })
+    .mockResolvedValueOnce([
+      {
+        id: 7,
+        user: { login: 'ada' },
+        body: 'Done in 1a2b3c4',
+        body_html:
+          '<p>Done in <a class="commit-link" href="https://github.example/org/repo/commit/1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"><tt>1a2b3c4</tt></a></p>',
+        created_at: '2026-12-18T10:00:00Z',
+      },
+    ]);
+  const detail = await githubIssues({ owner: 'org', name: 'repo' }, request).detail?.(
+    '42:3042',
+    signal,
+  );
+  expect(detail?.rendered).toEqual({
+    images: [{ source: 'https://placehold.co/1x1', url: proxied }],
+    links: [{ text: '#7', url: 'https://github.example/org/repo/pull/7' }],
+  });
+  expect(detail?.comments[0]?.rendered).toEqual({
+    images: [],
+    links: [
+      {
+        text: '1a2b3c4',
+        url: 'https://github.example/org/repo/commit/1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d',
+      },
+    ],
+  });
+  // A signed image address lasts five minutes: never an answer confirmed from the cache.
+  for (const [, args] of request.mock.calls) {
+    expect(args).toMatchObject({
+      accept: 'application/vnd.github.full+json',
+      conditional: false,
+    });
+  }
+});
+
+it('GitHub references are one plain read each: identity and state, no rendering, no comments', async () => {
+  const raw = {
+    id: 3042,
+    number: 42,
+    title: 'Read this',
+    html_url: 'https://github.example/org/repo/issues/42',
+    state: 'closed',
+    state_reason: 'not_planned',
+    body: 'A long body the chip does not draw.',
+    comments: 12,
+  };
+  const request = vi.fn<Parameters<typeof githubIssues>[1]>().mockResolvedValueOnce(raw);
+  const tracker = githubIssues({ owner: 'org', name: 'repo' }, request);
+  expect(await tracker.reference?.('42', signal)).toEqual({
+    id: '42:3042',
+    key: '#42',
+    title: 'Read this',
+    url: 'https://github.example/org/repo/issues/42',
+    status: 'closed',
+    closedAs: 'not_planned',
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  const [, args] = request.mock.calls[0] ?? [];
+  expect(args).toMatchObject({ method: 'GET', path: '/issues/42' });
+  // The default representation, validated from the cache: never `body_html`.
+  expect(args).not.toHaveProperty('accept');
+  expect(args).not.toHaveProperty('conditional');
+
+  // A pull request answers the issue address too: it is not an issue.
+  request.mockResolvedValueOnce({ ...raw, state: 'open', pull_request: {} });
+  expect(await tracker.reference?.('42', signal)).toBeNull();
+  // Open: no closing reason.
+  request.mockResolvedValueOnce({ ...raw, state: 'open', state_reason: null });
+  expect(await tracker.reference?.('42', signal)).not.toHaveProperty('closedAs');
+  // Not a number: nothing is asked.
+  request.mockClear();
+  expect(await tracker.reference?.('ABC-1', signal)).toBeNull();
+  expect(await tracker.reference?.('0', signal)).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('GitHub details without a rendering carry none', async () => {
+  const request = vi.fn<Parameters<typeof githubIssues>[1]>().mockResolvedValueOnce({
+    id: 3042,
+    number: 42,
+    title: 'Read this',
+    html_url: 'https://github.example/org/repo/issues/42',
+    state: 'open',
+    body: 'See #7',
+    comments: 0,
+  });
+  const detail = await githubIssues({ owner: 'org', name: 'repo' }, request).detail?.(
+    '42:3042',
+    signal,
+  );
+  expect(detail).not.toBeNull();
+  expect(detail).not.toHaveProperty('rendered');
+});
+
 it('Jira details read labels, people and comments, with ISO times', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
     Response.json({
